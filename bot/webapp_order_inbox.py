@@ -7,7 +7,6 @@ from bot.storage import OrderDraft, store
 ORDER_ATTENTION_LABEL = {
     "quality": "Проверить работу",
     "in_progress": "Контроль выполнения",
-    "awaiting_executor": "Запустить в работу",
 }
 
 
@@ -16,8 +15,6 @@ def order_action_hint(
 ) -> str:
     if order.status == "quality_review" and can_act:
         return ORDER_ATTENTION_LABEL["quality"]
-    if order.status == "awaiting_executor" and can_act:
-        return "Запустить в работу"
     if order.status == "in_progress" and can_act:
         return "Отправить на проверку"
     if order.status == "delivered" and can_act:
@@ -31,11 +28,9 @@ def order_action_hint(
 
 
 def order_next_action(order: OrderDraft, *, can_act: bool) -> tuple[str | None, str | None]:
-    """(action_code, button_label) для следующего шага по заказу."""
+    """(action_code, button_label) — только ручные шаги менеджера после автоподбора."""
     if not can_act:
         return None, None
-    if order.status == "awaiting_executor":
-        return "start_work", "В работу"
     if order.status == "in_progress":
         return "submit_review", "На проверку"
     if order.status == "quality_review":
@@ -58,8 +53,6 @@ def manager_order_attention_entries(
     for order in store.manager_in_progress_orders(manager_telegram_id):
         if order.status == "quality_review":
             add(order, 95, "quality")
-        elif order.status == "awaiting_executor":
-            add(order, 80, "awaiting_executor")
         elif order.status == "in_progress":
             add(order, 60, "in_progress")
         elif order.status == "delivered":

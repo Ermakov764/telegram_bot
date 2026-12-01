@@ -9,6 +9,7 @@ TASK_LABEL = {
     "customer_message": "сообщение",
     "quality": "качество",
     "assignment_sla": "исполнитель",
+    "matching": "подбор",
     "order_message": "сообщение",
 }
 

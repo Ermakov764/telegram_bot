@@ -154,6 +154,7 @@ class MemoryStore:
         self._migrate_payment_verify_receipts()
         self._migrate_orders_from_applications()
         self._migrate_order_managers()
+        self._migrate_orders_auto_matching()
 
     def _migrate_work_tasks(self) -> None:
         """Старый store.json без work_tasks — восстановить quote по активным заявкам."""
@@ -175,6 +176,18 @@ class MemoryStore:
                 continue
             mid = self.application_claimed_by(app.id)
             self._create_order_from_application(app, manager_id=mid, save=False)
+            changed = True
+        if changed:
+            self.save()
+
+    def _migrate_orders_auto_matching(self) -> None:
+        """Старые заказы awaiting_executor → автоподбор (MVP) → in_progress."""
+        changed = False
+        for order in list(self.orders.values()):
+            if order.status != "awaiting_executor":
+                continue
+            self._start_order_matching(order.id, save=False)
+            self._auto_match_executor_stub(order.id, save=False)
             changed = True
         if changed:
             self.save()
@@ -895,6 +908,52 @@ class MemoryStore:
             task.status = "claimed"
             task.claimed_by = manager_id
             task.updated_at = utc_now_iso()
+        self._start_order_matching(order.id, save=False)
+        order = self._auto_match_executor_stub(order.id, save=False) or order
+        if save:
+            self.save()
+        return order
+
+    def _start_order_matching(self, order_id: str, *, save: bool = True) -> None:
+        """matching/start после создания заказа (§5 — подбор исполнителя)."""
+        order = self.orders.get(order_id)
+        if not order or order.status in self._TERMINAL_ORDER_STATUSES:
+            return
+        now = utc_now_iso()
+        has = False
+        for t in self.open_tasks_for_entity(order_id):
+            if t.entity_type == "order" and t.task_type == "matching":
+                t.preview = "Автоподбор исполнителя"
+                t.updated_at = now
+                has = True
+        if not has:
+            t = self._create_work_task(
+                "matching",
+                "order",
+                order_id,
+                priority=12,
+                preview="Автоподбор исполнителя",
+                save=False,
+            )
+            if order.manager_telegram_id:
+                t.status = "claimed"
+                t.claimed_by = order.manager_telegram_id
+                t.updated_at = now
+        if save:
+            self.save()
+
+    def _auto_match_executor_stub(self, order_id: str, *, save: bool = True) -> OrderDraft | None:
+        """
+        MVP: сразу после matching/start — in_progress (аналог executor_accepted).
+        В проде здесь будет очередь офферов исполнителям.
+        """
+        order = self.orders.get(order_id)
+        if not order or order.status != "awaiting_executor":
+            return order
+        order.status = "in_progress"
+        self.complete_tasks(
+            order_id, task_types={"matching", "assignment_sla"}
+        )
         if save:
             self.save()
         return order
@@ -967,8 +1026,12 @@ class MemoryStore:
         order = self.orders.get(order_id)
         if not order or order.status in self._TERMINAL_ORDER_STATUSES:
             return None, "Заказ не найден"
+        if action == "start_work":
+            return (
+                None,
+                "Подбор исполнителя и старт работы выполняются автоматически после оплаты.",
+            )
         transitions = {
-            "start_work": ("awaiting_executor", "in_progress"),
             "submit_review": ("in_progress", "quality_review"),
             "accept_quality": ("quality_review", "delivered"),
         }
@@ -979,9 +1042,7 @@ class MemoryStore:
         if order.status != need:
             return None, f"Нельзя сейчас: статус «{order.status}»"
         order.status = target
-        if action == "start_work":
-            self.complete_tasks(order_id, task_types={"assignment_sla"})
-        elif action == "submit_review":
+        if action == "submit_review":
             qtask = self._create_work_task(
                 "quality",
                 "order",

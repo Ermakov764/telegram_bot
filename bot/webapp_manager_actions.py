@@ -148,6 +148,18 @@ async def confirm_payment(bot: Bot, app, *, manager_id: int) -> tuple[object | N
         updated,
         f"✅ <b>Оплата подтверждена</b> · статус: {status_label(updated.status)}",
     )
+    order = store.order_for_application(updated.id)
+    if order and order.status == "in_progress":
+        await notify_customer_manager_reply(
+            bot,
+            updated,
+            kind="message",
+            hint=(
+                "Оплата подтверждена. Запущен подбор исполнителя — "
+                "заказ в работе."
+            ),
+            manager_id=manager_id,
+        )
     return updated, None
 
 
