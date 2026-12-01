@@ -1,0 +1,30 @@
+---
+description: После завершённой задачи — commit и push в origin/main
+alwaysApply: true
+---
+
+# Git: commit и push (telegram_bot)
+
+Репозиторий: `https://github.com/Ermakov764/telegram_bot`  
+Локальный путь: корень `telegram_bot_test` (ветка `main`).
+
+## Когда коммитить
+
+После **завершённой логической задачи** (фича, фикс, рефакторинг, доки) — **один коммит + push**, если пользователь не просил обратного.
+
+Не коммитить:
+- `.env`, секреты, личные `data/store.json` с тестовыми данными (уже в `.gitignore`)
+- пустые / WIP-коммиты без смысла
+
+## Как коммитить
+
+1. `git status`, `git diff` — убедиться, что в staging только нужное.
+2. Сообщение: **1–2 предложения на русском или английском**, суть «зачем», не перечисление файлов.
+3. Push в `origin main` после успешного коммита.
+4. Если `git config` user не задан — использовать env:
+   `GIT_AUTHOR_NAME="Ermakov764"` `GIT_AUTHOR_EMAIL="Ermakov764@users.noreply.github.com"` (и то же для `GIT_COMMITTER_*`).
+5. **Не** менять `git config --global`. **Не** force-push в `main` без явной просьбы.
+
+## Откат
+
+История на GitHub: `git log`, откат — `git revert <commit>` или checkout старого коммита локально.
