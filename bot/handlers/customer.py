@@ -1,0 +1,2046 @@
+import logging
+
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from bot.config import settings
+from bot.customer_edit import customer_edit_menu_kb, customer_edit_menu_text
+from bot.customer_notify import dismiss_customer_notify
+from bot.forum_topics import (
+    ensure_application_forum_topic,
+    forum_enabled,
+    forum_inbox_new_application,
+    post_application_edited,
+    post_inbox_notification,
+)
+from bot.manager_delivery import mirror_operational_event_to_manager_dm
+from bot.customer_chat import customer_chat_screen
+from bot.application_attachments import (
+    commit_and_forward_draft_files,
+    draft_attachments_confirm_block,
+    draft_attachments_summary,
+)
+from bot.draft_attachments_step import (
+    dismiss_attachments_prompt,
+    process_attachment_batch,
+    schedule_draft_attachment_album,
+    send_attachments_prompt,
+)
+from bot.draft_flow_track import draft_track_msg, purge_draft_flow_messages
+from bot.customer_chat_panel import open_customer_chat_panel
+from bot.chat_session_track import chat_track_msg, purge_chat_session_messages
+from bot.customer_nav_restore import (
+    dismiss_customer_nav_on_chat_exit,
+    drop_customer_chat_hint,
+)
+from bot.customer_screen_kind import (
+    message_is_customer_application_card,
+    message_is_customer_edit_menu,
+    message_is_customer_notify,
+    message_is_customer_pick_app,
+    message_replaceable_nav_screen,
+)
+from bot.panel_coalesce import schedule_panel_coalesce
+from bot.customer_apps_list import (
+    edit_customer_apps_list,
+    message_is_customer_apps_list,
+    navigate_customer_apps_list,
+    purge_pick_app_plaque,
+    send_customer_apps_list,
+    parse_list_callback,
+    purge_other_list_plaques,
+    show_customer_apps_list,
+)
+from bot.customer_dialogue import (
+    customer_application_screen,
+    customer_app_kb,
+    message_is_customer_chat_panel,
+)
+from bot.customer_history_view import (
+    handle_history_callback,
+    message_is_customer_history,
+)
+from bot.customer_limits import (
+    album_cap_message,
+    attachment_too_large,
+    check_customer_send_quota,
+)
+from bot.customer_messaging import (
+    batch_ack,
+    customer_disallowed_media_reason,
+    deliver_customer_message,
+    telegram_message_payload,
+)
+from bot.media_group_buffer import schedule_media_group
+from bot.formatting import escape_html, status_label
+from bot.menu_kb import main_menu_for_user
+from bot.reply_menu import (
+    consume_user_nav,
+    delete_message_ids,
+    after_chat_menu_text,
+    clear_finish_dialog_plaque,
+    refresh_customer_main_menu_keyboard,
+    restore_customer_main_menu,
+)
+from bot.keyboards import (
+    confirm_application_kb,
+    draft_flow_cancel_kb,
+    manager_open_kb,
+    manager_payment_review_kb,
+    parts_count_kb,
+    submit_success_kb,
+    work_types_kb,
+)
+from bot.states import (
+    CustomerChatRoom,
+    EditApplication,
+    NewApplication,
+    PaymentReceipt,
+    WriteManager,
+)
+from bot.storage import store, utc_now_iso
+from bot.telegram_pace import pace_telegram_api
+from bot.work_types import WORK_TYPES
+
+router = Router(name="customer")
+log = logging.getLogger("customer")
+
+WT_BY_CODE = {code: (code, name, parts) for code, name, parts in WORK_TYPES}
+
+
+_PICK_APP_PROMPT = "По какой заявке вопрос? (обязательно выберите кнопку)"
+_PICK_APP_AGAIN = (
+    "Сначала выберите заявку — иначе менеджер не поймёт, о чём вопрос:"
+)
+
+
+async def _show_pick_app_plaque(
+    bot, chat_id: int, uid: int, apps: list, *, text: str | None = None
+) -> None:
+    """Одна плашка выбора заявки — повторное «Написать менеджеру» правит её."""
+    from aiogram.exceptions import TelegramBadRequest
+
+    body = text or _PICK_APP_PROMPT
+    kb = _pick_application_kb(apps)
+    mid = store.get_customer_pick_app_mid(uid)
+    if mid:
+        try:
+            await bot.edit_message_text(
+                body, chat_id=chat_id, message_id=mid, reply_markup=kb
+            )
+            return
+        except TelegramBadRequest as exc:
+            low = (exc.message or "").lower()
+            if "not modified" in low:
+                return
+            if "not found" not in low:
+                try:
+                    await bot.edit_message_reply_markup(
+                        chat_id=chat_id, message_id=mid, reply_markup=kb
+                    )
+                    return
+                except TelegramBadRequest as exc2:
+                    low2 = (exc2.message or "").lower()
+                    if "not modified" in low2:
+                        return
+    await purge_pick_app_plaque(bot, chat_id, uid)
+    sent = await bot.send_message(chat_id, body, reply_markup=kb)
+    store.set_customer_pick_app_mid(uid, sent.message_id)
+
+
+def _pick_application_kb(apps: list) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"{a.work_type_name}: {a.topic[:40]}",
+                    callback_data=f"cust:chat:{a.id[:8]}",
+                )
+            ]
+            for a in sorted(apps, key=lambda x: x.created_at, reverse=True)[:10]
+        ]
+    )
+
+
+_CUSTOMER_CHAT_BLOCKED = frozenset(
+    {"Новая заявка", "Мои заявки", "Мои заказы", "Написать менеджеру", "Сменить роль"}
+)
+
+_OTHER_ROLE_MENU = frozenset(
+    {
+        "Новые заявки",
+        "Заявки в работе",
+        "Все активные",
+        "Очередь задач",
+        "Активные заявки",
+        "Заявки на котировку",
+        "Предложения",
+        "Мои заказы",
+    }
+)
+
+
+def _editable_app(prefix: str, user_id: int):
+    app = store.find_by_id_prefix(prefix)
+    if not app:
+        return None
+    return store.customer_can_edit_application(app.id, user_id)
+
+
+async def _notify_managers_application_edited(bot, app, note: str) -> None:
+    store.touch_application_after_customer_edit(app.id, note=note)
+    await post_application_edited(bot, app, note)
+    if not mirror_operational_event_to_manager_dm():
+        return
+    for mid in settings.manager_ids():
+        if mid == app.customer_telegram_id:
+            continue
+        try:
+            await bot.send_message(
+                mid,
+                f"✏️ Клиент изменил заявку <code>{app.id[:8]}</code>\n"
+                f"{escape_html(note)}\n"
+                f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:60])}",
+                reply_markup=manager_open_kb(app.id),
+            )
+        except Exception:
+            pass
+
+
+async def _enter_customer_chat(
+    target: Message, state: FSMContext, app, *, uid: int
+) -> None:
+    if target.bot:
+        await dismiss_customer_notify(target.bot, target.chat.id, app.id)
+    store.set_customer_active_dialog(uid, app.id)
+    await state.set_state(CustomerChatRoom.active)
+    panel_mid = await open_customer_chat_panel(
+        target,
+        uid=uid,
+        application_id=app.id,
+        app=app,
+    )
+    await state.update_data(
+        application_id=app.id,
+        customer_id=uid,
+        nav_panel_mid=panel_mid,
+        nav_hint_mid=store.get_customer_chat_hint(uid, app.id),
+        chat_session_cleanup_ids=[],
+    )
+
+
+async def _reply_apps_list(
+    message: Message,
+    uid: int,
+    *,
+    mode: str = "active",
+    page: int = 0,
+    from_menu: bool = False,
+) -> None:
+    bot = message.bot
+    chat_id = message.chat.id
+    if not bot:
+        return
+    if from_menu:
+        await send_customer_apps_list(bot, chat_id, uid, mode, page)
+        return
+    mid = store.get_customer_apps_list_mid(uid)
+    if mid:
+        await navigate_customer_apps_list(
+            bot,
+            chat_id,
+            uid,
+            mode,
+            page,
+            clicked_message_id=mid,
+        )
+        return
+    await purge_other_list_plaques(bot, chat_id, uid, keep=None)
+    await show_customer_apps_list(message, uid, mode, page)
+
+
+def _require_customer(message: Message) -> bool:
+    return store.get_role(message.from_user.id) == "customer"  # type: ignore[union-attr]
+
+
+def _customer_chat_session(uid: int) -> bool:
+    """Заказчик или уже открыт диалог (тест: один tg на роли)."""
+    role = store.get_role(uid)
+    if role == "manager":
+        return False
+    if role == "customer":
+        return True
+    if store.get_customer_active_dialog(uid):
+        return True
+    return False
+
+
+def _require_customer_user(user_id: int) -> bool:
+    return store.get_role(user_id) == "customer"
+
+
+def _deny_unless_customer(callback: CallbackQuery) -> bool:
+    if not _require_customer_user(callback.from_user.id):
+        callback.answer(
+            "Кнопки заказчика. Сначала «Сменить роль» → Заказчик.",
+            show_alert=True,
+        )
+        return False
+    return True
+
+
+async def _abort_new_application_draft(
+    callback: CallbackQuery, state: FSMContext, *, toast: str
+) -> None:
+    data = await state.get_data()
+    app_id = data.get("app_id")
+    if app_id and app_id in store.applications:
+        app = store.applications[app_id]
+        if app.status == "draft":
+            del store.applications[app_id]
+            store.save()
+    msg = callback.message
+    if msg and msg.bot:
+        if isinstance(msg, Message) and msg.message_id:
+            await draft_track_msg(state, msg)
+        await purge_draft_flow_messages(msg.bot, msg.chat.id, state)
+    await state.clear()
+    if callback.message and callback.message.bot:
+        await restore_customer_main_menu(
+            callback.message.bot,
+            callback.message.chat.id,
+            callback.from_user.id,
+            anchor=None,
+        )
+    await callback.answer(toast)
+
+
+async def _discard_new_application_draft_on_menu(
+    message: Message, state: FSMContext
+) -> bool:
+    """Сброс черновика «Новая заявка» при переходе в другое меню (без отмены кнопкой)."""
+    st = await state.get_state()
+    data = await state.get_data()
+    in_new = bool(st and str(st).startswith("NewApplication"))
+    has_tracked = bool(data.get("draft_cleanup_ids"))
+    app_id = data.get("app_id")
+    has_draft_app = False
+    if app_id and app_id in store.applications:
+        has_draft_app = store.applications[app_id].status == "draft"
+    if not in_new and not has_tracked and not has_draft_app:
+        return False
+    if has_draft_app:
+        del store.applications[app_id]
+        store.save()
+    if message.bot:
+        await purge_draft_flow_messages(message.bot, message.chat.id, state)
+    await state.clear()
+    return True
+
+
+async def _abort_new_application_draft_message(
+    message: Message, state: FSMContext
+) -> None:
+    data = await state.get_data()
+    app_id = data.get("app_id")
+    uid = message.from_user.id  # type: ignore[union-attr]
+    if app_id and app_id in store.applications:
+        app = store.applications[app_id]
+        if app.status == "draft":
+            del store.applications[app_id]
+            store.save()
+    if message.bot:
+        await purge_draft_flow_messages(message.bot, message.chat.id, state)
+    await state.clear()
+    if message.bot:
+        await restore_customer_main_menu(
+            message.bot, message.chat.id, uid, anchor=None
+        )
+    await consume_user_nav(message)
+
+
+@router.message(F.text == "Новая заявка")
+async def new_application(message: Message, state: FSMContext) -> None:
+    if not _require_customer(message):
+        await message.answer("Доступно только заказчику. Нажмите «Сменить роль».")
+        return
+    uid = message.from_user.id  # type: ignore[union-attr]
+    if message.bot:
+        await purge_other_list_plaques(
+            message.bot, message.chat.id, uid, keep=None
+        )
+    await _discard_new_application_draft_on_menu(message, state)
+    if message.bot:
+        await clear_finish_dialog_plaque(
+            message.bot, message.chat.id, uid, anchor=message
+        )
+    await consume_user_nav(message)
+    app = store.create_application(message.from_user.id)  # type: ignore[union-attr]
+    await state.set_state(NewApplication.work_type)
+    await state.update_data(app_id=app.id, draft_cleanup_ids=[])
+    sent = await message.answer("Выберите вид работы:", reply_markup=work_types_kb())
+    await draft_track_msg(state, sent)
+
+
+@router.callback_query(NewApplication.work_type, F.data.startswith("wt:"))
+async def on_work_type(callback: CallbackQuery, state: FSMContext) -> None:
+    code = callback.data.split(":", 1)[1]
+    if code == "cancel":
+        await _abort_new_application_draft(callback, state, toast="Заявка отменена")
+        return
+    wt = WT_BY_CODE.get(code)
+    if not wt:
+        await callback.answer("Неизвестный тип", show_alert=True)
+        return
+    data = await state.get_data()
+    app_id = data["app_id"]
+    app = store.applications.get(app_id)
+    if app:
+        app.work_type_code = wt[0]
+        app.work_type_name = wt[1]
+        store.save()
+    await state.update_data(requires_parts=wt[2])
+    await state.set_state(NewApplication.topic)
+    await callback.message.edit_text(f"Услуга: {wt[1]}")
+    await draft_track_msg(state, callback.message)
+    prompt = await callback.message.answer(
+        "Тема работы (3–500 символов):",
+        reply_markup=draft_flow_cancel_kb(),
+    )
+    await draft_track_msg(state, prompt)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "app:cancel")
+async def cancel_app_draft(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    st = await state.get_state()
+    if not st or not str(st).startswith("NewApplication"):
+        await callback.answer()
+        return
+    await _abort_new_application_draft(callback, state, toast="Заявка отменена")
+
+
+@router.message(
+    StateFilter(NewApplication),
+    F.text.in_({"Отмена", "Отменить"}),
+)
+async def cancel_app_draft_text(message: Message, state: FSMContext) -> None:
+    if not _require_customer(message):
+        return
+    await _abort_new_application_draft_message(message, state)
+
+
+@router.message(NewApplication.topic)
+async def on_topic(message: Message, state: FSMContext) -> None:
+    await draft_track_msg(state, message)
+    topic = (message.text or "").strip()
+    if len(topic) < 3:
+        err = await message.answer(
+            "Слишком коротко. Введите тему:",
+            reply_markup=draft_flow_cancel_kb(),
+        )
+        await draft_track_msg(state, err)
+        return
+    data = await state.get_data()
+    app = store.applications.get(data["app_id"])
+    if app:
+        app.topic = topic[:500]
+        store.save()
+    await state.set_state(NewApplication.description)
+    prompt = await message.answer(
+        "Краткое описание / пожелания (можно «—»):",
+        reply_markup=draft_flow_cancel_kb(),
+    )
+    await draft_track_msg(state, prompt)
+
+
+@router.message(NewApplication.description)
+async def on_description(message: Message, state: FSMContext) -> None:
+    await draft_track_msg(state, message)
+    data = await state.get_data()
+    app = store.applications.get(data["app_id"])
+    if app:
+        app.description = (message.text or "—").strip()[:2000]
+        store.save()
+    if data.get("requires_parts"):
+        await state.set_state(NewApplication.parts_count)
+        prompt = await message.answer(
+            "Сколько частей (глав)?", reply_markup=parts_count_kb()
+        )
+        await draft_track_msg(state, prompt)
+        return
+    await _begin_attachments_step(message, state)
+
+
+@router.callback_query(NewApplication.parts_count, F.data.startswith("parts:"))
+async def on_parts(callback: CallbackQuery, state: FSMContext) -> None:
+    n = int(callback.data.split(":")[1])
+    data = await state.get_data()
+    app = store.applications.get(data["app_id"])
+    if app:
+        app.parts_count = n
+        store.save()
+    await draft_track_msg(state, callback.message)
+    await callback.message.edit_text(f"Частей: {n}")
+    await callback.answer()
+    await _begin_attachments_step(callback.message, state)  # type: ignore[arg-type]
+
+
+async def _begin_attachments_step(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    app = store.applications.get(data.get("app_id", ""))
+    if not app:
+        await message.answer("Черновик не найден. «Новая заявка».")
+        await state.clear()
+        return
+    await state.set_state(NewApplication.attachments)
+    await state.update_data(att_overflow_note="")
+    await send_attachments_prompt(message, state, app.id)
+
+
+async def _show_confirm(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    app = store.applications.get(data["app_id"])
+    if not app:
+        await message.answer("Черновик не найден. Начните с «Новая заявка».")
+        await state.clear()
+        return
+    parts = f"\n• Частей: {app.parts_count}" if app.parts_count else ""
+    overflow = (data.get("att_overflow_note") or "").strip()
+    mats = draft_attachments_confirm_block(app, overflow_note=overflow)
+    text = (
+        f"<b>Проверьте заявку</b>\n"
+        f"• Услуга: {escape_html(app.work_type_name)}\n"
+        f"• Тема: {escape_html(app.topic)}\n"
+        f"• Описание: {escape_html(app.description)}{parts}\n"
+        f"{mats}\n\n"
+        "После отправки менеджер свяжется с вами здесь, в боте."
+    )
+    await state.set_state(NewApplication.confirm)
+    sent = await message.answer(
+        text,
+        reply_markup=confirm_application_kb(show_back_attachments=True),
+    )
+    await draft_track_msg(state, sent)
+
+
+@router.message(NewApplication.attachments, F.media_group_id)
+async def on_application_attachment_album(
+    message: Message, state: FSMContext
+) -> None:
+    schedule_draft_attachment_album(message, state)
+
+
+@router.message(NewApplication.attachments, F.document | F.photo)
+async def on_application_attachment(message: Message, state: FSMContext) -> None:
+    await process_attachment_batch([message], state)
+
+
+@router.message(NewApplication.attachments)
+async def on_application_attachment_other(message: Message, state: FSMContext) -> None:
+    if (message.text or "").startswith("/"):
+        return
+    hint = await message.answer(
+        "Только файлы (📎) или кнопки «Готово» / «Пропустить» ниже."
+    )
+    await draft_track_msg(state, hint)
+
+
+@router.callback_query(NewApplication.attachments, F.data.in_(("app:att:done", "app:att:skip")))
+async def on_attachments_done(callback: CallbackQuery, state: FSMContext) -> None:
+    await callback.answer()
+    if not callback.message:
+        return
+    chat_id = callback.message.chat.id
+    await dismiss_attachments_prompt(callback.bot, chat_id, state)
+    await _show_confirm(callback.message, state)
+
+
+@router.callback_query(NewApplication.confirm, F.data == "app:att:back")
+async def on_attachments_back(callback: CallbackQuery, state: FSMContext) -> None:
+    await callback.answer()
+    data = await state.get_data()
+    app = store.applications.get(data.get("app_id", ""))
+    if not app:
+        await callback.message.edit_text("Черновик не найден.")  # type: ignore[union-attr]
+        return
+    await state.set_state(NewApplication.attachments)
+    await send_attachments_prompt(callback.message, state, app.id)  # type: ignore[arg-type]
+
+
+@router.callback_query(NewApplication.confirm, F.data == "app:submit")
+async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    app_id = data.get("app_id")
+    if not app_id:
+        await callback.answer("Ошибка", show_alert=True)
+        return
+
+    await callback.answer("⏳ Идёт обработка — подождите")
+    msg = callback.message
+    if msg:
+        try:
+            await msg.edit_text(  # type: ignore[union-attr]
+                "⏳ <b>Идёт обработка заявки перед отправкой</b>\n"
+                "Прикрепляем материалы и передаём менеджеру — подождите немного.",
+                reply_markup=None,
+            )
+        except TelegramBadRequest:
+            pass
+
+    app = store.submit_application(app_id)
+    if not app:
+        await state.clear()
+        if msg:
+            try:
+                await msg.edit_text(  # type: ignore[union-attr]
+                    "Не удалось отправить заявку. Попробуйте «Новая заявка» или /start."
+                )
+            except TelegramBadRequest:
+                pass
+        return
+
+    chat_id = msg.chat.id  # type: ignore[union-attr]
+    if msg and msg.message_id:
+        await draft_track_msg(state, msg)
+    await purge_draft_flow_messages(callback.bot, chat_id, state)
+    await state.clear()
+
+    if forum_enabled():
+        await ensure_application_forum_topic(callback.bot, app)
+    await commit_and_forward_draft_files(callback.bot, app)
+    mats = draft_attachments_summary(app)
+    n_att = len(app.draft_attachments)
+    limit = settings.application_max_draft_attachments
+    att_line = ""
+    if n_att:
+        att_line = (
+            f"Материалы: менеджеру ушло <b>{n_att}</b> файл(ов) вместе с заявкой.\n"
+        )
+        if n_att >= limit:
+            from bot.application_attachments import EXTRA_FILES_ROUTE
+
+            att_line += f"<i>{EXTRA_FILES_ROUTE}</i>\n"
+    success_text = (
+        f"✅ <b>Заявка отправлена</b>\n"
+        f"<code>{app.id[:8]}</code> · {escape_html(app.work_type_name)}\n"
+        f"{escape_html(app.topic[:80])}\n\n"
+        f"Статус: <b>{status_label(app.status)}</b> · {mats}\n"
+        f"{att_line}\n"
+        f"Менеджер согласует цену и напишет <b>уведомлением</b> "
+        f"(переписка — в «Мои заявки», не в общей ленте).\n"
+        f"<i>Обычно ответ в рабочие часы.</i>"
+    )
+    await callback.bot.send_message(
+        chat_id,
+        success_text,
+        reply_markup=submit_success_kb(app.id),
+    )
+    if forum_enabled():
+        await forum_inbox_new_application(callback.bot, app)
+    elif mirror_operational_event_to_manager_dm():
+        for mid in settings.manager_ids():
+            if mid == app.customer_telegram_id:
+                continue
+            try:
+                await callback.bot.send_message(
+                    mid,
+                    f"<b>Новая заявка</b> <code>{app.id[:8]}</code>\n"
+                    f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:80])}\n"
+                    f"Заказчик tg:<code>{app.customer_telegram_id}</code>\n"
+                    f"Вложений: {len(app.draft_attachments)}",
+                    reply_markup=manager_open_kb(app.id),
+                )
+            except Exception:
+                pass
+
+
+@router.callback_query(F.data == "app:resume_draft")
+async def resume_draft(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    uid = callback.from_user.id
+    drafts = [a for a in store.customer_applications(uid) if a.status == "draft"]
+    if not drafts:
+        await callback.answer("Черновик не найден", show_alert=True)
+        return
+    app = max(drafts, key=lambda a: a.created_at)
+    wt = WT_BY_CODE.get(app.work_type_code) if app.work_type_code else None
+    await state.update_data(
+        app_id=app.id, requires_parts=bool(wt and wt[2]), draft_cleanup_ids=[]
+    )
+    target = callback.message  # type: ignore[assignment]
+    sent = None
+    if not app.work_type_code:
+        await state.set_state(NewApplication.work_type)
+        sent = await target.answer("Выберите вид работы:", reply_markup=work_types_kb())
+    elif not app.topic:
+        await state.set_state(NewApplication.topic)
+        sent = await target.answer(
+            "Тема работы (3–500 символов):",
+            reply_markup=draft_flow_cancel_kb(),
+        )
+    elif not app.description:
+        await state.set_state(NewApplication.description)
+        sent = await target.answer(
+            "Краткое описание / пожелания:",
+            reply_markup=draft_flow_cancel_kb(),
+        )
+    elif wt and wt[2] and not app.parts_count:
+        await state.set_state(NewApplication.parts_count)
+        sent = await target.answer(
+            "Сколько частей (глав)?", reply_markup=parts_count_kb()
+        )
+    else:
+        await state.set_state(NewApplication.attachments)
+        await send_attachments_prompt(target, state, app.id)  # type: ignore[arg-type]
+    if sent:
+        await draft_track_msg(state, sent)
+    await callback.answer()
+
+
+def _customer_main_menu_nav(text: str | None) -> bool:
+    if not text:
+        return False
+    if text in _CUSTOMER_CHAT_BLOCKED:
+        return True
+    return "Мои заявки" in text
+
+
+@router.message(F.func(lambda m: bool(m.text) and "Мои заявки" in m.text))
+async def my_applications(message: Message, state: FSMContext) -> None:
+    if not _require_customer(message):
+        await message.answer("Доступно только заказчику.")
+        return
+    uid = message.from_user.id  # type: ignore[union-attr]
+    was_in_chat = await _customer_was_in_chat(state, uid)
+    app_id = store.get_customer_active_dialog(uid) or (
+        (await state.get_data()).get("application_id")
+    )
+    if was_in_chat:
+        await _leave_customer_chat(uid, app_id, state)
+    await _discard_new_application_draft_on_menu(message, state)
+    if message.bot:
+        await clear_finish_dialog_plaque(
+            message.bot, message.chat.id, uid, anchor=message
+        )
+    if message.bot:
+        if was_in_chat and app_id:
+            await drop_customer_chat_hint(
+                message.bot, message.chat.id, uid, app_id
+            )
+        await _reply_apps_list(
+            message, uid, mode="active", from_menu=True
+        )
+        await refresh_customer_main_menu_keyboard(
+            message.bot, message.chat.id, uid, force=True
+        )
+    await consume_user_nav(message)
+
+
+@router.message(F.text == "Мои заказы")
+async def my_orders(message: Message, state: FSMContext) -> None:
+    if not _require_customer(message):
+        await message.answer("Доступно только заказчику.")
+        return
+    uid = message.from_user.id  # type: ignore[union-attr]
+    await _discard_new_application_draft_on_menu(message, state)
+    if message.bot:
+        from bot.customer_orders_list import send_customer_orders_list
+
+        await send_customer_orders_list(
+            message.bot, message.chat.id, uid, mode="active", page=0
+        )
+    await consume_user_nav(message)
+
+
+@router.message(F.text == "Сообщения от менеджера")
+async def manager_messages_redirect(message: Message, state: FSMContext) -> None:
+    """Старый пункт меню — ведём в «Мои заявки»."""
+    if not _require_customer(message):
+        return
+    uid = message.from_user.id  # type: ignore[union-attr]
+    await _discard_new_application_draft_on_menu(message, state)
+    if message.bot:
+        await _reply_apps_list(
+            message, uid, mode="active", from_menu=True
+        )
+    await consume_user_nav(message)
+
+@router.callback_query(F.data.startswith("cust:olist"))
+async def customer_orders_list_cb(
+    callback: CallbackQuery, state: FSMContext
+) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    from bot.customer_orders_list import (
+        navigate_customer_orders_list,
+        parse_orders_list_callback,
+    )
+
+    data = callback.data or ""
+    if data == "cust:olist":
+        data = "cust:olist:active:0"
+    parsed = parse_orders_list_callback(data)
+    if not parsed:
+        await callback.answer("Ошибка списка", show_alert=True)
+        return
+    mode, page = parsed
+    await callback.answer()
+    msg = callback.message
+    if not msg or not msg.bot:
+        return
+    uid = callback.from_user.id
+    was_in_chat = await _customer_was_in_chat(state, uid)
+    app_id = store.get_customer_active_dialog(uid) or (
+        (await state.get_data()).get("application_id")
+    )
+    if was_in_chat:
+        await _leave_customer_chat(uid, app_id, state)
+    await navigate_customer_orders_list(
+        msg.bot,
+        msg.chat.id,
+        uid,
+        mode,
+        page,
+        clicked_message_id=msg.message_id,
+    )
+    if was_in_chat:
+        await _customer_restore_main_menu_after_chat(
+            msg.bot, msg.chat.id, uid, app_id
+        )
+    else:
+        await refresh_customer_main_menu_keyboard(
+            msg.bot, msg.chat.id, uid, force=True
+        )
+
+
+@router.callback_query(F.data.startswith("cust:orderopen:"))
+async def customer_open_order(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    from bot.customer_dialogue import customer_order_kb, customer_order_screen
+
+    prefix = (callback.data or "").split(":", 2)[2]
+    order = store.find_order_by_id_prefix(prefix)
+    if not order or order.customer_telegram_id != callback.from_user.id:
+        await callback.answer("Не найдено", show_alert=True)
+        return
+    await callback.answer()
+    msg = callback.message
+    uid = callback.from_user.id
+    was_in_chat = await _customer_was_in_chat(state, uid)
+    app_id = order.application_id
+    if was_in_chat:
+        await _leave_customer_chat(uid, app_id, state)
+    if msg:
+        await msg.answer(
+            customer_order_screen(order.id),
+            reply_markup=customer_order_kb(order.id),
+        )
+    if was_in_chat and msg and msg.bot:
+        await _customer_restore_main_menu_after_chat(
+            msg.bot, msg.chat.id, uid, app_id
+        )
+
+
+@router.callback_query(F.data.startswith("cust:list"))
+async def customer_list_page_cb(
+    callback: CallbackQuery, state: FSMContext
+) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    data = callback.data or ""
+    if data == "cust:list":
+        data = "cust:list:active:0"
+    if ":closed" in data or ":archive" in data:
+        from bot.customer_orders_list import (
+            navigate_customer_orders_list,
+            parse_orders_list_callback,
+        )
+
+        redir = data.replace("cust:list", "cust:olist", 1)
+        parsed_o = parse_orders_list_callback(redir)
+        if not parsed_o:
+            await callback.answer("Ошибка списка", show_alert=True)
+            return
+        mode, page = parsed_o
+        await callback.answer()
+        msg = callback.message
+        if msg and msg.bot:
+            uid = callback.from_user.id
+            await navigate_customer_orders_list(
+                msg.bot,
+                msg.chat.id,
+                uid,
+                mode,
+                page,
+                clicked_message_id=msg.message_id,
+            )
+        return
+    parsed = parse_list_callback(data)
+    if not parsed:
+        await callback.answer("Ошибка списка", show_alert=True)
+        return
+    mode, page = parsed
+    await callback.answer()
+    msg = callback.message
+    if not msg or not msg.bot:
+        return
+    uid = callback.from_user.id
+    was_in_chat = await _customer_was_in_chat(state, uid)
+    app_id = store.get_customer_active_dialog(uid) or (
+        (await state.get_data()).get("application_id")
+    )
+    if was_in_chat:
+        await _leave_customer_chat(uid, app_id, state)
+    await navigate_customer_apps_list(
+        msg.bot,
+        msg.chat.id,
+        uid,
+        mode,
+        page,
+        clicked_message_id=msg.message_id,
+    )
+    if was_in_chat:
+        await _customer_restore_main_menu_after_chat(
+            msg.bot, msg.chat.id, uid, app_id
+        )
+    else:
+        await refresh_customer_main_menu_keyboard(
+            msg.bot, msg.chat.id, uid, force=True
+        )
+
+
+@router.callback_query(F.data.startswith("cust:hist:"))
+async def customer_history_page(
+    callback: CallbackQuery, state: FSMContext
+) -> None:
+    parts = callback.data.split(":")
+    if len(parts) != 4:
+        await callback.answer("Ошибка кнопки", show_alert=True)
+        return
+    prefix, page_s = parts[2], parts[3]
+    try:
+        page = int(page_s)
+    except ValueError:
+        await callback.answer("Ошибка страницы", show_alert=True)
+        return
+    if not _deny_unless_customer(callback):
+        return
+    app = store.find_by_id_prefix(prefix)
+    if not app or app.customer_telegram_id != callback.from_user.id:
+        await callback.answer("Не найдено", show_alert=True)
+        return
+    uid = callback.from_user.id
+    was_in_chat = await _customer_was_in_chat(state, uid)
+    if was_in_chat:
+        await _leave_customer_chat(uid, app.id, state)
+    if page == 0 and callback.message and callback.message.bot:
+        await dismiss_customer_notify(
+            callback.message.bot,
+            callback.message.chat.id,
+            app.id,
+        )
+    await handle_history_callback(callback, app.id, page)
+    if (
+        was_in_chat
+        and callback.message
+        and callback.message.bot
+    ):
+        await _customer_restore_main_menu_after_chat(
+            callback.message.bot,
+            callback.message.chat.id,
+            uid,
+            app.id,
+        )
+
+
+async def _collapse_application_card(
+    message: Message | None, application_id: str
+) -> None:
+    """Убрать 🔴 и блок «Новое сообщение» с карточки после выбора кнопки."""
+    if not message or not message.text:
+        return
+    if not message.text.startswith("📋"):
+        return
+    try:
+        await message.edit_text(
+            customer_application_screen(application_id, just_opened=False),
+            reply_markup=customer_app_kb(application_id),
+        )
+    except TelegramBadRequest:
+        pass
+
+
+async def _leave_customer_chat(
+    uid: int, app_id: str | None, state: FSMContext
+) -> None:
+    store.clear_customer_active_dialog(uid)
+    await state.clear()
+
+
+async def _customer_was_in_chat(state: FSMContext, uid: int) -> bool:
+    st = await state.get_state()
+    return st == CustomerChatRoom.active.state or bool(
+        store.get_customer_active_dialog(uid)
+    )
+
+
+async def _customer_restore_main_menu_after_chat(
+    bot: Bot,
+    chat_id: int,
+    uid: int,
+    app_id: str | None,
+    *,
+    anchor: Message | None = None,
+) -> None:
+    """Убрать reply-клавиатуру «🏁 Выйти из диалога» → главное меню заказчика."""
+    if app_id:
+        await drop_customer_chat_hint(bot, chat_id, uid, app_id)
+    await refresh_customer_main_menu_keyboard(
+        bot, chat_id, uid, anchor=anchor, force=True
+    )
+
+
+async def _purge_customer_chat_transcript(
+    bot: Bot,
+    chat_id: int,
+    uid: int,
+    app_id: str,
+    state: FSMContext,
+) -> None:
+    await purge_chat_session_messages(bot, chat_id, state)
+    await drop_customer_chat_hint(bot, chat_id, uid, app_id)
+
+
+@router.callback_query(F.data.startswith("cust:open:"))
+async def customer_open_app(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    prefix = callback.data.split(":", 2)[2]
+    app = store.find_by_id_prefix(prefix)
+    if not app or app.customer_telegram_id != callback.from_user.id:
+        await callback.answer("Не найдено", show_alert=True)
+        return
+    if app.status in store._TERMINAL_APP_STATUSES:
+        order = store.order_for_application(app.id)
+        tip = (
+            "Заявка завершена — смотрите «Мои заказы» → Закрытые."
+            if order
+            else "Эта заявка больше не активна."
+        )
+        await callback.answer(tip, show_alert=True)
+        return
+    screen = customer_application_screen(
+        app.id,
+        just_opened=True,
+        preview_new_from_manager=app.customer_unread_manager > 0,
+        unread_shown=max(0, app.customer_unread_manager - 1),
+    )
+    kb = customer_app_kb(app.id)
+    await callback.answer()
+    msg = callback.message
+    uid = callback.from_user.id
+    was_in_chat = await _customer_was_in_chat(state, uid)
+    if msg and msg.bot:
+        await dismiss_customer_notify(
+            msg.bot,
+            msg.chat.id,
+            app.id,  # type: ignore[union-attr]
+            read_count=1,
+        )
+    data = await state.get_data()
+    if (
+        data.get("application_id") == app.id
+        and data.get("chat_session_cleanup_ids")
+        and msg
+        and msg.bot
+    ):
+        await _purge_customer_chat_transcript(
+            msg.bot,  # type: ignore[union-attr]
+            msg.chat.id,  # type: ignore[union-attr]
+            callback.from_user.id,
+            app.id,
+            state,
+        )
+    await _leave_customer_chat(callback.from_user.id, app.id, state)
+    if msg and message_is_customer_notify(msg.text):
+        msg = None
+    if msg and (
+        message_is_customer_apps_list(msg.text)
+        or message_is_customer_history(msg.text)
+        or message_is_customer_chat_panel(msg.text)
+        or message_is_customer_edit_menu(msg.text)
+    ):
+        try:
+            await msg.edit_text(screen, reply_markup=kb)  # type: ignore[union-attr]
+            store.pop_customer_chat_panel(callback.from_user.id, app.id)
+            store.pop_customer_nav_orphan(callback.from_user.id, app.id)
+            if message_is_customer_apps_list(msg.text):
+                store.set_customer_apps_list_mid(
+                    callback.from_user.id, msg.message_id
+                )
+            if was_in_chat and msg.bot:
+                await _customer_restore_main_menu_after_chat(
+                    msg.bot,  # type: ignore[union-attr]
+                    msg.chat.id,  # type: ignore[union-attr]
+                    uid,
+                    app.id,
+                )
+            elif msg.bot:
+                await refresh_customer_main_menu_keyboard(
+                    msg.bot,
+                    msg.chat.id,
+                    uid,
+                    force=True,
+                )
+            return
+        except TelegramBadRequest:
+            pass
+    chat_id = msg.chat.id if msg else callback.message.chat.id  # type: ignore[union-attr]
+    bot = callback.bot
+    if msg and not message_is_customer_notify(msg.text):
+        sent = await msg.answer(screen, reply_markup=kb)  # type: ignore[union-attr]
+    else:
+        sent = await bot.send_message(chat_id, screen, reply_markup=kb)
+    store.set_customer_apps_list_mid(callback.from_user.id, sent.message_id)
+    if was_in_chat and bot:
+        await _customer_restore_main_menu_after_chat(
+            bot, chat_id, uid, app.id
+        )
+    else:
+        await refresh_customer_main_menu_keyboard(
+            bot, chat_id, uid, force=True
+        )
+
+
+@router.callback_query(
+    F.data.startswith("cust:edit:") & ~F.data.startswith("cust:editfld:")
+)
+async def customer_edit_menu(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    await state.clear()
+    prefix = callback.data.split(":", 2)[2]
+    app = _editable_app(prefix, callback.from_user.id)
+    if not app:
+        await callback.answer("Редактирование недоступно", show_alert=True)
+        return
+    await callback.answer()
+    store.mark_customer_read(app.id)
+    screen = customer_edit_menu_text(app.id)
+    kb = customer_edit_menu_kb(app.id)
+    msg = callback.message
+    if msg and message_replaceable_nav_screen(msg.text):
+        try:
+            await msg.edit_text(screen, reply_markup=kb)  # type: ignore[union-attr]
+            return
+        except TelegramBadRequest:
+            pass
+    await msg.answer(screen, reply_markup=kb)  # type: ignore[union-attr]
+
+
+@router.callback_query(F.data.startswith("cust:editfld:"))
+async def customer_edit_pick_field(
+    callback: CallbackQuery, state: FSMContext
+) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    parts = callback.data.split(":")
+    if len(parts) < 4:
+        await callback.answer("Ошибка", show_alert=True)
+        return
+    field, prefix = parts[2], parts[3]
+    app = _editable_app(prefix, callback.from_user.id)
+    if not app:
+        await callback.answer("Редактирование недоступно", show_alert=True)
+        return
+    await callback.answer()
+    await state.update_data(app_id=app.id)
+    if field == "topic":
+        await state.set_state(EditApplication.topic)
+        await callback.message.answer(  # type: ignore[union-attr]
+            f"Текущая тема:\n<i>{escape_html(app.topic)}</i>\n\n"
+            "Новая тема (3–500 символов):"
+        )
+        return
+    if field == "desc":
+        await state.set_state(EditApplication.description)
+        await callback.message.answer(  # type: ignore[union-attr]
+            f"Текущее описание:\n<i>{escape_html(app.description[:500])}</i>\n\n"
+            "Новое описание / пожелания:"
+        )
+        return
+    if field == "wt":
+        await state.set_state(EditApplication.work_type)
+        await callback.message.answer(  # type: ignore[union-attr]
+            "Новый вид работы:",
+            reply_markup=work_types_kb(),
+        )
+        return
+    if field == "parts":
+        await state.set_state(EditApplication.parts_count)
+        await callback.message.answer(  # type: ignore[union-attr]
+            "Сколько частей (глав)?",
+            reply_markup=parts_count_kb(),
+        )
+        return
+    await callback.answer("Неизвестное поле", show_alert=True)
+
+
+@router.message(EditApplication.topic)
+async def customer_edit_topic(message: Message, state: FSMContext) -> None:
+    if not _require_customer(message):
+        return
+    topic = (message.text or "").strip()
+    if len(topic) < 3:
+        await message.answer("Слишком коротко. Введите тему:")
+        return
+    data = await state.get_data()
+    app = store.applications.get(data.get("app_id", ""))
+    if not app or not store.customer_can_edit_application(app.id, message.from_user.id):  # type: ignore[union-attr]
+        await state.clear()
+        await message.answer("Заявка недоступна для правки.")
+        return
+    old = app.topic
+    app.topic = topic[:500]
+    store.save()
+    await state.clear()
+    was = f"{old[:60]}…" if len(old) > 60 else old
+    note = f"Изменена тема (было: {was})"
+    await _notify_managers_application_edited(message.bot, app, note)
+    await message.answer(
+        "✓ Тема обновлена.",
+        reply_markup=customer_app_kb(app.id),
+    )
+    await message.answer(customer_application_screen(app.id, just_opened=True))
+
+
+@router.message(EditApplication.description)
+async def customer_edit_description(message: Message, state: FSMContext) -> None:
+    if not _require_customer(message):
+        return
+    text = (message.text or "—").strip()[:2000]
+    data = await state.get_data()
+    app = store.applications.get(data.get("app_id", ""))
+    if not app or not store.customer_can_edit_application(app.id, message.from_user.id):  # type: ignore[union-attr]
+        await state.clear()
+        await message.answer("Заявка недоступна для правки.")
+        return
+    app.description = text
+    store.save()
+    await state.clear()
+    await _notify_managers_application_edited(message.bot, app, "Изменено описание")
+    await message.answer(
+        "✓ Описание обновлено.",
+        reply_markup=customer_app_kb(app.id),
+    )
+    await message.answer(customer_application_screen(app.id, just_opened=True))
+
+
+@router.callback_query(EditApplication.work_type, F.data.startswith("wt:"))
+async def customer_edit_work_type(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    code = callback.data.split(":", 1)[1]
+    if code == "cancel":
+        await state.clear()
+        await callback.message.edit_text("Правка отменена.")  # type: ignore[union-attr]
+        await callback.answer()
+        return
+    wt = WT_BY_CODE.get(code)
+    if not wt:
+        await callback.answer("Неизвестный тип", show_alert=True)
+        return
+    data = await state.get_data()
+    app = store.applications.get(data.get("app_id", ""))
+    if not app or not store.customer_can_edit_application(app.id, callback.from_user.id):
+        await state.clear()
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    old = app.work_type_name
+    app.work_type_code = wt[0]
+    app.work_type_name = wt[1]
+    if not wt[2]:
+        app.parts_count = 0
+    store.save()
+    await state.clear()
+    note = f"Изменён вид работы (было: {old})"
+    await _notify_managers_application_edited(callback.bot, app, note)
+    await callback.answer("Сохранено")
+    await callback.message.answer(  # type: ignore[union-attr]
+        f"✓ Услуга: <b>{wt[1]}</b>",
+        reply_markup=customer_app_kb(app.id),
+    )
+    await callback.message.answer(customer_application_screen(app.id, just_opened=True))  # type: ignore[union-attr]
+
+
+@router.callback_query(EditApplication.parts_count, F.data.startswith("parts:"))
+async def customer_edit_parts(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    n = int(callback.data.split(":")[1])
+    data = await state.get_data()
+    app = store.applications.get(data.get("app_id", ""))
+    if not app or not store.customer_can_edit_application(app.id, callback.from_user.id):
+        await state.clear()
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    old = app.parts_count
+    app.parts_count = n
+    store.save()
+    await state.clear()
+    note = f"Изменено число частей (было: {old}, стало: {n})"
+    await _notify_managers_application_edited(callback.bot, app, note)
+    await callback.answer("Сохранено")
+    await callback.message.edit_text(f"✓ Частей: {n}")  # type: ignore[union-attr]
+    await callback.message.answer(  # type: ignore[union-attr]
+        customer_application_screen(app.id, just_opened=True),
+        reply_markup=customer_app_kb(app.id),
+    )
+
+
+@router.callback_query(F.data.startswith("cust:chat:exit:"))
+async def customer_chat_exit_cb(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    prefix = callback.data.split(":", 3)[3]
+    app = store.find_by_id_prefix(prefix)
+    if not app or app.customer_telegram_id != callback.from_user.id:
+        await callback.answer("Не найдено", show_alert=True)
+        return
+    await callback.answer("Вы вышли из диалога")
+    msg = callback.message
+    data = await state.get_data()
+    extras = [m for m in (data.get("nav_panel_mid"), data.get("nav_hint_mid")) if m]
+    if msg.message_id:
+        extras.append(msg.message_id)
+    if msg.bot:  # type: ignore[union-attr]
+        await _purge_customer_chat_transcript(
+            msg.bot,  # type: ignore[union-attr]
+            msg.chat.id,  # type: ignore[union-attr]
+            callback.from_user.id,
+            app.id,
+            state,
+        )
+        await dismiss_customer_nav_on_chat_exit(
+            msg.bot,  # type: ignore[union-attr]
+            msg.chat.id,  # type: ignore[union-attr]
+            callback.from_user.id,
+            app.id,
+            extra_message_ids=extras,
+        )
+        await restore_customer_main_menu(
+            msg.bot,  # type: ignore[union-attr]
+            msg.chat.id,  # type: ignore[union-attr]
+            callback.from_user.id,
+            anchor=msg,  # type: ignore[arg-type]
+            notice=after_chat_menu_text(),
+        )
+    await _leave_customer_chat(callback.from_user.id, app.id, state)
+
+
+@router.callback_query(F.data.startswith("cust:chat:"))
+async def customer_chat_start(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    if callback.data.startswith("cust:chat:exit:"):
+        return
+    prefix = callback.data.split(":", 2)[2]
+    app = store.find_by_id_prefix(prefix)
+    if not app or app.customer_telegram_id != callback.from_user.id:
+        await callback.answer("Не найдено", show_alert=True)
+        return
+    if store.get_customer_active_dialog(callback.from_user.id) == app.id:
+        await callback.answer("Диалог уже открыт — см. карточку ниже")
+    else:
+        await callback.answer()
+    msg = callback.message
+    await _enter_customer_chat(
+        msg, state, app, uid=callback.from_user.id
+    )  # type: ignore[arg-type]
+    if msg and msg.bot:  # type: ignore[union-attr]
+        panel_mid = store.get_customer_chat_panel(callback.from_user.id, app.id)
+        if (
+            panel_mid
+            and msg.message_id != panel_mid
+            and message_is_customer_pick_app(msg.text)
+        ):
+            try:
+                await msg.delete()
+            except TelegramBadRequest:
+                pass
+            store.clear_customer_pick_app_mid(callback.from_user.id)
+    await _collapse_application_card(msg, app.id)  # type: ignore[arg-type]
+
+
+@router.callback_query(F.data.startswith("cust:msg:"))
+async def customer_msg_legacy(callback: CallbackQuery, state: FSMContext) -> None:
+    await customer_chat_start(callback, state)
+
+
+@router.callback_query(F.data.startswith("cust:pay:req:"))
+async def customer_pay_requisites(callback: CallbackQuery) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    prefix = callback.data.split(":", 3)[3]
+    app = store.find_by_id_prefix(prefix)
+    if not app or app.customer_telegram_id != callback.from_user.id:
+        await callback.answer("Не найдено", show_alert=True)
+        return
+    await callback.answer()
+    await callback.message.answer(  # type: ignore[union-attr]
+        f"💳 <b>Оплата</b> · <code>{app.id[:8]}</code>\n"
+        f"{escape_html(app.topic[:60])}\n\n"
+        "Тест: реквизиты пришлёт менеджер в диалоге или здесь будет СБП/счёт (§10.8).\n"
+        "После перевода нажмите <b>✅ Я оплатил</b> и приложите чек."
+    )
+
+
+@router.callback_query(F.data.startswith("cust:pay:ok:"))
+async def customer_pay_reported(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    prefix = callback.data.split(":", 3)[3]
+    app = store.find_by_id_prefix(prefix)
+    if not app or app.customer_telegram_id != callback.from_user.id:
+        await callback.answer("Не найдено", show_alert=True)
+        return
+    if app.status != "awaiting_payment":
+        await callback.answer("Сейчас оплата не ожидается", show_alert=True)
+        return
+    if store.has_open_payment_verify(app.id):
+        await callback.answer("Оплата уже на проверке", show_alert=True)
+        return
+    await state.set_state(PaymentReceipt.waiting_file)
+    await state.update_data(payment_app_id=app.id)
+    await callback.answer("Приложите чек")
+    msg = callback.message
+    if msg and msg.bot:
+        shown_unread_preview = bool(
+            msg.text and "🆕 Новое сообщение" in msg.text
+        )
+        await dismiss_customer_notify(
+            msg.bot,
+            msg.chat.id,
+            app.id,  # type: ignore[union-attr]
+            read_count=1 if shown_unread_preview else 0,
+        )
+    cancel_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="Отмена", callback_data="cust:pay:receipt:cancel"
+                )
+            ]
+        ]
+    )
+    await callback.message.answer(  # type: ignore[union-attr]
+        "🧾 <b>Подтверждение оплаты</b>\n\n"
+        "Отправьте <b>один скриншот</b> или <b>документ</b> "
+        "с чеком. Без файла оплата не будет передана менеджеру.",
+        reply_markup=cancel_kb,
+    )
+
+
+@router.callback_query(F.data.startswith("cust:pay:pending:"))
+async def customer_payment_pending(callback: CallbackQuery) -> None:
+    prefix = callback.data.split(":", 3)[3]
+    app = store.find_by_id_prefix(prefix)
+    if app and store.has_open_payment_verify(app.id):
+        text = "Чек отправлен. Менеджер проверяет оплату."
+    else:
+        text = "Статус оплаты уже изменился. Откройте заявку заново."
+    await callback.answer(text, show_alert=True)
+
+
+@router.callback_query(PaymentReceipt.waiting_file, F.data == "cust:pay:receipt:cancel")
+async def customer_payment_receipt_cancel(
+    callback: CallbackQuery, state: FSMContext
+) -> None:
+    await state.clear()
+    await callback.answer("Отменено")
+    if callback.message:
+        await callback.message.edit_text(
+            "Отправка чека отменена. Оплата не передана менеджеру."
+        )
+
+
+async def _send_payment_receipt_to_managers(message: Message, app, receipt: dict) -> None:
+    caption = (
+        f"🧾 <b>Чек оплаты</b> · <code>{app.id[:8]}</code>\n"
+        f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:50])}\n"
+        f"Клиент tg:<code>{app.customer_telegram_id}</code>\n"
+        "<i>Проверьте фактическое поступление денег.</i>"
+    )
+    delivered_to_forum = False
+    if forum_enabled() and await ensure_application_forum_topic(message.bot, app):
+        try:
+            await pace_telegram_api()
+            if receipt["kind"] == "photo":
+                await message.bot.send_photo(
+                    app.forum_chat_id,
+                    receipt["file_id"],
+                    message_thread_id=app.forum_thread_id,
+                    caption=caption,
+                    reply_markup=manager_payment_review_kb(app.id),
+                )
+            else:
+                await message.bot.send_document(
+                    app.forum_chat_id,
+                    receipt["file_id"],
+                    message_thread_id=app.forum_thread_id,
+                    caption=caption,
+                    reply_markup=manager_payment_review_kb(app.id),
+                )
+            delivered_to_forum = True
+        except Exception:
+            log.exception("payment receipt forum delivery app=%s", app.id[:8])
+    if delivered_to_forum:
+        return
+    for manager_id in settings.manager_ids():
+        if manager_id == app.customer_telegram_id:
+            continue
+        try:
+            await pace_telegram_api()
+            if receipt["kind"] == "photo":
+                await message.bot.send_photo(
+                    manager_id,
+                    receipt["file_id"],
+                    caption=caption,
+                    reply_markup=manager_payment_review_kb(app.id),
+                )
+            else:
+                await message.bot.send_document(
+                    manager_id,
+                    receipt["file_id"],
+                    caption=caption,
+                    reply_markup=manager_payment_review_kb(app.id),
+                )
+        except Exception:
+            log.exception(
+                "payment receipt manager delivery app=%s manager=%s",
+                app.id[:8],
+                manager_id,
+            )
+
+
+@router.message(PaymentReceipt.waiting_file, F.media_group_id)
+async def customer_payment_receipt_album(message: Message) -> None:
+    await message.answer(
+        "Отправьте один чек отдельным фото или документом, без альбома."
+    )
+
+
+@router.message(PaymentReceipt.waiting_file, ~F.media_group_id, F.document | F.photo)
+async def customer_payment_receipt(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id  # type: ignore[union-attr]
+    if store.get_role(uid) != "customer":
+        return
+    data = await state.get_data()
+    app = store.applications.get(data.get("payment_app_id", ""))
+    if not app or app.customer_telegram_id != uid or app.status != "awaiting_payment":
+        await state.clear()
+        await message.answer("Заявка больше не ожидает оплату.")
+        return
+    document = message.document
+    photo = message.photo[-1] if message.photo else None
+    file_size = document.file_size if document else photo.file_size if photo else 0
+    if attachment_too_large(file_size):
+        await message.answer(
+            f"Файл больше {settings.customer_max_file_mb} МБ. "
+            "Отправьте сжатый скриншот или PDF меньшего размера."
+        )
+        return
+    receipt = {
+        "file_id": document.file_id if document else photo.file_id,
+        "kind": "file" if document else "photo",
+        "name": (document.file_name or "чек") if document else "скриншот чека",
+        "size": file_size or 0,
+        "at": utc_now_iso(),
+    }
+    updated = store.report_payment(app.id, receipt=receipt)
+    if not updated:
+        await state.clear()
+        await message.answer("Оплата уже передана на проверку.")
+        return
+    store.manager_inbox.append(
+        {
+            "type": "message",
+            "from_role": "customer",
+            "from_telegram_id": uid,
+            "text": f"Чек оплаты: {receipt['name']}",
+            "application_id": app.id,
+            "work_type": app.work_type_name,
+            "topic": app.topic,
+            "at": receipt["at"],
+            "content_kind": receipt["kind"],
+            "file_id": receipt["file_id"],
+            "label": "payment_receipt",
+        }
+    )
+    store.save()
+    await state.clear()
+    await _send_payment_receipt_to_managers(message, app, receipt)
+    await refresh_customer_main_menu_keyboard(
+        message.bot, message.chat.id, uid, force=True
+    )
+    await message.answer(
+        "✓ <b>Чек принят</b>\n"
+        "Оплата передана менеджеру на проверку.",
+        reply_markup=customer_app_kb(app.id),
+    )
+
+
+@router.message(PaymentReceipt.waiting_file)
+async def customer_payment_receipt_other(message: Message) -> None:
+    if (message.text or "").startswith("/"):
+        return
+    await message.answer(
+        "Отправьте скриншот чека как <b>фото</b> или приложите "
+        "<b>документ</b>. Текстом подтвердить оплату нельзя."
+    )
+
+
+@router.message(F.text == "Написать менеджеру")
+async def write_manager_start(message: Message, state: FSMContext) -> None:
+    await _discard_new_application_draft_on_menu(message, state)
+    role = store.get_role(message.from_user.id)  # type: ignore[union-attr]
+    if role not in ("customer", "executor"):
+        await message.answer("Для этой роли используйте своё меню.")
+        return
+    uid = message.from_user.id  # type: ignore[union-attr]
+    if message.bot:
+        await clear_finish_dialog_plaque(
+            message.bot, message.chat.id, uid, anchor=message
+        )
+    apps = store.submitted_customer_applications(uid)
+    if not apps:
+        drafts = [
+            a
+            for a in store.active_customer_applications(uid)
+            if a.status == "draft"
+        ]
+        if drafts:
+            await message.answer(
+                "Сначала <b>отправьте заявку менеджеру</b>:\n"
+                "«Новая заявка» → заполните шаги → «Отправить менеджеру».\n"
+                "Переписка открывается после отправки."
+            )
+        else:
+            await message.answer(
+                "Пока нет заявки — менеджеру писать нельзя.\n"
+                "Нажмите <b>«Новая заявка»</b>, оформите и отправьте."
+            )
+        return
+    if len(apps) == 1:
+        if message.bot:
+            await purge_other_list_plaques(
+                message.bot, message.chat.id, uid, keep=None
+            )
+        await _enter_customer_chat(message, state, apps[0], uid=uid)
+        await consume_user_nav(message)
+        return
+    if message.bot:
+        await purge_other_list_plaques(
+            message.bot, message.chat.id, uid, keep=None, keep_pick_app=True
+        )
+    await state.set_state(WriteManager.pick_app)
+    if message.bot:
+        await _show_pick_app_plaque(
+            message.bot, message.chat.id, uid, apps
+        )
+    await consume_user_nav(message)
+
+
+@router.message(WriteManager.text)
+async def write_manager_send(message: Message, state: FSMContext) -> None:
+    role = store.get_role(message.from_user.id)  # type: ignore[union-attr]
+    text = (message.text or "").strip()
+    if len(text) < 2:
+        await message.answer("Введите текст:")
+        return
+    uid = message.from_user.id  # type: ignore[union-attr]
+    data = await state.get_data()
+    submitted = store.submitted_customer_applications(uid)
+    app_id = data.get("application_id")
+    if not submitted:
+        await state.clear()
+        await message.answer(
+            "Нет отправленной заявки — сообщение не передано.",
+            reply_markup=main_menu_for_user(uid),
+        )
+        return
+    if not app_id:
+        if len(submitted) == 1:
+            app_id = submitted[0].id
+        else:
+            await state.set_state(WriteManager.pick_app)
+            if message.bot:
+                await _show_pick_app_plaque(
+                    message.bot,
+                    message.chat.id,
+                    uid,
+                    submitted,
+                    text=_PICK_APP_AGAIN,
+                )
+            return
+    ok, ack = await deliver_customer_message(
+        message.bot,
+        user_id=uid,
+        role=role or "customer",
+        application_id=app_id,
+        text=text,
+        telegram_message_id=message.message_id,
+    )
+    await state.clear()
+    kb = main_menu_for_user(uid) if role == "customer" else None
+    await message.answer(
+        ack if ok else f"Не отправлено: {ack}",
+        reply_markup=kb,
+    )
+
+
+@router.message(F.text == "🏁 Выйти из диалога")
+async def customer_chat_exit(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id  # type: ignore[union-attr]
+    if store.get_role(uid) != "customer":
+        return
+    data = await state.get_data()
+    app_id = data.get("application_id") or store.get_customer_active_dialog(uid)
+    state_name = await state.get_state()
+    in_chat = bool(app_id) or state_name == CustomerChatRoom.active.state
+    if not in_chat:
+        await consume_user_nav(message)
+        if message.bot:
+            await restore_customer_main_menu(
+                message.bot,
+                message.chat.id,
+                uid,
+                anchor=message,
+                notice=after_chat_menu_text(),
+            )
+        return
+    extras = [
+        m for m in (data.get("nav_panel_mid"), data.get("nav_hint_mid")) if m
+    ]
+    if message.bot:
+        if app_id:
+            await _purge_customer_chat_transcript(
+                message.bot, message.chat.id, uid, app_id, state
+            )
+        if app_id:
+            await dismiss_customer_nav_on_chat_exit(
+                message.bot,
+                message.chat.id,
+                uid,
+                app_id,
+                extra_message_ids=extras,
+            )
+        else:
+            await delete_message_ids(
+                message.bot, message.chat.id, extras
+            )
+        await restore_customer_main_menu(
+            message.bot,
+            message.chat.id,
+            uid,
+            anchor=message,
+            notice=after_chat_menu_text(),
+        )
+    await consume_user_nav(message)
+    await _leave_customer_chat(uid, app_id, state)
+
+
+@router.message(
+    CustomerChatRoom.active,
+    F.func(lambda m: _customer_main_menu_nav(getattr(m, "text", None))),
+)
+async def customer_chat_menu_guard(message: Message) -> None:
+    await consume_user_nav(message)
+
+
+def resolve_customer_dialog_app_id(uid: int, fsm_app_id: str | None = None) -> str | None:
+    """Только FSM или явно открытый диалог — без догадок по единственной заявке."""
+    if fsm_app_id and store.applications.get(fsm_app_id):
+        return fsm_app_id
+    return store.get_customer_active_dialog(uid)
+
+
+async def _deliver_customer_chat_messages(
+    messages: list[Message],
+    *,
+    app_id: str | None,
+    uid: int,
+    state: FSMContext | None = None,
+) -> None:
+    if not messages:
+        return
+    app_id = resolve_customer_dialog_app_id(uid, app_id)
+    if not app_id:
+        await messages[-1].answer(
+            "Диалог не привязан к заявке. "
+            "«Мои заявки» → заявка → «💬 Диалог с менеджером»."
+        )
+        return
+    store.set_customer_active_dialog(uid, app_id)
+    album_trim = ""
+    cap = settings.customer_max_attachments_per_album
+    if len(messages) > cap:
+        album_trim = album_cap_message(cap, len(messages))
+        messages = messages[:cap]
+
+    deliverables: list[Message] = []
+    for msg in messages:
+        text, doc, photo = telegram_message_payload(msg)
+        if not text and not doc and not photo:
+            continue
+        if text and text.startswith("/"):
+            continue
+        deliverables.append(msg)
+
+    ok_quota, quota_err = check_customer_send_quota(uid, len(deliverables))
+    anchor = messages[-1]
+    if not ok_quota:
+        err = await anchor.answer(quota_err)
+        if state:
+            await chat_track_msg(state, err)
+        return
+
+    sent = 0
+    skipped = 0
+    last_ack = ""
+    last_fail = ""
+    for msg in messages:
+        deny = customer_disallowed_media_reason(msg)
+        if deny:
+            skipped += 1
+            last_fail = deny
+            continue
+        text, doc, photo = telegram_message_payload(msg)
+        if not text and not doc and not photo:
+            skipped += 1
+            continue
+        if text and text.startswith("/"):
+            continue
+        if state:
+            await chat_track_msg(state, msg)
+        ok, ack = await deliver_customer_message(
+            msg.bot,
+            user_id=uid,
+            role="customer",
+            application_id=app_id,
+            text=text,
+            document=doc,
+            photo=photo,
+            telegram_message_id=msg.message_id,
+        )
+        if ok:
+            sent += 1
+            last_ack = ack
+        else:
+            skipped += 1
+            last_fail = ack
+    if app_id:
+        if sent == 0:
+            reply = last_fail or batch_ack(
+                app_id,
+                sent=0,
+                skipped=skipped,
+                last_ack=last_ack,
+                album_trim=album_trim,
+            )
+            bot_reply = await anchor.answer(reply)
+            if state:
+                await chat_track_msg(state, bot_reply)
+        else:
+            schedule_panel_coalesce(
+                anchor,
+                uid=uid,
+                application_id=app_id,
+                sent=sent,
+                skipped=skipped,
+                album_trim=album_trim,
+            )
+    elif sent == 0:
+        await anchor.answer(
+            "Текст, документ (📎) или фото. Для альбома подождите ~1 с."
+        )
+
+
+async def _dispatch_customer_chat(
+    message: Message, state: FSMContext, *, album: bool
+) -> None:
+    uid = message.from_user.id  # type: ignore[union-attr]
+    if not _customer_chat_session(uid):
+        if _require_customer(message) or store.get_role(uid) == "manager":
+            await message.answer(
+                "Сначала роль <b>Заказчик</b> (Сменить роль), "
+                "затем «Мои заявки» → 💬 Диалог."
+            )
+        return
+    data = await state.get_data()
+    app_id = resolve_customer_dialog_app_id(uid, data.get("application_id"))
+    if not app_id:
+        apps = store.active_customer_applications(uid)
+        if len(apps) > 1:
+            await message.answer(
+                "Несколько активных заявок — выберите, по какой пишете:",
+                reply_markup=_pick_application_kb(apps),
+            )
+        else:
+            await message.answer(
+                "Чтобы отправить файл, откройте диалог:\n"
+                "«Мои заявки» → заявка → <b>💬 Диалог с менеджером</b>."
+            )
+        return
+    await state.set_state(CustomerChatRoom.active)
+    await state.update_data(application_id=app_id, customer_id=uid)
+    store.set_customer_active_dialog(uid, app_id)
+    if album:
+
+        async def on_batch(batch: list[Message]) -> None:
+            await _deliver_customer_chat_messages(
+                batch, app_id=app_id, uid=uid, state=state
+            )
+
+        schedule_media_group(message, on_batch)
+        return
+    try:
+        await _deliver_customer_chat_messages(
+            [message], app_id=app_id, uid=uid, state=state
+        )
+    except Exception:
+        log.exception("customer chat deliver uid=%s app=%s", uid, app_id[:8])
+        await message.answer(
+            "Ошибка при отправке. Попробуйте ещё раз или по одному файлу."
+        )
+
+
+async def _reject_files_outside_dialog(message: Message, *, reason: str) -> None:
+    await message.answer(
+        f"📎 Файл <b>не отправлен</b> менеджеру.\n{reason}\n"
+        "Менеджеру вложения — только через "
+        "<b>💬 Диалог с менеджером</b> в карточке заявки."
+    )
+
+
+@router.message(
+    StateFilter(NewApplication),
+    ~StateFilter(NewApplication.attachments),
+    F.document | F.photo | F.media_group_id,
+)
+async def customer_files_during_new_app(message: Message) -> None:
+    if not _require_customer(message):
+        return
+    await _reject_files_outside_dialog(
+        message,
+        reason="Сейчас оформляется <b>новая заявка</b> — завершите шаг или /cancel.",
+    )
+
+
+@router.message(
+    StateFilter(EditApplication),
+    F.document | F.photo | F.media_group_id,
+)
+async def customer_files_during_edit(message: Message) -> None:
+    if not _require_customer(message):
+        return
+    await _reject_files_outside_dialog(
+        message,
+        reason="Сейчас режим <b>редактирования</b> — завершите или отмените (/cancel).",
+    )
+
+
+@router.message(
+    StateFilter(WriteManager),
+    F.document | F.photo | F.media_group_id,
+)
+async def customer_files_during_write(message: Message) -> None:
+    uid = message.from_user.id  # type: ignore[union-attr]
+    if store.get_role(uid) not in ("customer", "executor", None):
+        return
+    await _reject_files_outside_dialog(
+        message,
+        reason="Сейчас шаг <b>«Написать менеджеру»</b> — сначала текст или /cancel.",
+    )
+
+
+@router.message(F.chat.type == "private", F.voice | F.video_note)
+async def customer_reject_voice_or_vnote(message: Message) -> None:
+    """Голосовые и кружки не уходят менеджеру (ограничение бота, не Telegram)."""
+    uid = message.from_user.id  # type: ignore[union-attr]
+    if store.get_role(uid) == "manager":
+        return
+    reason = customer_disallowed_media_reason(message)
+    if not reason:
+        return
+    await message.answer(reason)
+
+
+@router.message(CustomerChatRoom.active, F.media_group_id)
+async def customer_chat_album(message: Message, state: FSMContext) -> None:
+    await _dispatch_customer_chat(message, state, album=True)
+
+
+@router.message(CustomerChatRoom.active, ~F.media_group_id)
+async def customer_chat_message(message: Message, state: FSMContext) -> None:
+    await _dispatch_customer_chat(message, state, album=False)
+
+
+@router.message(
+    F.chat.type == "private",
+    ~StateFilter(CustomerChatRoom.active),
+    F.document | F.photo | F.media_group_id,
+)
+async def customer_chat_recover_files(message: Message, state: FSMContext) -> None:
+    """После перезапуска бота FSM в памяти — восстановить диалог."""
+    uid = message.from_user.id  # type: ignore[union-attr]
+    if not _customer_chat_session(uid):
+        return
+    await _dispatch_customer_chat(
+        message, state, album=bool(message.media_group_id)
+    )
+
+
+@router.message(
+    ~StateFilter(CustomerChatRoom.active),
+    F.text,
+    ~F.text.in_(_CUSTOMER_CHAT_BLOCKED),
+    ~F.text.in_(_OTHER_ROLE_MENU),
+    ~F.func(lambda m: bool(m.text) and "Мои заявки" in m.text),
+    ~F.text.startswith("/"),
+    F.text != "🏁 Выйти из диалога",
+    F.func(
+        lambda m: store.get_role(m.from_user.id)  # type: ignore[union-attr]
+        not in ("manager", "executor")
+    ),
+)
+async def customer_chat_recover_text(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id  # type: ignore[union-attr]
+    if not store.get_customer_active_dialog(uid):
+        return
+    if not _customer_chat_session(uid):
+        return
+    await _dispatch_customer_chat(message, state, album=False)
+
+
+@router.message(
+    F.chat.type == "private",
+    F.document | F.photo,
+)
+async def customer_private_attachment_hint(message: Message) -> None:
+    """Вне диалога — подсказка, файл не уходит."""
+    uid = message.from_user.id  # type: ignore[union-attr]
+    if store.get_role(uid) == "manager":
+        return
+    await _reject_files_outside_dialog(
+        message,
+        reason="Вы <b>вне диалога</b> (меню, список заявок или карточка).",
+    )

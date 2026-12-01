@@ -1,0 +1,449 @@
+"""Переписка заказчика по одной заявке: карточка + постраничная история."""
+
+from __future__ import annotations
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from bot.customer_screen_kind import (
+    message_is_customer_application_card,
+    message_is_customer_chat_panel,
+)
+from bot.formatting import escape_html, short_time, status_label, status_next_step
+from bot.storage import store
+
+MESSAGES_PER_PAGE = 3
+MAX_CHARS_PER_MESSAGE = 420
+TELEGRAM_SAFE = 3600
+CLIENT_MESSAGE_SOFT_LIMIT = 3500
+
+
+def _who_label(row: dict) -> str:
+    if row.get("who") == "client":
+        return "Вы"
+    if row.get("label") == "цена":
+        return "Менеджер · цена"
+    return "Менеджер"
+
+
+def _format_message_body(row: dict) -> str:
+    raw = (row.get("text") or "").strip()
+    kind = row.get("content_kind", "text")
+    is_file = kind in ("file", "photo") or raw.startswith("📎")
+    if is_file:
+        tail = raw if raw.startswith("📎") else f"📎 {raw}"
+        if not raw.lower().startswith("прикреплен"):
+            raw = f"Прикреплен файл {tail}"
+    if len(raw) > MAX_CHARS_PER_MESSAGE:
+        return (
+            f"{escape_html(raw[:MAX_CHARS_PER_MESSAGE])}…\n"
+            f"<i>— показано начало, всего {len(raw)} симв. "
+            f"Большие тексты лучше отправлять файлом.</i>"
+        )
+    return escape_html(raw)
+
+
+def _reply_quote_html(row: dict) -> str:
+    ref = row.get("reply_to")
+    if not ref:
+        return ""
+    who = "Вы" if ref.get("who") == "client" else "Менеджер"
+    raw = (ref.get("text") or "").strip()
+    if not raw and ref.get("file_id"):
+        raw = "📎 вложение"
+    if len(raw) > 140:
+        raw = raw[:137] + "…"
+    return (
+        f"<blockquote>"
+        f"<b>↩️ {escape_html(who)}</b>\n{escape_html(raw)}"
+        f"</blockquote>\n"
+    )
+
+
+def _format_message_block(
+    row: dict,
+    *,
+    newest_on_screen: bool = False,
+    quote_preview: bool = False,
+) -> str:
+    ts = short_time(row.get("at", ""))
+    who = _who_label(row)
+    body = _format_message_body(row)
+    time_bit = f" · <i>{ts}</i>" if ts else ""
+    head = f"<b>{who}</b>{time_bit}"
+    quote = _reply_quote_html(row)
+    if newest_on_screen:
+        return (
+            "<blockquote>"
+            f"<b>🆕 Новое сообщение</b>\n{quote}{head}\n{body}"
+            "</blockquote>"
+        )
+    if quote_preview:
+        return f"<blockquote>{quote}{head}\n{body}</blockquote>"
+    return f"{quote}{head}\n{body}"
+
+
+def conversation_stats(application_id: str) -> tuple[int, dict | None]:
+    rows = store.conversation_for_application(application_id, limit=None)
+    if not rows:
+        return 0, None
+    return len(rows), rows[-1]
+
+
+HISTORY_HINT = (
+    "<i>Кнопка «📜 Переписка» — листать по 3 сообщения, сначала свежие.</i>"
+)
+
+
+def customer_thread_summary(application_id: str) -> str:
+    """Краткая строка для компактных экранов (диалог без повтора блока)."""
+    total, last = conversation_stats(application_id)
+    if not total:
+        return "💬 Переписки пока нет — нажмите «Написать»."
+    who = _who_label(last) if last else "—"
+    raw = (last.get("text") or "").replace("\n", " ") if last else ""
+    tail = escape_html(raw[:70])
+    if len(raw) > 70:
+        tail += "…"
+    return (
+        f"💬 Сообщений: <b>{total}</b>\n"
+        f"Последнее — <b>{who}</b>: <i>{tail}</i>\n"
+        f"{HISTORY_HINT}"
+    )
+
+
+def customer_card_thread_block(
+    application_id: str,
+    *,
+    preview_new_from_manager: bool = False,
+) -> str:
+    total, last = conversation_stats(application_id)
+    if not total:
+        return "💬 Переписки пока нет — нажмите «Написать»."
+    if preview_new_from_manager:
+        last_mgr = _latest_manager_row(application_id)
+        if last_mgr:
+            return (
+                f"💬 Сообщений: <b>{total}</b>\n"
+                f"<i>Ниже — последнее от менеджера.</i>\n"
+                f"{_format_message_block(last_mgr, quote_preview=True)}\n"
+                f"{HISTORY_HINT}"
+            )
+    if not last:
+        return customer_thread_summary(application_id)
+    return (
+        f"💬 Сообщений: <b>{total}</b>\n"
+        f"<i>Ниже — последнее в переписке.</i>\n"
+        f"{_format_message_block(last, quote_preview=True)}\n"
+        f"{HISTORY_HINT}"
+    )
+
+
+def customer_chat_thread_block(
+    application_id: str, *, preview_manager: bool = False
+) -> str:
+    total, last = conversation_stats(application_id)
+    if not total:
+        return "💬 Переписки пока нет — напишите менеджеру ниже."
+    if not preview_manager:
+        return customer_thread_summary(application_id)
+    last_mgr = _latest_manager_row(application_id)
+    if last_mgr:
+        return (
+            f"💬 Сообщений: <b>{total}</b>\n"
+            f"<i>Ниже — последнее от менеджера.</i>\n"
+            f"{_format_message_block(last_mgr, newest_on_screen=True)}\n"
+            f"{HISTORY_HINT}"
+        )
+    if last:
+        return (
+            f"💬 Сообщений: <b>{total}</b>\n"
+            f"<i>Ниже — последнее в переписке.</i>\n"
+            f"{_format_message_block(last, quote_preview=True)}\n"
+            f"{HISTORY_HINT}"
+        )
+    return customer_thread_summary(application_id)
+
+
+def _latest_manager_row(application_id: str) -> dict | None:
+    rows = store.conversation_for_application(application_id, limit=None)
+    for r in reversed(rows):
+        if r.get("who") == "manager":
+            return r
+    return None
+
+
+def customer_application_screen(
+    application_id: str,
+    *,
+    just_opened: bool = False,
+    preview_new_from_manager: bool = False,
+    unread_shown: int = 0,
+) -> str:
+    app = store.applications.get(application_id)
+    if not app:
+        return "Заявка не найдена."
+    unread_line = ""
+    if app.customer_unread_manager and not just_opened:
+        unread_line = (
+            f"🔴 Непрочитанных от менеджера: <b>{app.customer_unread_manager}</b>\n"
+        )
+    if preview_new_from_manager and just_opened and unread_shown > 0:
+        unread_line = (
+            f"🔴 Ещё непрочитанных от менеджера: "
+            f"<b>{unread_shown}</b>\n"
+        )
+    hint = ""
+    if just_opened and not preview_new_from_manager:
+        hint = (
+            "<i>Карточка заявки — переписка отдельно, не в общем чате.</i>\n\n"
+        )
+    next_step = status_next_step(app.status)
+    if app.status == "awaiting_payment" and store.has_open_payment_verify(app.id):
+        next_step = "Чек отправлен. Менеджер проверяет поступление оплаты."
+    shown_status = status_label(app.status)
+    if app.status == "awaiting_payment" and store.has_open_payment_verify(app.id):
+        shown_status = "оплата на проверке"
+    summary = customer_card_thread_block(
+        application_id,
+        preview_new_from_manager=preview_new_from_manager and just_opened,
+    )
+    return (
+        f"📋 <b>{app.id[:8]}</b> · {escape_html(app.work_type_name or 'черновик')}\n"
+        f"{escape_html(app.topic[:90])}\n"
+        f"Статус: <b>{shown_status}</b>\n"
+        f"<i>{escape_html(next_step)}</i>\n"
+        f"{unread_line}"
+        f"{hint}"
+        f"{summary}"
+    )
+
+
+def _slice_newest_first(
+    rows: list[dict], page: int, per_page: int
+) -> tuple[list[dict], int, int]:
+    total = len(rows)
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = max(0, min(page, pages - 1))
+    end = total - page * per_page
+    start = max(0, end - per_page)
+    return rows[start:end], page, pages
+
+
+def history_page_text(
+    application_id: str,
+    page: int,
+    *,
+    per_page: int | None = None,
+) -> tuple[str, int, int]:
+    rows = store.conversation_for_application(application_id, limit=None)
+    total = len(rows)
+    if not total:
+        return "<i>Переписки пока нет.</i>", 0, 1
+    per_page = per_page or MESSAGES_PER_PAGE
+    chunk, page, pages = _slice_newest_first(rows, page, per_page)
+    app = store.applications.get(application_id)
+    tag = application_id[:8]
+    header = (
+        f"📜 <b>Переписка</b> · <code>{tag}</code>\n"
+        f"{escape_html((app.work_type_name if app else '')[:40])}\n"
+        f"Лист <b>{page + 1}</b>/{pages} · всего {total} сообщ. · <i>сначала новые</i>\n"
+        f"<code>━━━━━━━━━━━━</code>\n\n"
+    )
+    while per_page >= 1:
+        blocks: list[str] = []
+        for i, r in enumerate(chunk):
+            is_newest = page == 0 and i == len(chunk) - 1
+            blocks.append(_format_message_block(r, newest_on_screen=is_newest))
+        body = "\n\n".join(blocks)
+        text = header + body
+        if len(text) <= TELEGRAM_SAFE or per_page == 1:
+            return text, page, pages
+        per_page -= 1
+        chunk, page, pages = _slice_newest_first(rows, page, per_page)
+    body = (
+        _format_message_block(chunk[0], newest_on_screen=page == 0)
+        if chunk
+        else ""
+    )
+    return header + body, page, pages
+
+
+def customer_chat_panel_kb(application_id: str) -> InlineKeyboardMarkup:
+    """В режиме «Диалог» — переписка и выход в карточку."""
+    p = application_id[:8]
+    total, _ = conversation_stats(application_id)
+    label = f"📜 Переписка ({total})" if total else "📜 Переписка"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=label, callback_data=f"cust:hist:{p}:0")],
+            [
+                InlineKeyboardButton(
+                    text="← К заявке", callback_data=f"cust:open:{p}"
+                ),
+                InlineKeyboardButton(
+                    text="🏁 Выйти", callback_data=f"cust:chat:exit:{p}"
+                ),
+            ],
+        ]
+    )
+
+
+def customer_history_kb(application_id: str, page: int, pages: int) -> InlineKeyboardMarkup:
+    p = application_id[:8]
+    nav: list[InlineKeyboardButton] = []
+    if page < pages - 1:
+        nav.append(
+            InlineKeyboardButton(
+                text="◀️ Раньше",
+                callback_data=f"cust:hist:{p}:{page + 1}",
+            )
+        )
+    if page > 0:
+        nav.append(
+            InlineKeyboardButton(
+                text="Позже ▶️",
+                callback_data=f"cust:hist:{p}:{page - 1}",
+            )
+        )
+    rows: list[list[InlineKeyboardButton]] = []
+    if nav:
+        rows.append(nav)
+    rows.append(
+        [
+            InlineKeyboardButton(text="💬 Диалог", callback_data=f"cust:chat:{p}"),
+            InlineKeyboardButton(text="← К заявке", callback_data=f"cust:open:{p}"),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def customer_order_screen(order_id: str) -> str:
+    order = store.orders.get(order_id)
+    if not order:
+        found = store.find_order_by_id_prefix(order_id[:8])
+        order = found
+    if not order:
+        return "Заказ не найден."
+    from bot.formatting import escape_html, order_status_label
+
+    app = store.applications.get(order.application_id)
+    hint = {
+        "awaiting_executor": "Менеджер запускает работу по заказу.",
+        "in_progress": "Заказ выполняется.",
+        "quality_review": "Работа на проверке у менеджера.",
+        "delivered": "Работа выдана. Ожидается закрытие заказа.",
+        "closed": "Заказ выполнен и закрыт.",
+        "cancelled": "Заказ отменён.",
+    }.get(order.status, "")
+    app_line = ""
+    if app:
+        app_line = f"Заявка <code>{order.application_id[:8]}</code>\n"
+    return (
+        f"📦 <b>Заказ {order.id[:8]}</b> · {escape_html(order.work_type_name or '—')}\n"
+        f"{escape_html((order.topic or '')[:90])}\n"
+        f"{app_line}"
+        f"Статус: <b>{order_status_label(order.status)}</b>\n"
+        f"<i>{escape_html(hint)}</i>"
+    )
+
+
+def customer_order_kb(order_id: str) -> InlineKeyboardMarkup:
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    order = store.orders.get(order_id) or store.find_order_by_id_prefix(order_id[:8])
+    if not order:
+        return InlineKeyboardMarkup(inline_keyboard=[])
+    p_app = order.application_id[:8]
+    p_ord = order.id[:8]
+    total, _ = conversation_stats(order.application_id)
+    hist_label = f"📜 Переписка ({total})" if total else "📜 Переписка"
+    rows: list[list[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(text=hist_label, callback_data=f"cust:hist:{p_app}:0")],
+    ]
+    if order.status not in store._TERMINAL_ORDER_STATUSES:
+        rows.insert(
+            0,
+            [
+                InlineKeyboardButton(
+                    text="💬 Диалог с менеджером",
+                    callback_data=f"cust:chat:{p_app}",
+                )
+            ],
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="← Мои заказы", callback_data="cust:olist:active:0"
+            ),
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="← К заявке", callback_data=f"cust:open:{p_app}"
+            ),
+        ]
+    )
+    _ = p_ord
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def customer_app_kb(app_id: str) -> InlineKeyboardMarkup:
+    p = app_id[:8]
+    app = store.applications.get(app_id)
+    total, _ = conversation_stats(app_id)
+    hist_label = f"📜 Переписка ({total})" if total else "📜 Переписка"
+    rows: list[list[InlineKeyboardButton]] = []
+    if app and app.status == "draft":
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="✏️ Продолжить оформление",
+                    callback_data="app:resume_draft",
+                )
+            ]
+        )
+    else:
+        rows.extend(
+            [
+                [
+                    InlineKeyboardButton(
+                        text="💬 Диалог с менеджером", callback_data=f"cust:chat:{p}"
+                    )
+                ],
+                [InlineKeyboardButton(text=hist_label, callback_data=f"cust:hist:{p}:0")],
+            ]
+        )
+    if app and app.status == "awaiting_price":
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="✏️ Редактировать", callback_data=f"cust:edit:{p}"
+                )
+            ]
+        )
+    if (
+        app
+        and app.status == "awaiting_payment"
+        and not store.has_open_payment_verify(app.id)
+    ):
+        rows.extend(
+            [
+                [
+                    InlineKeyboardButton(
+                        text="💳 Реквизиты", callback_data=f"cust:pay:req:{p}"
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        text="✅ Я оплатил — приложить чек",
+                        callback_data=f"cust:pay:ok:{p}",
+                    )
+                ],
+            ],
+        )
+    rows.append(
+        [InlineKeyboardButton(text="← Мои заявки", callback_data="cust:list:active:0")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+

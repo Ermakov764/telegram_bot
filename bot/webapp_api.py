@@ -1,0 +1,1397 @@
+"""HTTP API для Telegram Mini App менеджера."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+from aiogram import Bot
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from bot.config import settings
+from bot.formatting import order_status_label, status_label
+from bot.forum_topics import forum_enabled, forum_topic_deep_link, topic_is_open
+from bot.manager_chat import (
+    deliver_attachment_to_customer,
+    deliver_attachments_batch,
+    deliver_to_customer,
+    resolve_content_mime,
+)
+from bot.storage import store
+from bot.file_download_token import make_file_download_token, verify_file_download_token
+from bot.webapp_auth import WebAppUser, dev_user_from_headers, is_manager, parse_init_data
+from bot.webapp_inbox import (
+    ATTENTION_LABEL,
+    action_hint,
+    manager_attention_applications,
+)
+from bot.webapp_files import (
+    application_files,
+    attachment_display_filename,
+    download_telegram_file,
+    file_belongs_to_application,
+    message_attachment_name,
+)
+from bot.xlsx_preview import xlsx_preview_html
+from bot.webapp_manager_actions import (
+    advance_order_step as action_advance_order,
+    claim_application as action_claim,
+    claim_order as action_claim_order,
+    complete_application as action_complete,
+    complete_order as action_complete_order,
+    confirm_payment as action_confirm_payment,
+    ensure_forum_topic as action_ensure_forum,
+    refuse_application as action_refuse,
+    refuse_order as action_refuse_order,
+    reject_payment as action_reject_payment,
+)
+from bot.webapp_order_inbox import (
+    ORDER_ATTENTION_LABEL,
+    manager_attention_orders,
+    order_action_hint,
+    order_next_action,
+)
+
+WEBAPP_DIR = Path(__file__).resolve().parent.parent / "webapp" / "manager"
+
+app = FastAPI(title="Manager WebApp API", docs_url=None, redoc_url=None)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def webapp_http_middleware(request: Request, call_next):
+    import time
+
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    elapsed = time.perf_counter() - t0
+    p = request.url.path
+    if p == "/" or p.startswith(("/static", "/api")):
+        response.headers["Cache-Control"] = "no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+    log_path = WEBAPP_DIR.parent.parent / "data" / "webapp_access.log"
+    try:
+        with log_path.open("a", encoding="utf-8") as f:
+            f.write(
+                f"{response.status_code} {request.method} {p} {elapsed:.3f}s\n"
+            )
+    except OSError:
+        pass
+    return response
+
+
+def _init_data_from_request(request: Request) -> str | None:
+    auth = (request.headers.get("Authorization") or "").strip()
+    if auth.lower().startswith("tma "):
+        raw = auth[4:].strip()
+        if raw:
+            return raw
+    return (
+        request.headers.get("X-Telegram-Init-Data")
+        or request.headers.get("x-telegram-init-data")
+        or request.query_params.get("tgWebAppData")
+    )
+
+
+async def get_webapp_user(request: Request) -> WebAppUser:
+    dev = dev_user_from_headers(dict(request.headers))
+    if dev:
+        return dev
+    init_data = _init_data_from_request(request)
+    if not init_data:
+        raise HTTPException(
+            status_code=401,
+            detail="Нет initData — закройте панель и откройте снова кнопкой «📱 Панель» в боте (не по ссылке ngrok в браузере).",
+        )
+    user = parse_init_data(init_data)
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="initData не прошёл проверку — /start в боте и снова «📱 Панель» (тот же аккаунт менеджера).",
+        )
+    if not is_manager(user.telegram_id):
+        raise HTTPException(status_code=403, detail="Доступ только для менеджера.")
+    return user
+
+
+def _user_for_file_download(request: Request, app_id: str, file_id: str) -> WebAppUser:
+    """Авторизация файла: initData (заголовки/параметр) или краткоживущий ?dl=."""
+    dev = dev_user_from_headers(dict(request.headers))
+    if dev:
+        return dev
+    init_data = _init_data_from_request(request)
+    if init_data:
+        user = parse_init_data(init_data)
+        if user and is_manager(user.telegram_id):
+            return user
+    dl = (request.query_params.get("dl") or "").strip()
+    if dl:
+        uid = verify_file_download_token(dl, app_id, file_id)
+        if uid is not None and is_manager(uid):
+            return WebAppUser(telegram_id=uid, username=None)
+        raise HTTPException(
+            status_code=401,
+            detail="Ссылка для скачивания устарела — закройте панель и нажмите «Скачать» снова.",
+        )
+    raise HTTPException(
+        status_code=401,
+        detail="Нет initData — закройте панель и откройте снова кнопкой «📱 Панель» в боте (не по ссылке ngrok в браузере).",
+    )
+
+
+def _content_disposition_filename(filename: str, *, inline: bool) -> str:
+    safe = filename.replace('"', "'").replace("\r", "").replace("\n", "").strip()
+    disp = "inline" if inline else "attachment"
+    ascii_name = safe.encode("ascii", "ignore").decode() or "download"
+    if ascii_name != safe:
+        return f"{disp}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(safe)}"
+    return f'{disp}; filename="{safe}"'
+
+
+def _browser_download_html(content_path: str, default_name: str) -> str:
+    url_js = json.dumps(content_path, ensure_ascii=False)
+    name_js = json.dumps(default_name, ensure_ascii=False)
+    return f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Скачивание</title>
+<style>
+html {{ background: #1a1d29; }}
+body {{ font-family: system-ui, sans-serif; background: #1a1d29; color: #e8e8ef; margin: 2rem; min-height: 100vh; }}
+p {{ max-width: 28rem; line-height: 1.5; }}
+</style>
+</head>
+<body>
+<p id="status">Скачивание файла…</p>
+<script>
+(function () {{
+  const url = {url_js};
+  const defaultName = {name_js};
+  const extra = {{ "ngrok-skip-browser-warning": "1" }};
+  fetch(url, {{ headers: extra, credentials: "same-origin" }})
+  .then(async (res) => {{
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    if (!res.ok || ct.includes("application/json")) {{
+      const txt = await res.text().catch(() => "");
+      try {{
+        const data = JSON.parse(txt);
+        if (data && data.detail) throw new Error(data.detail);
+      }} catch (err) {{
+        if (err && err.message && err.message !== "[object Object]")
+          throw err;
+      }}
+      throw new Error(
+        txt.slice(0, 240) || "Файл не получен (закройте панель и нажмите «Скачать» снова)"
+      );
+    }}
+      const cd = res.headers.get("Content-Disposition") || "";
+      let fn = defaultName;
+      const star = cd.match(/filename\\*=UTF-8''([^;]+)/i);
+      const plain = cd.match(/filename="([^"]+)"/i);
+      if (star) fn = decodeURIComponent(star[1]);
+      else if (plain) fn = plain[1];
+      const blob = await res.blob();
+      if (blob.size < 48) throw new Error("Пустой или слишком короткий ответ");
+      if (blob.size < 4096) {{
+        const head = (await blob.slice(0, 96).text()).trim();
+        if (head.startsWith("{{")) {{
+          try {{
+            const data = JSON.parse(head);
+            throw new Error(data.detail || "Вместо файла пришла ошибка сервера");
+          }} catch (parseErr) {{
+            if (parseErr && parseErr.message) throw parseErr;
+          }}
+        }}
+      }}
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = fn || defaultName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => {{
+        URL.revokeObjectURL(a.href);
+        try {{
+          window.close();
+        }} catch (_) {{
+          /* ignore */
+        }}
+        setTimeout(() => {{
+          const el = document.getElementById("status");
+          if (!el) return;
+          if (typeof window.closed !== "boolean" || !window.closed) {{
+            el.textContent =
+              "Готово — файл в «Загрузках». Можно закрыть вкладку.";
+          }}
+        }}, 450);
+      }}, 900);
+    }})
+    .catch((e) => {{
+      document.getElementById("status").textContent =
+        "Не удалось скачать: " + (e && e.message ? e.message : e);
+    }});
+}})();
+</script>
+</body>
+</html>"""
+
+
+class SendMessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    reply_to_msg_id: str | None = Field(default=None, max_length=32)
+
+
+class QuoteIn(BaseModel):
+    price_rub: int = Field(gt=0, lt=50_000_000)
+
+
+class RejectPaymentIn(BaseModel):
+    note: str = Field(default="", max_length=500)
+
+
+def _resolve_app(app_id: str):
+    if app_id in store.applications:
+        return store.applications[app_id]
+    return store.find_by_id_prefix(app_id[:8])
+
+
+def _resolve_order(order_id: str):
+    if order_id in store.orders:
+        return store.orders[order_id]
+    return store.find_order_by_id_prefix(order_id[:8])
+
+
+def _manager_counts(manager_telegram_id: int) -> dict[str, int]:
+    return {
+        "new": len(store.manager_new_pool_applications()),
+        "mine": len(store.manager_in_progress_items(manager_telegram_id)),
+        "attention": len(manager_attention_applications(manager_telegram_id)),
+    }
+
+
+def _order_counts(manager_telegram_id: int) -> dict[str, int]:
+    arch = store.manager_orders_archive()
+    return {
+        "new": len(store.manager_new_pool_orders()),
+        "mine": len(store.manager_in_progress_orders(manager_telegram_id)),
+        "attention": len(manager_attention_orders(manager_telegram_id)),
+        "archive": len(arch),
+        "archive_closed": sum(1 for o in arch if o.status == "closed"),
+        "archive_cancelled": sum(1 for o in arch if o.status == "cancelled"),
+    }
+
+
+_PAYMENT_ERR = {
+    "NOT_FOUND": "Заявка не найдена",
+    "BAD_STATUS": "Сейчас нельзя выполнить операцию с оплатой",
+    "NO_TASK": "Нет ожидающей проверки оплаты",
+    "NO_RECEIPT": "Клиент не приложил чек",
+}
+
+_CLAIM_ERR = {
+    "TASK_ALREADY_CLAIMED": "Заявку уже взял другой менеджер",
+    "NOT_FOUND": "Нет задач в очереди по заявке",
+}
+
+
+def _queue_by_application() -> dict[str, dict]:
+    """Один проход queue_items() на весь HTTP-запрос списка."""
+    return {
+        it["application_id"]: it
+        for it in store.queue_items()
+        if it.get("kind") == "application" and it.get("application_id")
+    }
+
+
+def _app_item(
+    a,
+    *,
+    manager_telegram_id: int,
+    attention_kind: str | None = None,
+    queue_by_app: dict[str, dict] | None = None,
+) -> dict:
+    if queue_by_app is not None:
+        entry = queue_by_app.get(a.id) or {}
+    else:
+        entry = store.application_queue_entry(a.id) or {}
+    msgs = store.client_messages_for_app(a.id)
+    last_client_at = (msgs[-1].get("at") or "") if msgs else ""
+    preview = (entry.get("preview") or "").strip()
+    if not preview and msgs:
+        preview = msgs[-1]["text"][:80]
+    claimed = store.application_claimed_by(a.id)
+    can_act, act_tip = store.manager_may_act_on_application(a.id, manager_telegram_id)
+    open_tasks = store.open_tasks_for_entity(a.id)
+    receipt = a.payment_receipt if isinstance(a.payment_receipt, dict) else None
+    return {
+        "entity": "application",
+        "id": a.id,
+        "application_id": a.id,
+        "id_short": a.id[:8],
+        "work_type": a.work_type_name,
+        "topic": a.topic,
+        "description": (a.description or "")[:300],
+        "status": a.status,
+        "status_label": status_label(a.status),
+        "customer_label": f"Заказчик · #{a.id[:8]}",
+        "parts_count": a.parts_count,
+        "client_message_count": len(msgs),
+        "last_preview": preview or "—",
+        "queue_badges": list(entry.get("badges") or []),
+        "needs_price": a.status == "awaiting_price",
+        "needs_payment_verify": store.has_open_payment_verify(a.id),
+        "claimed_by": claimed,
+        "claimed_by_me": claimed == manager_telegram_id,
+        "claimed_by_other": claimed is not None and claimed != manager_telegram_id,
+        "is_unclaimed": claimed is None,
+        "can_claim": claimed is None and bool(open_tasks),
+        "can_act": can_act,
+        "act_tip": act_tip,
+        "has_forum_topic": bool(entry.get("has_forum_topic") or a.forum_thread_id),
+        "created_at": a.created_at or "",
+        "customer_telegram_id": a.customer_telegram_id,
+        "payment_receipt_name": (receipt or {}).get("name") or None,
+        "payment_receipt_file_id": (receipt or {}).get("file_id") if receipt else None,
+        "payment_receipt_kind": (receipt or {}).get("kind") if receipt else None,
+        "attachments_count": len(a.draft_attachments or []),
+        "forum_enabled": forum_enabled(),
+        "forum_topic_open": topic_is_open(a),
+        "forum_topic_closed": bool(a.forum_thread_id and a.forum_topic_closed),
+        "forum_link": forum_topic_deep_link(a) if topic_is_open(a) else None,
+        "last_client_at": last_client_at,
+        "action_hint": action_hint(a, manager_telegram_id=manager_telegram_id, can_act=can_act),
+        "attention_kind": attention_kind,
+        "attention_label": ATTENTION_LABEL.get(attention_kind or "", "") if attention_kind else "",
+        "can_refuse": can_act
+        and a.status in store._MANAGER_MAY_REFUSE_STATUSES
+        and a.status not in store._TERMINAL_APP_STATUSES,
+        "can_complete": can_act
+        and a.status in store._MANAGER_MAY_COMPLETE_STATUSES
+        and a.status not in store._TERMINAL_APP_STATUSES,
+        "refuse_tip": (
+            "Отказ — пока заявка ждёт цену или оплату (до начала работы)."
+            if a.status not in store._MANAGER_MAY_REFUSE_STATUSES
+            else (act_tip or "")
+        ),
+        "complete_tip": (
+            "Завершить можно только после подтверждения оплаты (в работе)."
+            if a.status not in store._MANAGER_MAY_COMPLETE_STATUSES
+            else (act_tip or "")
+        ),
+    }
+
+
+def _order_item(
+    o,
+    *,
+    manager_telegram_id: int,
+    attention_kind: str | None = None,
+) -> dict:
+    entry = store.order_queue_entry(o.id) or {}
+    app = store.applications.get(o.application_id)
+    msgs = store.client_messages_for_app(o.application_id) if app else []
+    last_client_at = (msgs[-1].get("at") or "") if msgs else ""
+    preview = (entry.get("preview") or "").strip()
+    if not preview and msgs:
+        preview = msgs[-1]["text"][:80]
+    claimed = store.order_claimed_by(o.id)
+    can_act, act_tip = store.manager_may_act_on_order(o.id, manager_telegram_id)
+    open_tasks = [
+        t
+        for t in store.open_tasks_for_entity(o.id)
+        if t.entity_type == "order"
+    ]
+    next_action, next_label = order_next_action(o, can_act=can_act)
+    return {
+        "entity": "order",
+        "id": o.id,
+        "application_id": o.application_id,
+        "id_short": o.id[:8],
+        "work_type": o.work_type_name,
+        "topic": o.topic,
+        "description": (o.description or "")[:300],
+        "status": o.status,
+        "status_label": order_status_label(o.status),
+        "customer_label": f"Заказчик · заказ #{o.id[:8]}",
+        "parts_count": o.parts_count,
+        "client_message_count": len(msgs),
+        "last_preview": preview or "—",
+        "queue_badges": list(entry.get("badges") or []),
+        "needs_price": False,
+        "needs_payment_verify": False,
+        "claimed_by": claimed,
+        "claimed_by_me": claimed == manager_telegram_id,
+        "claimed_by_other": claimed is not None and claimed != manager_telegram_id,
+        "is_unclaimed": False,
+        "can_claim": False,
+        "can_act": can_act,
+        "act_tip": act_tip,
+        "has_forum_topic": bool(app and app.forum_thread_id),
+        "created_at": o.created_at or "",
+        "customer_telegram_id": o.customer_telegram_id,
+        "manager_telegram_id": o.manager_telegram_id,
+        "payment_receipt_name": None,
+        "payment_receipt_file_id": None,
+        "payment_receipt_kind": None,
+        "attachments_count": len(app.draft_attachments or []) if app else 0,
+        "forum_enabled": forum_enabled(),
+        "forum_topic_open": topic_is_open(app) if app else False,
+        "forum_topic_closed": bool(
+            app and app.forum_thread_id and app.forum_topic_closed
+        ),
+        "forum_link": forum_topic_deep_link(app) if app and topic_is_open(app) else None,
+        "last_client_at": last_client_at,
+        "action_hint": order_action_hint(
+            o, manager_telegram_id=manager_telegram_id, can_act=can_act
+        ),
+        "attention_kind": attention_kind,
+        "attention_label": ORDER_ATTENTION_LABEL.get(attention_kind or "", "")
+        if attention_kind
+        else "",
+        "can_refuse": can_act
+        and o.status in store._ORDER_MAY_REFUSE_STATUSES
+        and o.status not in store._TERMINAL_ORDER_STATUSES,
+        "can_complete": can_act
+        and o.status in store._ORDER_MAY_CLOSE_STATUSES
+        and o.status not in store._TERMINAL_ORDER_STATUSES,
+        "refuse_tip": (
+            "Отмена — только пока заказ ждёт исполнителя."
+            if o.status not in store._ORDER_MAY_REFUSE_STATUSES
+            else (act_tip or "")
+        ),
+        "complete_tip": (
+            "Закрыть можно только после выдачи работы клиенту."
+            if o.status not in store._ORDER_MAY_CLOSE_STATUSES
+            else (act_tip or "")
+        ),
+        "order_next_action": next_action,
+        "order_next_label": next_label,
+        "is_archived": o.status in store._TERMINAL_ORDER_STATUSES,
+        "archive_outcome": (
+            "success"
+            if o.status == "closed"
+            else ("refused" if o.status == "cancelled" else None)
+        ),
+    }
+
+
+def _app_item_from_queue(
+    it: dict,
+    *,
+    manager_telegram_id: int,
+    queue_by_app: dict[str, dict] | None = None,
+) -> dict:
+    app = store.applications.get(it["application_id"])
+    if not app:
+        return {
+            "id": it["application_id"],
+            "id_short": it["application_id"][:8],
+            "work_type": it.get("work_type", ""),
+            "topic": it.get("topic", ""),
+            "status": it.get("status", ""),
+            "status_label": status_label(it.get("status", "")),
+            "last_preview": (it.get("preview") or "—")[:80],
+            "queue_badges": list(it.get("badges") or []),
+        }
+    base = _app_item(
+        app,
+        manager_telegram_id=manager_telegram_id,
+        queue_by_app=queue_by_app,
+    )
+    if it.get("badges"):
+        base["queue_badges"] = list(it["badges"])
+    if it.get("preview"):
+        base["last_preview"] = it["preview"][:80]
+    return base
+
+
+def _is_system_event_message(m: dict) -> bool:
+    if m.get("who") != "manager":
+        return False
+    if m.get("label") == "цена":
+        return True
+    text = (m.get("text") or "").strip().lower()
+    if not text:
+        return False
+    markers = (
+        "оплата подтверждена",
+        "оплата не подтверждена",
+        "согласована цена",
+        "оплату не подтверждена",
+        "заявка в работе",
+        "заявка закрыта",
+    )
+    return any(mk in text for mk in markers)
+
+
+def _message_item(m: dict, *, application_id: str) -> dict:
+    kind = m.get("content_kind", "text")
+    item = {
+        "who": m.get("who", "client"),
+        "label": m.get("label", ""),
+        "text": m.get("text", ""),
+        "at": m.get("at", ""),
+        "manager_telegram_id": m.get("manager_telegram_id"),
+        "content_kind": kind,
+        "is_system": _is_system_event_message(m),
+    }
+    fid = m.get("file_id")
+    if fid:
+        app = store.applications.get(application_id)
+        item["file_id"] = fid
+        item["file_name"] = message_attachment_name(m, app)
+        item["content_url"] = (
+            f"/api/manager/applications/{application_id}/files/{fid}/content"
+        )
+    if m.get("msg_id"):
+        item["msg_id"] = m["msg_id"]
+    if m.get("reply_to_msg_id"):
+        item["reply_to_msg_id"] = m["reply_to_msg_id"]
+    if m.get("reply_to"):
+        item["reply_to"] = m["reply_to"]
+    return item
+
+
+@app.get("/api/health")
+async def health() -> dict[str, str]:
+    return {"ok": "1"}
+
+
+@app.get("/api/webapp-config")
+async def webapp_config() -> dict:
+    mids = sorted(settings.manager_ids())
+    return {
+        "dev_bypass": settings.webapp_dev_bypass,
+        "dev_manager_id": mids[0] if settings.webapp_dev_bypass and mids else None,
+        "forum_enabled": forum_enabled(),
+    }
+
+
+@app.get("/api/manager/me")
+async def manager_me(user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    return {
+        "telegram_id": user.telegram_id,
+        "username": user.username,
+        "panel_url": (settings.webapp_public_url or "").strip() or None,
+    }
+
+
+@app.get("/api/manager/applications")
+async def list_applications(
+    scope: str = "new",
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    scope = (scope or "new").strip().lower()
+    if scope not in ("new", "mine", "attention"):
+        raise HTTPException(400, "scope: new | mine | attention")
+    mid = user.telegram_id
+    queue_by_app = _queue_by_application()
+    if scope == "new":
+        items = [
+            _app_item(a, manager_telegram_id=mid, queue_by_app=queue_by_app)
+            for a in store.manager_new_pool_applications()
+        ]
+    elif scope == "attention":
+        items = [
+            _app_item(
+                a,
+                manager_telegram_id=mid,
+                attention_kind=kind,
+                queue_by_app=queue_by_app,
+            )
+            for a, kind in manager_attention_applications(mid)
+        ]
+    else:
+        items = [
+            _app_item_from_queue(
+                it, manager_telegram_id=mid, queue_by_app=queue_by_app
+            )
+            for it in store.manager_in_progress_items(mid)
+        ]
+    return {
+        "manager_telegram_id": mid,
+        "scope": scope,
+        "entity": "application",
+        "counts": _manager_counts(mid),
+        "applications": items,
+    }
+
+
+@app.get("/api/manager/orders")
+async def list_orders(
+    scope: str = "new",
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    scope = (scope or "new").strip().lower()
+    if scope not in ("new", "mine", "attention", "archive"):
+        raise HTTPException(400, "scope: new | mine | attention | archive")
+    mid = user.telegram_id
+    if scope == "archive":
+        items = [
+            _order_item(o, manager_telegram_id=mid)
+            for o in store.manager_orders_archive()
+        ]
+    elif scope == "new":
+        items = [
+            _order_item(o, manager_telegram_id=mid)
+            for o in store.manager_new_pool_orders()
+        ]
+    elif scope == "attention":
+        items = [
+            _order_item(o, manager_telegram_id=mid, attention_kind=kind)
+            for o, kind in manager_attention_orders(mid)
+        ]
+    else:
+        items = [
+            _order_item(o, manager_telegram_id=mid)
+            for o in store.manager_in_progress_orders(mid)
+        ]
+    return {
+        "manager_telegram_id": mid,
+        "scope": scope,
+        "entity": "order",
+        "counts": _order_counts(mid),
+        "applications": items,
+    }
+
+
+@app.get("/api/manager/orders/{order_id}")
+async def get_order(
+    order_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    order = _resolve_order(order_id)
+    if not order:
+        raise HTTPException(404, "Заказ не найден")
+    return _order_item(order, manager_telegram_id=user.telegram_id)
+
+
+class OrderAdvanceIn(BaseModel):
+    action: str = Field(min_length=1, max_length=40)
+
+
+@app.post("/api/manager/orders/{order_id}/claim")
+async def post_order_claim(
+    order_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    order = _resolve_order(order_id)
+    if not order:
+        raise HTTPException(404, "Заказ не найден")
+
+    async def run(bot: Bot) -> dict:
+        ok, err = await action_claim_order(bot, order, manager_id=user.telegram_id)
+        if not ok:
+            if err == "ORDER_AUTO_ASSIGNED":
+                who = store.order_claimed_by(order.id)
+                raise HTTPException(
+                    400,
+                    f"Заказ закреплён за менеджером tg:{who}. "
+                    f"Общего пула заказов нет.",
+                )
+            raise HTTPException(400, "Заказы не берутся из общего пула")
+        fresh = store.orders.get(order.id)
+        return {
+            "claimed": True,
+            "application": _order_item(fresh or order, manager_telegram_id=user.telegram_id),
+        }
+
+    return await _with_bot(run)
+
+
+@app.post("/api/manager/orders/{order_id}/advance")
+async def post_order_advance(
+    order_id: str,
+    body: OrderAdvanceIn,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    order = _resolve_order(order_id)
+    if not order:
+        raise HTTPException(404, "Заказ не найден")
+    ok_act, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
+    if not ok_act:
+        raise HTTPException(403, tip)
+
+    async def run(bot: Bot) -> dict:
+        ok, err = await action_advance_order(
+            bot, order, manager_id=user.telegram_id, action=body.action.strip()
+        )
+        if not ok:
+            raise _terminal_http_error(err)
+        fresh = store.orders.get(order.id)
+        return {
+            "advanced": True,
+            "application": _order_item(fresh or order, manager_telegram_id=user.telegram_id),
+        }
+
+    return await _with_bot(run)
+
+
+@app.post("/api/manager/orders/{order_id}/complete")
+async def post_order_complete(
+    order_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    order = _resolve_order(order_id)
+    if not order:
+        raise HTTPException(404, "Заказ не найден")
+    ok_act, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
+    if not ok_act:
+        raise HTTPException(403, tip)
+
+    async def run(bot: Bot) -> dict:
+        ok, err = await action_complete_order(bot, order, manager_id=user.telegram_id)
+        if not ok:
+            raise _terminal_http_error(err)
+        return {"status": "closed", "order_id": order.id}
+
+    return await _with_bot(run)
+
+
+@app.post("/api/manager/orders/{order_id}/refuse")
+async def post_order_refuse(
+    order_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    order = _resolve_order(order_id)
+    if not order:
+        raise HTTPException(404, "Заказ не найден")
+    ok_act, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
+    if not ok_act:
+        raise HTTPException(403, tip)
+
+    async def run(bot: Bot) -> dict:
+        ok, err = await action_refuse_order(bot, order, manager_id=user.telegram_id)
+        if not ok:
+            raise _terminal_http_error(err)
+        return {"status": "cancelled", "order_id": order.id}
+
+    return await _with_bot(run)
+
+
+@app.get("/api/manager/orders/{order_id}/messages")
+async def get_order_messages(
+    order_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    order = _resolve_order(order_id)
+    if not order:
+        raise HTTPException(404, "Заказ не найден")
+    app = store.applications.get(order.application_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    rows = store.conversation_for_application(app.id, limit=150)
+    return {
+        "application_id": app.id,
+        "order_id": order.id,
+        "id_short": order.id[:8],
+        "messages": [_message_item(r, application_id=app.id) for r in rows],
+    }
+
+
+@app.get("/api/manager/applications/{app_id}")
+async def get_application(
+    app_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    return _app_item(app, manager_telegram_id=user.telegram_id)
+
+
+@app.get("/api/manager/applications/{app_id}/messages")
+async def get_messages(
+    app_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    rows = store.conversation_for_application(app.id, limit=150)
+    return {
+        "application_id": app.id,
+        "id_short": app.id[:8],
+        "messages": [_message_item(r, application_id=app.id) for r in rows],
+    }
+
+
+@app.post("/api/manager/applications/{app_id}/messages")
+async def post_message(
+    app_id: str,
+    body: SendMessageIn,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
+    if not ok_act:
+        raise HTTPException(403, tip)
+    if not settings.bot_token:
+        raise HTTPException(500, "BOT_TOKEN не задан")
+    bot = Bot(token=settings.bot_token)
+    try:
+        reply_id = (body.reply_to_msg_id or "").strip() or None
+        if reply_id and not store.inbox_row_by_msg_id(app.id, reply_id):
+            reply_id = None
+        ok, _pushed = await deliver_to_customer(
+            bot,
+            application_id=app.id,
+            customer_id=app.customer_telegram_id,
+            manager_id=user.telegram_id,
+            text=body.text.strip(),
+            mirror_forum=bool(settings.forum_chat_id()),
+            reply_to_msg_id=reply_id,
+        )
+    finally:
+        await bot.session.close()
+    return {"delivered": ok, "application_id": app.id}
+
+
+_MAX_MANAGER_UPLOAD = 20 * 1024 * 1024
+
+
+@app.post("/api/manager/applications/{app_id}/messages/file")
+async def post_message_file(
+    app_id: str,
+    file: UploadFile = File(...),
+    caption: str = Form(""),
+    reply_to_msg_id: str = Form(""),
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
+    if not ok_act:
+        raise HTTPException(403, tip)
+    if not settings.bot_token:
+        raise HTTPException(500, "BOT_TOKEN не задан")
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(400, "Пустой файл")
+    if len(raw) > _MAX_MANAGER_UPLOAD:
+        raise HTTPException(413, "Файл слишком большой (макс. 20 МБ)")
+    filename = (file.filename or "file.bin").strip()[:200] or "file.bin"
+    mime = resolve_content_mime(
+        raw,
+        (file.content_type or "").split(";", 1)[0].strip(),
+        filename,
+    )
+
+    reply_id = reply_to_msg_id.strip() or None
+    if reply_id and not store.inbox_row_by_msg_id(app.id, reply_id):
+        reply_id = None
+
+    async def run(bot: Bot) -> dict:
+        ok, pushed = await deliver_attachment_to_customer(
+            bot,
+            application_id=app.id,
+            customer_id=app.customer_telegram_id,
+            manager_id=user.telegram_id,
+            file_bytes=raw,
+            filename=filename,
+            mime=mime,
+            caption=caption.strip(),
+            mirror_forum=bool(settings.forum_chat_id()),
+            reply_to_msg_id=reply_id,
+        )
+        if not ok:
+            raise HTTPException(502, "Не удалось отправить файл клиенту в Telegram")
+        return {"delivered": ok, "pushed": pushed, "application_id": app.id}
+
+    return await _with_bot(run)
+
+
+_MAX_MANAGER_FILES = 10
+
+
+@app.post("/api/manager/applications/{app_id}/messages/files")
+async def post_message_files(
+    app_id: str,
+    files: list[UploadFile] = File(...),
+    caption: str = Form(""),
+    group: str = Form("1"),
+    reply_to_msg_id: str = Form(""),
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
+    if not ok_act:
+        raise HTTPException(403, tip)
+    if not settings.bot_token:
+        raise HTTPException(500, "BOT_TOKEN не задан")
+    if not files:
+        raise HTTPException(400, "Нет файлов")
+    if len(files) > _MAX_MANAGER_FILES:
+        raise HTTPException(400, f"Не больше {_MAX_MANAGER_FILES} файлов за раз")
+
+    items: list[tuple[bytes, str, str]] = []
+    for uf in files:
+        raw = await uf.read()
+        if not raw:
+            raise HTTPException(400, "Пустой файл")
+        if len(raw) > _MAX_MANAGER_UPLOAD:
+            raise HTTPException(413, "Файл слишком большой (макс. 20 МБ)")
+        filename = (uf.filename or "file.bin").strip()[:200] or "file.bin"
+        mime = resolve_content_mime(
+            raw,
+            (uf.content_type or "").split(";", 1)[0].strip(),
+            filename,
+        )
+        items.append((raw, filename, mime))
+
+    group_album = group.strip().lower() not in ("0", "false", "no", "off")
+    reply_id = reply_to_msg_id.strip() or None
+    if reply_id and not store.inbox_row_by_msg_id(app.id, reply_id):
+        reply_id = None
+
+    async def run(bot: Bot) -> dict:
+        ok, pushed = await deliver_attachments_batch(
+            bot,
+            application_id=app.id,
+            customer_id=app.customer_telegram_id,
+            manager_id=user.telegram_id,
+            items=items,
+            caption=caption.strip(),
+            group=group_album,
+            mirror_forum=bool(settings.forum_chat_id()),
+            reply_to_msg_id=reply_id,
+        )
+        if not ok:
+            raise HTTPException(502, "Не удалось отправить файлы клиенту в Telegram")
+        return {
+            "delivered": ok,
+            "pushed": pushed,
+            "application_id": app.id,
+            "count": len(items),
+            "grouped": group_album and len(items) > 1,
+        }
+
+    return await _with_bot(run)
+
+
+@app.post("/api/manager/applications/{app_id}/quote")
+async def post_quote(
+    app_id: str,
+    body: QuoteIn,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
+    if not ok_act:
+        raise HTTPException(403, tip)
+    if app.status != "awaiting_price":
+        raise HTTPException(400, "Цена уже согласована для этой заявки")
+    updated = store.set_quoted(app.id, body.price_rub)
+    if not updated:
+        raise HTTPException(400, "Не удалось сохранить цену")
+    parts_note = ""
+    if updated.parts_count:
+        parts_note = f" (~{body.price_rub // updated.parts_count} ₽/часть)"
+    thread_line = (
+        f"Согласована цена: {body.price_rub} ₽{parts_note}. "
+        "После перевода приложите скриншот или документ с чеком."
+    )
+    store.log_manager_out(
+        updated.id,
+        thread_line.strip(),
+        customer_telegram_id=updated.customer_telegram_id,
+        manager_telegram_id=user.telegram_id,
+        kind="quote",
+    )
+    store.push_customer_message(
+        updated.customer_telegram_id,
+        thread_line.strip(),
+        kind="quote",
+        application_id=updated.id,
+    )
+    text = (
+        f"Цена по «{updated.topic}»:\n"
+        f"<b>{body.price_rub} ₽</b>{parts_note}\n"
+        "После перевода нажмите «Я оплатил — приложить чек».\n"
+        "Потребуется скриншот или документ с чеком."
+    )
+    if settings.bot_token:
+        bot = Bot(token=settings.bot_token)
+        try:
+            await bot.send_message(updated.customer_telegram_id, text)
+        except Exception:
+            pass
+        finally:
+            await bot.session.close()
+    return {
+        "application_id": updated.id,
+        "status": updated.status,
+        "price_rub": body.price_rub,
+    }
+
+
+async def _with_bot(coro):
+    if not settings.bot_token:
+        raise HTTPException(500, "BOT_TOKEN не задан")
+    bot = Bot(token=settings.bot_token)
+    try:
+        return await coro(bot)
+    finally:
+        await bot.session.close()
+
+
+@app.post("/api/manager/applications/{app_id}/claim")
+async def post_claim(
+    app_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+
+    async def run(bot: Bot) -> dict:
+        ok, err = await action_claim(bot, app, manager_id=user.telegram_id)
+        if not ok:
+            if err == "TASK_ALREADY_CLAIMED":
+                who = store.application_claimed_by(app.id)
+                raise HTTPException(
+                    409,
+                    f"Заявку взял менеджер tg:{who}" if who else _CLAIM_ERR.get(err, "Не удалось взять"),
+                )
+            raise HTTPException(400, _CLAIM_ERR.get(err or "", "Не удалось взять"))
+        fresh = store.applications.get(app.id)
+        return {
+            "claimed": True,
+            "application": _app_item(fresh or app, manager_telegram_id=user.telegram_id),
+        }
+
+    return await _with_bot(run)
+
+
+def _terminal_http_error(err: str | None) -> HTTPException:
+    msg = err or "Не удалось изменить статус"
+    code = 409 if "уже завершена" in msg.lower() else 400
+    return HTTPException(code, msg)
+
+
+@app.post("/api/manager/applications/{app_id}/complete")
+async def post_complete(
+    app_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
+    if not ok_act:
+        raise HTTPException(403, tip)
+
+    async def run(bot: Bot) -> dict:
+        ok, err = await action_complete(bot, app, manager_id=user.telegram_id)
+        if not ok:
+            raise _terminal_http_error(err)
+        return {"status": "closed", "application_id": app.id}
+
+    return await _with_bot(run)
+
+
+@app.post("/api/manager/applications/{app_id}/refuse")
+async def post_refuse(
+    app_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
+    if not ok_act:
+        raise HTTPException(403, tip)
+
+    async def run(bot: Bot) -> dict:
+        ok, err = await action_refuse(bot, app, manager_id=user.telegram_id)
+        if not ok:
+            raise _terminal_http_error(err)
+        return {"status": "cancelled", "application_id": app.id}
+
+    return await _with_bot(run)
+
+
+@app.post("/api/manager/applications/{app_id}/payment/confirm")
+async def post_payment_confirm(
+    app_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
+    if not ok_act:
+        raise HTTPException(403, tip)
+
+    async def run(bot: Bot) -> dict:
+        updated, err = await action_confirm_payment(bot, app, manager_id=user.telegram_id)
+        if not updated:
+            raise HTTPException(400, _PAYMENT_ERR.get(err or "", "Ошибка"))
+        return {
+            "application": _app_item(updated, manager_telegram_id=user.telegram_id),
+        }
+
+    return await _with_bot(run)
+
+
+@app.post("/api/manager/applications/{app_id}/payment/reject")
+async def post_payment_reject(
+    app_id: str,
+    body: RejectPaymentIn,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
+    if not ok_act:
+        raise HTTPException(403, tip)
+
+    async def run(bot: Bot) -> dict:
+        updated, err = await action_reject_payment(
+            bot, app, manager_id=user.telegram_id, note=body.note.strip()
+        )
+        if not updated:
+            raise HTTPException(400, _PAYMENT_ERR.get(err or "", "Ошибка"))
+        return {
+            "application": _app_item(updated, manager_telegram_id=user.telegram_id),
+        }
+
+    return await _with_bot(run)
+
+
+@app.get("/api/manager/applications/{app_id}/files")
+async def list_application_files(
+    app_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    _ = user
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    files = application_files(app.id)
+    for f in files:
+        f["content_url"] = (
+            f"/api/manager/applications/{app.id}/files/{f['file_id']}/content"
+        )
+    return {"application_id": app.id, "files": files}
+
+
+@app.get("/api/manager/applications/{app_id}/files/{file_id}/download-url")
+async def get_application_file_download_url(
+    app_id: str,
+    file_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    if not file_belongs_to_application(app.id, file_id):
+        raise HTTPException(404, "Файл не найден в этой заявке")
+    token = make_file_download_token(user.telegram_id, app.id, file_id)
+    display = attachment_display_filename(app.id, file_id)
+    url = (
+        f"/api/manager/applications/{app.id}/files/{file_id}/content"
+        f"?download=1&dl={token}"
+    )
+    browser = (
+        f"/api/manager/applications/{app.id}/files/{file_id}/browser-download"
+        f"?dl={token}&name={quote(display)}"
+    )
+    return {"url": url, "browser_url": browser, "filename": display}
+
+
+@app.get("/api/manager/applications/{app_id}/files/{file_id}/browser-download")
+async def browser_download_file_page(
+    app_id: str,
+    file_id: str,
+    request: Request,
+) -> HTMLResponse:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    if not file_belongs_to_application(app.id, file_id):
+        raise HTTPException(404, "Файл не найден в этой заявке")
+    _ = _user_for_file_download(request, app.id, file_id)
+    dl = (request.query_params.get("dl") or "").strip()
+    default_name = (
+        (request.query_params.get("name") or "").strip()
+        or attachment_display_filename(app.id, file_id)
+    )[:200]
+    content_path = (
+        f"/api/manager/applications/{app.id}/files/{file_id}/content"
+        f"?download=1&dl={quote(dl, safe='.-_')}"
+    )
+    html = _browser_download_html(content_path, default_name)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/manager/applications/{app_id}/files/{file_id}/xlsx-preview")
+async def get_application_file_xlsx_preview(
+    app_id: str,
+    file_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    if not file_belongs_to_application(app.id, file_id):
+        raise HTTPException(404, "Файл не найден в этой заявке")
+    if not settings.bot_token:
+        raise HTTPException(500, "BOT_TOKEN не задан")
+
+    async def load(bot: Bot) -> dict:
+        try:
+            data, mime, _filename = await download_telegram_file(bot, file_id)
+        except ValueError:
+            raise HTTPException(404, "Файл недоступен в Telegram")
+        except Exception:
+            raise HTTPException(502, "Не удалось скачать файл из Telegram")
+        name_lower = attachment_display_filename(app.id, file_id).lower()
+        is_xlsx = name_lower.endswith(".xlsx") or mime in (
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-excel",
+        )
+        if not is_xlsx or not data.startswith(b"PK"):
+            raise HTTPException(400, "Это не файл Excel (.xlsx)")
+        try:
+            html, sheet_name, sheet_count = xlsx_preview_html(data)
+        except Exception:
+            raise HTTPException(422, "Не удалось разобрать таблицу Excel")
+        return {
+            "html": html,
+            "sheet_name": sheet_name,
+            "sheet_count": sheet_count,
+        }
+
+    return await _with_bot(load)
+
+
+@app.get("/api/manager/applications/{app_id}/files/{file_id}/content")
+async def get_application_file_content(
+    app_id: str,
+    file_id: str,
+    request: Request,
+) -> Response:
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    if not file_belongs_to_application(app.id, file_id):
+        raise HTTPException(404, "Файл не найден в этой заявке")
+    _ = _user_for_file_download(request, app.id, file_id)
+    if not settings.bot_token:
+        raise HTTPException(500, "BOT_TOKEN не задан")
+
+    async def load(bot: Bot) -> Response:
+        try:
+            data, mime, filename = await download_telegram_file(bot, file_id)
+        except ValueError:
+            raise HTTPException(404, "Файл недоступен в Telegram")
+        except Exception:
+            raise HTTPException(502, "Не удалось скачать файл из Telegram")
+        head = data.lstrip()[:32].lower()
+        if head.startswith(b"<!doctype") or head.startswith(b"<html"):
+            raise HTTPException(
+                502,
+                "Вместо файла пришла HTML-страница (часто предупреждение ngrok). "
+                "Используйте «Скачать» в панели — откроется вкладка со служебной страницей.",
+            )
+        if mime == "application/pdf" and not data.startswith(b"%PDF-"):
+            raise HTTPException(502, "Файл PDF повреждён или пришёл не с сервера")
+        display = attachment_display_filename(app.id, file_id, filename, mime)
+        force_dl = request.query_params.get("download") == "1"
+        inline = not force_dl and (
+            mime.startswith("image/")
+            or mime.startswith("video/")
+            or mime == "application/pdf"
+        )
+        return Response(
+            content=data,
+            media_type=mime,
+            headers={
+                "Content-Disposition": _content_disposition_filename(
+                    display, inline=inline
+                ),
+                "Cache-Control": "private, max-age=1800",
+                "Content-Length": str(len(data)),
+            },
+        )
+
+    return await _with_bot(load)
+
+
+
+
+@app.post("/api/manager/applications/{app_id}/forum/open")
+async def post_forum_open(
+    app_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    if not forum_enabled():
+        raise HTTPException(400, "Форум не настроен (MANAGER_FORUM_CHAT_ID).")
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
+    if not ok_act:
+        raise HTTPException(403, tip)
+
+    async def run(bot: Bot) -> dict:
+        err, status = await action_ensure_forum(bot, app, manager_id=user.telegram_id)
+        if err:
+            raise HTTPException(400, err)
+        fresh = store.applications.get(app.id) or app
+        item = _app_item(fresh, manager_telegram_id=user.telegram_id)
+        return {"status": status, "application": item, "forum_link": item.get("forum_link")}
+
+    return await _with_bot(run)
+
+
+@app.get("/")
+async def manager_index() -> HTMLResponse:
+    index = WEBAPP_DIR / "index.html"
+    if not index.exists():
+        raise HTTPException(404, "webapp not built")
+    html = index.read_text(encoding="utf-8")
+    try:
+        build = int((WEBAPP_DIR / "app.js").stat().st_mtime)
+    except OSError:
+        build = 0
+    html = html.replace("?v=__BUILD__", f"?v={build}")
+    if settings.webapp_dev_bypass and settings.manager_ids():
+        mid = next(iter(settings.manager_ids()))
+        html = html.replace(
+            "</head>",
+            f'  <meta name="dev-manager-id" content="{mid}" />\n  </head>',
+            1,
+        )
+    return HTMLResponse(
+        html,
+        headers={"Cache-Control": "no-store, must-revalidate", "Pragma": "no-cache"},
+    )
+
+
+if WEBAPP_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=WEBAPP_DIR), name="static")

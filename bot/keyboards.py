@@ -1,0 +1,251 @@
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+    WebAppInfo,
+)
+
+from bot.config import settings
+from bot.work_types import WORK_TYPES
+
+
+def role_choice_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Заказчик", callback_data="role:customer")],
+            [InlineKeyboardButton(text="Исполнитель", callback_data="role:executor")],
+            [InlineKeyboardButton(text="Менеджер", callback_data="role:manager")],
+        ]
+    )
+
+
+def main_menu_kb(role: str, *, customer_unread: int = 0) -> ReplyKeyboardMarkup:
+    if role == "customer":
+        my_apps = "Мои заявки"
+        if customer_unread > 0:
+            my_apps = f"🔴 Мои заявки ({customer_unread})"
+        rows = [
+            [KeyboardButton(text="Новая заявка"), KeyboardButton(text=my_apps)],
+            [KeyboardButton(text="Написать менеджеру")],
+            [KeyboardButton(text="Сменить роль")],
+        ]
+    elif role == "executor":
+        rows = [
+            [KeyboardButton(text="Предложения"), KeyboardButton(text="Мои заказы")],
+            [KeyboardButton(text="Написать менеджеру")],
+            [KeyboardButton(text="Сменить роль")],
+        ]
+    else:
+        rows = [
+            [
+                KeyboardButton(text="Новые заявки"),
+                KeyboardButton(text="Заявки в работе"),
+            ],
+        ]
+        pub = (settings.webapp_public_url or "").strip().rstrip("/")
+        if pub:
+            rows.append(
+                [KeyboardButton(text="📱 Панель", web_app=WebAppInfo(url=pub))]
+            )
+        rows.append([KeyboardButton(text="Сменить роль")])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+
+def work_types_kb() -> InlineKeyboardMarkup:
+    buttons = [
+        [InlineKeyboardButton(text=name, callback_data=f"wt:{code}")]
+        for code, name, _ in WORK_TYPES
+    ]
+    buttons.append([InlineKeyboardButton(text="Отмена", callback_data="wt:cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def draft_flow_cancel_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Отмена", callback_data="app:cancel")],
+        ]
+    )
+
+
+def parts_count_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="2 главы", callback_data="parts:2")],
+            [InlineKeyboardButton(text="3 главы", callback_data="parts:3")],
+            [InlineKeyboardButton(text="4 главы", callback_data="parts:4")],
+            [InlineKeyboardButton(text="Отмена", callback_data="app:cancel")],
+        ]
+    )
+
+
+def manager_chat_room_kb() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="🏁 Выйти из диалога")]],
+        resize_keyboard=True,
+    )
+
+
+def customer_chat_room_kb() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="🏁 Выйти из диалога")]],
+        resize_keyboard=True,
+    )
+
+
+def manager_open_kb(app_id: str, *, show_queue: bool = False) -> InlineKeyboardMarkup:
+    from bot.ui_compact import manager_app_kb
+
+    return manager_app_kb(app_id, in_chat=False)
+
+
+def manager_payment_review_kb(app_id: str) -> InlineKeyboardMarkup:
+    p = app_id[:8]
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Оплата подтверждена",
+                    callback_data=f"mgr:payok:{p}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="❌ Оплата не подтверждена",
+                    callback_data=f"mgr:payno:{p}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📋 Открыть заявку",
+                    callback_data=f"mgr:open:{p}",
+                )
+            ],
+        ]
+    )
+
+
+def manager_payment_decided_kb(app_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="📋 Открыть заявку",
+                    callback_data=f"mgr:open:{app_id[:8]}",
+                )
+            ]
+        ]
+    )
+
+
+def customer_app_kb(app_id: str) -> InlineKeyboardMarkup:
+    from bot.customer_dialogue import customer_app_kb as _kb
+
+    return _kb(app_id)
+
+
+def customer_app_list_label(app) -> str:
+    from bot.storage import store
+
+    n = getattr(app, "customer_unread_manager", 0) or 0
+    badge = f" 🔴{n}" if n else ""
+    wt = app.work_type_name or "Заявка"
+    topic = (app.topic or "без темы")[:26]
+    tail = "…" if len(app.topic or "") > 26 else ""
+    return f"{wt}: {topic}{tail}{badge}"
+
+
+def customer_order_list_label(order) -> str:
+    from bot.formatting import order_status_label
+
+    wt = order.work_type_name or "Заказ"
+    topic = (order.topic or "без темы")[:22]
+    tail = "…" if len(order.topic or "") > 22 else ""
+    st = order_status_label(order.status)
+    mark = ""
+    if order.status == "closed":
+        mark = " ✓"
+    elif order.status == "cancelled":
+        mark = " ✗"
+    return f"{wt}: {topic}{tail}{mark} ({st})"
+
+
+def customer_apps_list_kb(apps: list) -> InlineKeyboardMarkup:
+    buttons = [
+        [
+            InlineKeyboardButton(
+                text=customer_app_list_label(a),
+                callback_data=f"cust:open:{a.id[:8]}",
+            )
+        ]
+        for a in sorted(
+            apps,
+            key=lambda x: (x.customer_unread_manager, x.created_at),
+            reverse=True,
+        )[:10]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def manager_apps_list_kb(apps: list) -> InlineKeyboardMarkup:
+    buttons = [
+        [
+            InlineKeyboardButton(
+                text=f"{status_emoji(a.status)} {a.work_type_name}: {a.topic[:28]}…",
+                callback_data=f"mgr:open:{a.id[:8]}",
+            )
+        ]
+        for a in apps[:12]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def status_emoji(status: str) -> str:
+    if status == "awaiting_price":
+        return "🆕"
+    if status == "awaiting_payment":
+        return "💳"
+    if status == "in_progress":
+        return "⚙️"
+    return "·"
+
+
+def submit_success_kb(app_id: str) -> InlineKeyboardMarkup:
+    p = app_id[:8]
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="📂 Открыть заявку", callback_data=f"cust:open:{p}"
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="💬 Чат с менеджером", callback_data=f"cust:chat:{p}"
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📋 Мои заявки", callback_data="cust:list:active:0"
+                ),
+            ],
+        ]
+    )
+
+
+def confirm_application_kb(*, show_back_attachments: bool = False) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if show_back_attachments:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="📎 Изменить вложения", callback_data="app:att:back"
+                )
+            ]
+        )
+    rows.append(
+        [InlineKeyboardButton(text="Отправить менеджеру", callback_data="app:submit")]
+    )
+    rows.append([InlineKeyboardButton(text="Отменить", callback_data="app:cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)

@@ -1,0 +1,1633 @@
+"""In-memory хранилище для тестового бота (без PostgreSQL)."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+DATA_FILE = DATA_DIR / "store.json"
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def new_conversation_msg_id() -> str:
+    return uuid4().hex[:16]
+
+
+@dataclass
+class ApplicationDraft:
+    id: str
+    customer_telegram_id: int
+    work_type_code: str = ""
+    work_type_name: str = ""
+    topic: str = ""
+    description: str = ""
+    parts_count: int = 0
+    status: str = "draft"
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    forum_chat_id: int | None = None
+    forum_thread_id: int | None = None
+    forum_topic_closed: bool = False
+    forum_inbox_message_id: int | None = None
+    customer_unread_manager: int = 0
+    customer_notify_message_id: int | None = None
+    draft_attachments: list[dict[str, Any]] = field(default_factory=list)
+    payment_receipt: dict[str, Any] | None = None
+
+
+@dataclass
+class OrderDraft:
+    id: str
+    application_id: str
+    customer_telegram_id: int
+    work_type_code: str = ""
+    work_type_name: str = ""
+    topic: str = ""
+    description: str = ""
+    parts_count: int = 0
+    status: str = "awaiting_executor"
+    manager_telegram_id: int | None = None
+    created_at: str = field(default_factory=utc_now_iso)
+
+
+@dataclass
+class WorkTask:
+    id: str
+    task_type: str
+    entity_type: str
+    entity_id: str
+    priority: int = 0
+    status: str = "queued"
+    claimed_by: int | None = None
+    preview: str = ""
+    created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
+
+
+class MemoryStore:
+    def __init__(self) -> None:
+        self.roles: dict[int, str] = {}
+        self.applications: dict[str, ApplicationDraft] = {}
+        self.orders: dict[str, OrderDraft] = {}
+        self.work_tasks: dict[str, WorkTask] = {}
+        self.manager_inbox: list[dict[str, Any]] = []
+        self.customer_inbox: dict[int, list[dict[str, Any]]] = {}
+        self.customer_active_dialog: dict[int, str] = {}
+        self.customer_chat_panel: dict[str, int] = {}
+        self.customer_nav_orphan: dict[str, int] = {}
+        self.customer_chat_hint: dict[str, int] = {}
+        self.customer_menu_anchor: dict[int, int] = {}
+        self.customer_menu_ephemeral: dict[int, bool] = {}
+        self.customer_menu_dismiss_on_nav: dict[int, bool] = {}
+        self.customer_finish_plaque_mid: dict[int, int] = {}
+        self.customer_menu_badge_shown: dict[int, int] = {}
+        self.customer_apps_list_mid: dict[int, int] = {}
+        self.customer_apps_list_extra: dict[int, list[int]] = {}
+        self.customer_pick_app_mid: dict[int, int] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if not DATA_FILE.exists():
+            return
+        try:
+            raw = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+            self.roles = {int(k): v for k, v in raw.get("roles", {}).items()}
+            for app in raw.get("applications", []):
+                fields = set(ApplicationDraft.__dataclass_fields__)
+                clean = {k: v for k, v in app.items() if k in fields}
+                self.applications[app["id"]] = ApplicationDraft(**clean)
+            for row in raw.get("orders", []):
+                fields = set(OrderDraft.__dataclass_fields__)
+                clean = {k: v for k, v in row.items() if k in fields}
+                self.orders[row["id"]] = OrderDraft(**clean)
+            for t in raw.get("work_tasks", []):
+                fields = set(WorkTask.__dataclass_fields__)
+                clean = {k: v for k, v in t.items() if k in fields}
+                self.work_tasks[t["id"]] = WorkTask(**clean)
+            self.manager_inbox = raw.get("manager_inbox", [])
+            self.customer_inbox = {
+                int(k): v for k, v in raw.get("customer_inbox", {}).items()
+            }
+            self.customer_active_dialog = {
+                int(k): v
+                for k, v in (raw.get("customer_active_dialog") or {}).items()
+            }
+            self.customer_chat_panel = {
+                k: int(v) for k, v in (raw.get("customer_chat_panel") or {}).items()
+            }
+            self.customer_nav_orphan = {
+                k: int(v) for k, v in (raw.get("customer_nav_orphan") or {}).items()
+            }
+            self.customer_chat_hint = {
+                k: int(v) for k, v in (raw.get("customer_chat_hint") or {}).items()
+            }
+            self.customer_menu_anchor = {
+                int(k): int(v)
+                for k, v in (raw.get("customer_menu_anchor") or {}).items()
+            }
+            self.customer_finish_plaque_mid = {
+                int(k): int(v)
+                for k, v in (raw.get("customer_finish_plaque_mid") or {}).items()
+            }
+            self.customer_apps_list_mid = {
+                int(k): int(v)
+                for k, v in (raw.get("customer_apps_list_mid") or {}).items()
+            }
+            self.customer_apps_list_extra = {
+                int(k): [int(x) for x in v]
+                for k, v in (raw.get("customer_apps_list_extra") or {}).items()
+            }
+            self.customer_pick_app_mid = {
+                int(k): int(v)
+                for k, v in (raw.get("customer_pick_app_mid") or {}).items()
+            }
+        except (json.JSONDecodeError, TypeError, KeyError):
+            pass
+        self._migrate_work_tasks()
+        self._migrate_payment_verify_receipts()
+        self._migrate_orders_from_applications()
+        self._migrate_order_managers()
+
+    def _migrate_work_tasks(self) -> None:
+        """Старый store.json без work_tasks — восстановить quote по активным заявкам."""
+        if self.work_tasks:
+            return
+        for app in self.applications.values():
+            if app.status == "awaiting_price":
+                self._create_work_task(
+                    "quote", "application", app.id, priority=10, preview="", save=False
+                )
+
+    def _migrate_orders_from_applications(self) -> None:
+        """Заявки в работе без заказа → заказ awaiting_executor (после confirm opлаты)."""
+        changed = False
+        for app in self.applications.values():
+            if app.status != "in_progress":
+                continue
+            if self.order_for_application(app.id):
+                continue
+            mid = self.application_claimed_by(app.id)
+            self._create_order_from_application(app, manager_id=mid, save=False)
+            changed = True
+        if changed:
+            self.save()
+
+    def _migrate_order_managers(self) -> None:
+        """Заказы без менеджера — из заявки и задач (после смены логики закрепления)."""
+        changed = False
+        now = utc_now_iso()
+        for order in self.orders.values():
+            if order.manager_telegram_id:
+                continue
+            mid = self.application_claimed_by(order.application_id)
+            if not mid:
+                mid = self.order_claimed_by(order.id)
+            if not mid:
+                continue
+            order.manager_telegram_id = mid
+            for t in self.work_tasks.values():
+                if t.entity_type == "order" and t.entity_id == order.id:
+                    t.status = "claimed"
+                    t.claimed_by = mid
+                    t.updated_at = now
+            changed = True
+        if changed:
+            self.save()
+
+    def _migrate_payment_verify_receipts(self) -> None:
+        """Старые проверки без чека вернуть клиенту на обязательную загрузку."""
+        changed = False
+        now = utc_now_iso()
+        for task in self.work_tasks.values():
+            if task.task_type != "payment_verify" or task.status not in (
+                "queued",
+                "claimed",
+            ):
+                continue
+            app = self.applications.get(task.entity_id)
+            if app and app.payment_receipt:
+                continue
+            task.status = "cancelled"
+            task.updated_at = now
+            changed = True
+        if changed:
+            self.save()
+
+    def save(self) -> None:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "roles": {str(k): v for k, v in self.roles.items()},
+            "applications": [asdict(a) for a in self.applications.values()],
+            "orders": [asdict(o) for o in self.orders.values()],
+            "work_tasks": [asdict(t) for t in self.work_tasks.values()],
+            "manager_inbox": self.manager_inbox,
+            "customer_inbox": {str(k): v for k, v in self.customer_inbox.items()},
+            "customer_active_dialog": {
+                str(k): v for k, v in self.customer_active_dialog.items()
+            },
+            "customer_chat_panel": {
+                k: v for k, v in self.customer_chat_panel.items()
+            },
+            "customer_nav_orphan": {
+                k: v for k, v in self.customer_nav_orphan.items()
+            },
+            "customer_chat_hint": {
+                k: v for k, v in self.customer_chat_hint.items()
+            },
+            "customer_menu_anchor": {
+                str(k): v for k, v in self.customer_menu_anchor.items()
+            },
+            "customer_finish_plaque_mid": {
+                str(k): v for k, v in self.customer_finish_plaque_mid.items()
+            },
+            "customer_apps_list_mid": {
+                str(k): v for k, v in self.customer_apps_list_mid.items()
+            },
+            "customer_apps_list_extra": {
+                str(k): v for k, v in self.customer_apps_list_extra.items()
+            },
+            "customer_pick_app_mid": {
+                str(k): v for k, v in self.customer_pick_app_mid.items()
+            },
+        }
+        DATA_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def get_role(self, user_id: int) -> str | None:
+        return self.roles.get(user_id)
+
+    def set_role(self, user_id: int, role: str) -> None:
+        self.roles[user_id] = role
+        self.save()
+
+    def set_customer_active_dialog(self, user_id: int, application_id: str) -> None:
+        self.customer_active_dialog[user_id] = application_id
+        self.save()
+
+    def clear_customer_active_dialog(self, user_id: int) -> None:
+        if user_id in self.customer_active_dialog:
+            del self.customer_active_dialog[user_id]
+            self.save()
+
+    def get_customer_active_dialog(self, user_id: int) -> str | None:
+        app_id = self.customer_active_dialog.get(user_id)
+        if not app_id or app_id not in self.applications:
+            return None
+        return app_id
+
+    @staticmethod
+    def _chat_panel_key(user_id: int, application_id: str) -> str:
+        return f"{user_id}:{application_id}"
+
+    def set_customer_chat_panel(
+        self, user_id: int, application_id: str, message_id: int
+    ) -> None:
+        self.customer_chat_panel[
+            self._chat_panel_key(user_id, application_id)
+        ] = message_id
+        self.save()
+
+    def get_customer_chat_panel(self, user_id: int, application_id: str) -> int | None:
+        return self.customer_chat_panel.get(
+            self._chat_panel_key(user_id, application_id)
+        )
+
+    def clear_customer_chat_panel(self, user_id: int, application_id: str) -> None:
+        key = self._chat_panel_key(user_id, application_id)
+        if key in self.customer_chat_panel:
+            del self.customer_chat_panel[key]
+            self.save()
+
+    def pop_customer_chat_panel(
+        self, user_id: int, application_id: str
+    ) -> int | None:
+        key = self._chat_panel_key(user_id, application_id)
+        mid = self.customer_chat_panel.pop(key, None)
+        if mid is not None:
+            self.save()
+        return mid
+
+    def set_customer_nav_orphan(
+        self, user_id: int, application_id: str, message_id: int
+    ) -> None:
+        self.customer_nav_orphan[
+            self._chat_panel_key(user_id, application_id)
+        ] = message_id
+        self.save()
+
+    def pop_customer_nav_orphan(
+        self, user_id: int, application_id: str
+    ) -> int | None:
+        key = self._chat_panel_key(user_id, application_id)
+        mid = self.customer_nav_orphan.pop(key, None)
+        if mid is not None:
+            self.save()
+        return mid
+
+    def set_customer_chat_hint(
+        self, user_id: int, application_id: str, message_id: int
+    ) -> None:
+        self.customer_chat_hint[
+            self._chat_panel_key(user_id, application_id)
+        ] = message_id
+        self.save()
+
+    def get_customer_chat_hint(
+        self, user_id: int, application_id: str
+    ) -> int | None:
+        return self.customer_chat_hint.get(
+            self._chat_panel_key(user_id, application_id)
+        )
+
+    def pop_customer_chat_hint(
+        self, user_id: int, application_id: str
+    ) -> int | None:
+        key = self._chat_panel_key(user_id, application_id)
+        mid = self.customer_chat_hint.pop(key, None)
+        if mid is not None:
+            self.save()
+        return mid
+
+    def get_customer_menu_anchor(self, user_id: int) -> int | None:
+        return self.customer_menu_anchor.get(user_id)
+
+    def set_customer_menu_anchor(
+        self,
+        user_id: int,
+        message_id: int,
+        *,
+        ephemeral: bool = False,
+        dismiss_on_nav: bool = False,
+    ) -> None:
+        self.customer_menu_anchor[user_id] = message_id
+        if ephemeral:
+            self.customer_menu_ephemeral[user_id] = True
+        elif user_id in self.customer_menu_ephemeral:
+            del self.customer_menu_ephemeral[user_id]
+        if dismiss_on_nav:
+            self.customer_menu_dismiss_on_nav[user_id] = True
+        elif user_id in self.customer_menu_dismiss_on_nav:
+            del self.customer_menu_dismiss_on_nav[user_id]
+        self.save()
+
+    def customer_menu_anchor_ephemeral(self, user_id: int) -> bool:
+        return bool(self.customer_menu_ephemeral.get(user_id))
+
+    def customer_menu_dismiss_on_nav_pending(self, user_id: int) -> bool:
+        return bool(self.customer_menu_dismiss_on_nav.get(user_id))
+
+    def clear_customer_menu_dismiss_on_nav(self, user_id: int) -> None:
+        if user_id in self.customer_menu_dismiss_on_nav:
+            del self.customer_menu_dismiss_on_nav[user_id]
+            self.save()
+
+    def set_customer_finish_plaque(self, user_id: int, message_id: int) -> None:
+        self.customer_finish_plaque_mid[user_id] = message_id
+        self.save()
+
+    def take_customer_finish_plaque(self, user_id: int) -> int | None:
+        mid = self.customer_finish_plaque_mid.pop(user_id, None)
+        if mid is not None:
+            self.save()
+        return mid
+
+    def clear_customer_menu_anchor(self, user_id: int) -> None:
+        if user_id in self.customer_menu_anchor:
+            del self.customer_menu_anchor[user_id]
+        if user_id in self.customer_menu_ephemeral:
+            del self.customer_menu_ephemeral[user_id]
+        if user_id in self.customer_menu_dismiss_on_nav:
+            del self.customer_menu_dismiss_on_nav[user_id]
+        if user_id in self.customer_finish_plaque_mid:
+            del self.customer_finish_plaque_mid[user_id]
+        self.save()
+
+    def get_customer_menu_badge_shown(self, user_id: int) -> int:
+        return self.customer_menu_badge_shown.get(user_id, -1)
+
+    def set_customer_menu_badge_shown(self, user_id: int, count: int) -> None:
+        self.customer_menu_badge_shown[user_id] = count
+
+    def get_customer_apps_list_mid(self, user_id: int) -> int | None:
+        return self.customer_apps_list_mid.get(user_id)
+
+    def set_customer_apps_list_mid(self, user_id: int, message_id: int) -> None:
+        old = self.customer_apps_list_mid.get(user_id)
+        if old and old != message_id:
+            extras = self.customer_apps_list_extra.setdefault(user_id, [])
+            if old not in extras:
+                extras.append(old)
+        self.customer_apps_list_mid[user_id] = message_id
+
+    def all_customer_apps_list_mids(self, user_id: int) -> list[int]:
+        mids: list[int] = []
+        main = self.customer_apps_list_mid.get(user_id)
+        if main:
+            mids.append(main)
+        for mid in self.customer_apps_list_extra.get(user_id, []):
+            if mid not in mids:
+                mids.append(mid)
+        return mids
+
+    def clear_customer_apps_list_mid(self, user_id: int) -> None:
+        self.customer_apps_list_mid.pop(user_id, None)
+        self.customer_apps_list_extra.pop(user_id, None)
+        self.save()
+
+    def get_customer_pick_app_mid(self, user_id: int) -> int | None:
+        return self.customer_pick_app_mid.get(user_id)
+
+    def set_customer_pick_app_mid(self, user_id: int, message_id: int) -> None:
+        self.customer_pick_app_mid[user_id] = message_id
+        self.save()
+
+    def clear_customer_pick_app_mid(self, user_id: int) -> None:
+        if user_id in self.customer_pick_app_mid:
+            self.customer_pick_app_mid.pop(user_id, None)
+            self.save()
+
+    def note_customer_apps_list_extra(
+        self, user_id: int, message_id: int
+    ) -> None:
+        if not message_id:
+            return
+        main = self.customer_apps_list_mid.get(user_id)
+        extras = self.customer_apps_list_extra.setdefault(user_id, [])
+        if message_id != main and message_id not in extras:
+            extras.append(message_id)
+
+    def retain_customer_apps_list_mid(self, user_id: int, message_id: int) -> None:
+        self.customer_apps_list_mid[user_id] = message_id
+        self.customer_apps_list_extra.pop(user_id, None)
+
+    def create_application(self, customer_telegram_id: int) -> ApplicationDraft:
+        for aid in list(self.applications.keys()):
+            old = self.applications.get(aid)
+            if (
+                old
+                and old.customer_telegram_id == customer_telegram_id
+                and old.status == "draft"
+            ):
+                del self.applications[aid]
+        app = ApplicationDraft(id=str(uuid4()), customer_telegram_id=customer_telegram_id)
+        self.applications[app.id] = app
+        self.save()
+        return app
+
+    def customer_can_edit_application(
+        self, app_id: str, user_id: int
+    ) -> ApplicationDraft | None:
+        app = self.applications.get(app_id)
+        if not app or app.customer_telegram_id != user_id:
+            return None
+        if app.status != "awaiting_price":
+            return None
+        return app
+
+    def touch_application_after_customer_edit(
+        self, app_id: str, *, note: str
+    ) -> ApplicationDraft | None:
+        app = self.applications.get(app_id)
+        if not app:
+            return None
+        preview = f"{app.work_type_name}: {app.topic[:80]}"
+        self.manager_inbox.append(
+            {
+                "type": "application_edit",
+                "application_id": app_id,
+                "text": note[:500],
+                "at": utc_now_iso(),
+            }
+        )
+        for task in self.work_tasks.values():
+            if (
+                task.entity_type == "application"
+                and task.entity_id == app_id
+                and task.status in ("queued", "claimed")
+            ):
+                task.preview = f"Клиент изменил заявку — {preview}"[:500]
+                task.updated_at = utc_now_iso()
+        self.save()
+        return app
+
+    def submit_application(self, app_id: str) -> ApplicationDraft | None:
+        app = self.applications.get(app_id)
+        if not app:
+            return None
+        app.status = "awaiting_price"
+        self._create_work_task(
+            "quote",
+            "application",
+            app_id,
+            priority=10,
+            preview=f"Новая заявка: {app.work_type_name}",
+        )
+        self.save()
+        return app
+
+    def _create_work_task(
+        self,
+        task_type: str,
+        entity_type: str,
+        entity_id: str,
+        *,
+        priority: int = 0,
+        preview: str = "",
+        save: bool = True,
+    ) -> WorkTask:
+        task = WorkTask(
+            id=str(uuid4()),
+            task_type=task_type,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            priority=priority,
+            preview=preview[:500],
+        )
+        self.work_tasks[task.id] = task
+        if save:
+            self.save()
+        return task
+
+    def open_tasks_for_entity(self, entity_id: str) -> list[WorkTask]:
+        return [
+            t
+            for t in self.work_tasks.values()
+            if t.entity_id == entity_id and t.status in ("queued", "claimed")
+        ]
+
+    def upsert_customer_message_task(self, application_id: str, preview: str) -> WorkTask:
+        now = utc_now_iso()
+        for t in self.open_tasks_for_entity(application_id):
+            if t.task_type == "customer_message":
+                t.preview = preview[:500]
+                t.updated_at = now
+                if t.status == "claimed":
+                    t.status = "queued"
+                    t.claimed_by = None
+                self.save()
+                return t
+        return self._create_work_task(
+            "customer_message",
+            "application",
+            application_id,
+            priority=5,
+            preview=preview[:500],
+        )
+
+    def claim_work_task(
+        self, task_id: str, manager_telegram_id: int
+    ) -> tuple[WorkTask | None, str | None]:
+        """Возврат (task, error_code). error_code='TASK_ALREADY_CLAIMED' если занято."""
+        task = self.work_tasks.get(task_id)
+        if not task or task.status not in ("queued", "claimed"):
+            return None, "NOT_FOUND"
+        if task.claimed_by and task.claimed_by != manager_telegram_id:
+            return None, "TASK_ALREADY_CLAIMED"
+        task.status = "claimed"
+        task.claimed_by = manager_telegram_id
+        task.updated_at = utc_now_iso()
+        self.save()
+        return task, None
+
+    def claim_open_tasks(self, application_id: str, manager_telegram_id: int) -> None:
+        """Устарело: используйте claim_application (явная кнопка «Взять в работу»)."""
+        self.claim_application(application_id, manager_telegram_id)
+
+    def application_claimed_by(self, application_id: str) -> int | None:
+        """Менеджер заявки: открытые задачи; иначе последний claimed_by в work_tasks."""
+        open_tasks = self.open_tasks_for_entity(application_id)
+        owners = {t.claimed_by for t in open_tasks if t.claimed_by}
+        if owners:
+            if len(owners) == 1:
+                return owners.pop()
+            return sorted(owners)[0]
+        candidates: list[tuple[str, int]] = []
+        for t in self.work_tasks.values():
+            if t.entity_id != application_id or not t.claimed_by:
+                continue
+            candidates.append((t.updated_at or t.created_at, t.claimed_by))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        return candidates[0][1]
+
+    def claim_application(
+        self, application_id: str, manager_telegram_id: int
+    ) -> tuple[bool, str | None]:
+        """Все открытые work_tasks по заявке — одному менеджеру."""
+        tasks = self.open_tasks_for_entity(application_id)
+        if not tasks:
+            return False, "NOT_FOUND"
+        for t in tasks:
+            if t.claimed_by and t.claimed_by != manager_telegram_id:
+                return False, "TASK_ALREADY_CLAIMED"
+        now = utc_now_iso()
+        for t in tasks:
+            t.status = "claimed"
+            t.claimed_by = manager_telegram_id
+            t.updated_at = now
+        self.save()
+        return True, None
+
+    def manager_may_act_on_application(
+        self, application_id: str, manager_id: int
+    ) -> tuple[bool, str]:
+        owner = self.application_claimed_by(application_id)
+        if owner is None:
+            return False, "Сначала «✋ Взять в работу» в карточке заявки."
+        if owner != manager_id:
+            return False, f"Заявка закреплена за менеджером tg:{owner}."
+        return True, ""
+
+    def complete_tasks(
+        self,
+        entity_id: str,
+        *,
+        task_types: set[str] | None = None,
+    ) -> int:
+        now = utc_now_iso()
+        n = 0
+        for t in self.work_tasks.values():
+            if t.entity_id != entity_id or t.status not in ("queued", "claimed"):
+                continue
+            if task_types is not None and t.task_type not in task_types:
+                continue
+            t.status = "completed"
+            t.updated_at = now
+            n += 1
+        if n:
+            self.save()
+        return n
+
+    def cancel_tasks_for_entity(self, entity_id: str) -> None:
+        now = utc_now_iso()
+        changed = False
+        for t in self.work_tasks.values():
+            if t.entity_id != entity_id or t.status not in ("queued", "claimed"):
+                continue
+            t.status = "cancelled"
+            t.updated_at = now
+            changed = True
+        if changed:
+            self.save()
+
+    def find_task(self, task_id: str) -> WorkTask | None:
+        return self.work_tasks.get(task_id)
+
+    def find_task_by_id_prefix(self, prefix: str) -> WorkTask | None:
+        for t in self.work_tasks.values():
+            if t.id.startswith(prefix):
+                return t
+        return None
+
+    _TERMINAL_APP_STATUSES = frozenset({"closed", "cancelled"})
+    _MANAGER_MAY_REFUSE_STATUSES = frozenset({"awaiting_price", "awaiting_payment"})
+    _MANAGER_MAY_COMPLETE_STATUSES = frozenset({"in_progress"})
+    _TERMINAL_ORDER_STATUSES = frozenset({"closed", "cancelled"})
+    _ORDER_MAY_REFUSE_STATUSES = frozenset({"awaiting_executor"})
+    _ORDER_MAY_CLOSE_STATUSES = frozenset({"delivered"})
+
+    def has_open_payment_verify(self, application_id: str) -> bool:
+        return any(
+            t.task_type == "payment_verify"
+            for t in self.open_tasks_for_entity(application_id)
+        )
+
+    def upsert_payment_verify_task(self, application_id: str) -> WorkTask:
+        now = utc_now_iso()
+        owner = self.application_claimed_by(application_id)
+        for t in self.open_tasks_for_entity(application_id):
+            if t.task_type == "payment_verify":
+                t.preview = "Клиент приложил чек — проверить оплату"
+                t.updated_at = now
+                if owner is not None:
+                    t.status = "claimed"
+                    t.claimed_by = owner
+                self.save()
+                return t
+        task = self._create_work_task(
+            "payment_verify",
+            "application",
+            application_id,
+            priority=8,
+            preview="Клиент приложил чек — проверить оплату",
+            save=False,
+        )
+        if owner is not None:
+            task.status = "claimed"
+            task.claimed_by = owner
+        self.save()
+        return task
+
+    def report_payment(
+        self, app_id: str, *, receipt: dict[str, Any]
+    ) -> ApplicationDraft | None:
+        app = self.applications.get(app_id)
+        if not app or app.status != "awaiting_payment":
+            return None
+        if self.has_open_payment_verify(app_id):
+            return None
+        if not receipt.get("file_id") or receipt.get("kind") not in ("file", "photo"):
+            return None
+        app.payment_receipt = dict(receipt)
+        self.upsert_payment_verify_task(app_id)
+        return app
+
+    def confirm_payment(
+        self, app_id: str
+    ) -> tuple[ApplicationDraft | None, str | None]:
+        """§6.6: payment_verify → completed, заявка в работе."""
+        app = self.applications.get(app_id)
+        if not app:
+            return None, "NOT_FOUND"
+        if app.status != "awaiting_payment":
+            return None, "BAD_STATUS"
+        if not self.has_open_payment_verify(app_id):
+            return None, "NO_TASK"
+        if not app.payment_receipt:
+            return None, "NO_RECEIPT"
+        self.complete_tasks(app_id, task_types={"payment_verify"})
+        app.status = "in_progress"
+        manager_id = self.application_claimed_by(app_id)
+        self._create_order_from_application(app, manager_id=manager_id, save=False)
+        self.save()
+        return app, None
+
+    def reject_payment(
+        self,
+        app_id: str,
+        *,
+        manager_id: int | None = None,
+        note: str = "",
+    ) -> tuple[ApplicationDraft | None, str | None]:
+        """§6.6: отклонить оплату, заявка остаётся awaiting_payment."""
+        app = self.applications.get(app_id)
+        if not app:
+            return None, "NOT_FOUND"
+        if app.status != "awaiting_payment":
+            return None, "BAD_STATUS"
+        if not self.has_open_payment_verify(app_id):
+            return None, "NO_TASK"
+        self.complete_tasks(app_id, task_types={"payment_verify"})
+        app.payment_receipt = None
+        body = note.strip() or (
+            "Оплата не подтверждена. Проверьте реквизиты или напишите менеджеру."
+        )
+        store_line = f"Менеджер: оплата не подтверждена. {body}"
+        self.log_manager_out(
+            app_id,
+            store_line,
+            customer_telegram_id=app.customer_telegram_id,
+            manager_telegram_id=manager_id,
+            kind="payment_reject",
+        )
+        self.push_customer_message(
+            app.customer_telegram_id,
+            body,
+            kind="message",
+            application_id=app_id,
+        )
+        self.save()
+        return app, None
+
+    def terminalize_application(
+        self, app_id: str, *, status: str
+    ) -> tuple[ApplicationDraft | None, str | None]:
+        if status not in self._TERMINAL_APP_STATUSES:
+            return None, "Недопустимый терминальный статус"
+        app = self.applications.get(app_id)
+        if not app:
+            return None, "Заявка не найдена"
+        if app.status in self._TERMINAL_APP_STATUSES:
+            return None, "Заявка уже завершена"
+        if status == "closed" and app.status not in self._MANAGER_MAY_COMPLETE_STATUSES:
+            return (
+                None,
+                "Завершить можно только заявку в работе (после подтверждения оплаты).",
+            )
+        if status == "closed" and self.active_order_for_application(app_id):
+            return (
+                None,
+                "Оплата подтверждена — ведите заказ во вкладке «Заказы».",
+            )
+        if status == "cancelled" and app.status not in self._MANAGER_MAY_REFUSE_STATUSES:
+            return (
+                None,
+                "Отказ доступен только до начала работы (ждёт цену или оплату).",
+            )
+        app.status = status
+        self.cancel_tasks_for_entity(app_id)
+        self.save()
+        return app, None
+
+    def close_application(self, app_id: str, *, status: str = "closed") -> ApplicationDraft | None:
+        app, _err = self.terminalize_application(app_id, status=status)
+        return app
+
+    def find_order_by_id_prefix(self, prefix: str) -> OrderDraft | None:
+        if not prefix:
+            return None
+        if prefix in self.orders:
+            return self.orders[prefix]
+        for o in self.orders.values():
+            if o.id.startswith(prefix):
+                return o
+        return None
+
+    def order_for_application(self, application_id: str) -> OrderDraft | None:
+        for o in self.orders.values():
+            if o.application_id == application_id:
+                return o
+        return None
+
+    def active_order_for_application(self, application_id: str) -> OrderDraft | None:
+        o = self.order_for_application(application_id)
+        if o and o.status not in self._TERMINAL_ORDER_STATUSES:
+            return o
+        return None
+
+    def _create_order_from_application(
+        self,
+        app: ApplicationDraft,
+        *,
+        manager_id: int | None = None,
+        save: bool = True,
+    ) -> OrderDraft:
+        existing = self.order_for_application(app.id)
+        if existing:
+            if manager_id and not existing.manager_telegram_id:
+                existing.manager_telegram_id = manager_id
+                self._claim_order_tasks(existing.id, manager_id, save=False)
+                if save:
+                    self.save()
+            return existing
+        if manager_id is None:
+            manager_id = self.application_claimed_by(app.id)
+        order = OrderDraft(
+            id=str(uuid4()),
+            application_id=app.id,
+            customer_telegram_id=app.customer_telegram_id,
+            work_type_code=app.work_type_code,
+            work_type_name=app.work_type_name,
+            topic=app.topic,
+            description=app.description,
+            parts_count=app.parts_count,
+            status="awaiting_executor",
+            manager_telegram_id=manager_id,
+            created_at=utc_now_iso(),
+        )
+        self.orders[order.id] = order
+        task = self._create_work_task(
+            "assignment_sla",
+            "order",
+            order.id,
+            priority=15,
+            preview=f"Заказ закреплён: {order.work_type_name}",
+            save=False,
+        )
+        if manager_id:
+            task.status = "claimed"
+            task.claimed_by = manager_id
+            task.updated_at = utc_now_iso()
+        if save:
+            self.save()
+        return order
+
+    def _claim_order_tasks(
+        self, order_id: str, manager_telegram_id: int, *, save: bool = True
+    ) -> None:
+        now = utc_now_iso()
+        for t in self.work_tasks.values():
+            if t.entity_type != "order" or t.entity_id != order_id:
+                continue
+            if t.status not in ("queued", "claimed"):
+                continue
+            t.status = "claimed"
+            t.claimed_by = manager_telegram_id
+            t.updated_at = now
+        if save:
+            self.save()
+
+    def order_claimed_by(self, order_id: str) -> int | None:
+        order = self.orders.get(order_id)
+        if order and order.manager_telegram_id:
+            return order.manager_telegram_id
+        open_tasks = [
+            t
+            for t in self.open_tasks_for_entity(order_id)
+            if t.entity_type == "order"
+        ]
+        owners = {t.claimed_by for t in open_tasks if t.claimed_by}
+        if owners:
+            if len(owners) == 1:
+                return owners.pop()
+            return sorted(owners)[0]
+        candidates: list[tuple[str, int]] = []
+        for t in self.work_tasks.values():
+            if t.entity_type != "order" or t.entity_id != order_id or not t.claimed_by:
+                continue
+            candidates.append((t.updated_at or t.created_at, t.claimed_by))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        return candidates[0][1]
+
+    def claim_order(
+        self, order_id: str, manager_telegram_id: int
+    ) -> tuple[bool, str | None]:
+        """Заказы не берутся из общего пула — только закрепление из заявки."""
+        _ = manager_telegram_id
+        order = self.orders.get(order_id)
+        if not order or order.status in self._TERMINAL_ORDER_STATUSES:
+            return False, "NOT_FOUND"
+        return False, "ORDER_AUTO_ASSIGNED"
+
+    def manager_may_act_on_order(
+        self, order_id: str, manager_id: int
+    ) -> tuple[bool, str]:
+        owner = self.order_claimed_by(order_id)
+        if owner is None:
+            return (
+                False,
+                "У заказа не назначен менеджер (сначала ведите заявку до оплаты).",
+            )
+        if owner != manager_id:
+            return False, f"Заказ ведёт менеджер tg:{owner}."
+        return True, ""
+
+    def advance_order(
+        self, order_id: str, *, action: str
+    ) -> tuple[OrderDraft | None, str | None]:
+        order = self.orders.get(order_id)
+        if not order or order.status in self._TERMINAL_ORDER_STATUSES:
+            return None, "Заказ не найден"
+        transitions = {
+            "start_work": ("awaiting_executor", "in_progress"),
+            "submit_review": ("in_progress", "quality_review"),
+            "accept_quality": ("quality_review", "delivered"),
+        }
+        pair = transitions.get(action)
+        if not pair:
+            return None, "Неизвестное действие"
+        need, target = pair
+        if order.status != need:
+            return None, f"Нельзя сейчас: статус «{order.status}»"
+        order.status = target
+        if action == "start_work":
+            self.complete_tasks(order_id, task_types={"assignment_sla"})
+        elif action == "submit_review":
+            qtask = self._create_work_task(
+                "quality",
+                "order",
+                order_id,
+                priority=20,
+                preview="Работа на проверке качества",
+                save=False,
+            )
+            if order.manager_telegram_id:
+                qtask.status = "claimed"
+                qtask.claimed_by = order.manager_telegram_id
+                qtask.updated_at = utc_now_iso()
+        elif action == "accept_quality":
+            self.complete_tasks(order_id, task_types={"quality"})
+        self.save()
+        return order, None
+
+    def terminalize_order(
+        self, order_id: str, *, status: str
+    ) -> tuple[OrderDraft | None, str | None]:
+        if status not in self._TERMINAL_ORDER_STATUSES:
+            return None, "Недопустимый терминальный статус"
+        order = self.orders.get(order_id)
+        if not order:
+            return None, "Заказ не найден"
+        if order.status in self._TERMINAL_ORDER_STATUSES:
+            return None, "Заказ уже завершён"
+        if status == "closed" and order.status not in self._ORDER_MAY_CLOSE_STATUSES:
+            return None, "Закрыть можно только выданный заказ."
+        if status == "cancelled" and order.status not in self._ORDER_MAY_REFUSE_STATUSES:
+            return (
+                None,
+                "Отмена заказа доступна только до старта работ (ждёт исполнителя).",
+            )
+        order.status = status
+        self.cancel_tasks_for_entity(order_id)
+        app = self.applications.get(order.application_id)
+        if app and app.status not in self._TERMINAL_APP_STATUSES:
+            if status == "closed":
+                app.status = "closed"
+                self.cancel_tasks_for_entity(app.id)
+            elif status == "cancelled":
+                app.status = "cancelled"
+                self.cancel_tasks_for_entity(app.id)
+        self.save()
+        return order, None
+
+    def manager_orders_archive(self) -> list[OrderDraft]:
+        return sorted(
+            [
+                o
+                for o in self.orders.values()
+                if o.status in self._TERMINAL_ORDER_STATUSES
+            ],
+            key=lambda o: o.created_at,
+            reverse=True,
+        )
+
+    def manager_new_pool_orders(self) -> list[OrderDraft]:
+        """Общего пула заказов нет — только закрепление с заявки."""
+        return []
+
+    def manager_in_progress_orders(self, manager_telegram_id: int) -> list[OrderDraft]:
+        apps = [
+            o
+            for o in self.orders.values()
+            if o.status not in self._TERMINAL_ORDER_STATUSES
+            and self.order_claimed_by(o.id) == manager_telegram_id
+        ]
+        apps.sort(key=lambda o: o.created_at, reverse=True)
+        return apps
+
+    def order_queue_entry(self, order_id: str) -> dict[str, Any] | None:
+        order = self.orders.get(order_id)
+        if not order or order.status in self._TERMINAL_ORDER_STATUSES:
+            return None
+        app = self.applications.get(order.application_id)
+        client_msgs = (
+            self.client_messages_for_app(order.application_id) if app else []
+        )
+        from bot.work_tasks import TASK_LABEL
+
+        badges: list[str] = []
+        for t in self.open_tasks_for_entity(order_id):
+            if t.entity_type != "order":
+                continue
+            label = TASK_LABEL.get(t.task_type, t.task_type)
+            if label not in badges:
+                badges.append(label)
+        return {
+            "kind": "order",
+            "order_id": order.id,
+            "application_id": order.application_id,
+            "customer_telegram_id": order.customer_telegram_id,
+            "work_type": order.work_type_name,
+            "topic": order.topic,
+            "status": order.status,
+            "badges": badges,
+            "claimed_by": self.order_claimed_by(order.id),
+            "preview": client_msgs[-1]["text"][:100] if client_msgs else "",
+            "sort_at": order.created_at,
+            "has_forum_topic": bool(app and app.forum_thread_id),
+        }
+
+    def forum_should_close(self, status: str) -> bool:
+        return status in self._TERMINAL_APP_STATUSES
+
+    def customer_orders(self, user_id: int) -> list[OrderDraft]:
+        return sorted(
+            [o for o in self.orders.values() if o.customer_telegram_id == user_id],
+            key=lambda o: o.created_at,
+            reverse=True,
+        )
+
+    def customer_orders_active(self, user_id: int) -> list[OrderDraft]:
+        return [
+            o
+            for o in self.customer_orders(user_id)
+            if o.status not in self._TERMINAL_ORDER_STATUSES
+        ]
+
+    def customer_orders_archive(self, user_id: int) -> list[OrderDraft]:
+        return [
+            o
+            for o in self.customer_orders(user_id)
+            if o.status in self._TERMINAL_ORDER_STATUSES
+        ]
+
+    def customer_applications(self, user_id: int) -> list[ApplicationDraft]:
+        return [
+            a
+            for a in self.applications.values()
+            if a.customer_telegram_id == user_id
+        ]
+
+    def bump_customer_unread(self, application_id: str) -> int:
+        app = self.applications.get(application_id)
+        if not app:
+            return 0
+        app.customer_unread_manager = max(0, app.customer_unread_manager) + 1
+        self.save()
+        return app.customer_unread_manager
+
+    def mark_customer_read(
+        self, application_id: str, *, count: int | None = None
+    ) -> None:
+        app = self.applications.get(application_id)
+        if not app:
+            return
+        if not app.customer_unread_manager and not app.customer_notify_message_id:
+            return
+        if count is None:
+            app.customer_unread_manager = 0
+        else:
+            app.customer_unread_manager = max(
+                0, app.customer_unread_manager - max(0, count)
+            )
+        app.customer_notify_message_id = None
+        self.save()
+
+    def customer_unread_total(self, user_id: int) -> int:
+        return sum(
+            a.customer_unread_manager
+            for a in self.customer_applications(user_id)
+            if a.customer_unread_manager > 0
+        )
+
+    def customer_apps_active(self, user_id: int) -> list[ApplicationDraft]:
+        """Отправленные заявки; черновики FSM («Новая заявка») не показываем."""
+        return [
+            a
+            for a in self.customer_applications(user_id)
+            if a.status != "draft" and a.status not in self._TERMINAL_APP_STATUSES
+        ]
+
+    def customer_apps_archive(self, user_id: int) -> list[ApplicationDraft]:
+        return [
+            a
+            for a in self.customer_applications(user_id)
+            if a.status in self._TERMINAL_APP_STATUSES
+        ]
+
+    def customer_apps_with_unread(self, user_id: int) -> list[ApplicationDraft]:
+        apps = [
+            a
+            for a in self.customer_applications(user_id)
+            if a.customer_unread_manager > 0
+        ]
+        return sorted(apps, key=lambda a: a.customer_unread_manager, reverse=True)
+
+    _ACTIVE_CHAT_STATUSES = (
+        "awaiting_price",
+        "awaiting_payment",
+        "in_progress",
+        "draft",
+    )
+    _SUBMITTED_CHAT_STATUSES = (
+        "awaiting_price",
+        "awaiting_payment",
+        "in_progress",
+    )
+
+    def active_customer_applications(self, user_id: int) -> list[ApplicationDraft]:
+        return [
+            a
+            for a in self.customer_applications(user_id)
+            if a.status in self._ACTIVE_CHAT_STATUSES
+        ]
+
+    def submitted_customer_applications(
+        self, user_id: int
+    ) -> list[ApplicationDraft]:
+        """Отправленные заявки — для «Написать менеджеру» и диалога."""
+        return [
+            a
+            for a in self.customer_applications(user_id)
+            if a.status in self._SUBMITTED_CHAT_STATUSES
+        ]
+
+    def find_by_id_prefix(self, prefix: str) -> ApplicationDraft | None:
+        for app in self.applications.values():
+            if app.id.startswith(prefix):
+                return app
+        return None
+
+    def find_by_forum_thread(self, thread_id: int | None) -> ApplicationDraft | None:
+        if not thread_id:
+            return None
+        for app in self.applications.values():
+            if app.forum_thread_id == thread_id:
+                return app
+        return None
+
+    def push_customer_message(
+        self,
+        customer_telegram_id: int,
+        text: str,
+        *,
+        kind: str = "manager",
+        application_id: str | None = None,
+    ) -> None:
+        self.customer_inbox.setdefault(customer_telegram_id, []).append(
+            {
+                "kind": kind,
+                "text": text,
+                "application_id": application_id,
+                "at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        self.save()
+
+    def customer_messages(self, user_id: int, limit: int = 10) -> list[dict[str, Any]]:
+        return list(self.customer_inbox.get(user_id, []))[-limit:]
+
+    def client_messages_for_app(self, application_id: str) -> list[dict[str, Any]]:
+        return [
+            m
+            for m in self.manager_inbox
+            if m.get("type") == "message" and m.get("application_id") == application_id
+        ]
+
+    def ensure_conversation_msg_ids(self, application_id: str) -> None:
+        changed = False
+        for m in self.manager_inbox:
+            if m.get("application_id") != application_id:
+                continue
+            if m.get("type") not in ("message", "manager_out"):
+                continue
+            if m.get("msg_id"):
+                continue
+            m["msg_id"] = new_conversation_msg_id()
+            changed = True
+        if changed:
+            self.save()
+
+    def inbox_row_by_msg_id(
+        self, application_id: str, msg_id: str | None
+    ) -> dict[str, Any] | None:
+        if not msg_id:
+            return None
+        for m in self.manager_inbox:
+            if m.get("application_id") != application_id:
+                continue
+            if m.get("msg_id") == msg_id:
+                return m
+        return None
+
+    def customer_telegram_reply_target(
+        self, application_id: str, reply_to_msg_id: str | None
+    ) -> int | None:
+        row = self.inbox_row_by_msg_id(application_id, reply_to_msg_id)
+        if not row:
+            return None
+        mid = row.get("customer_telegram_message_id")
+        if mid is None:
+            return None
+        try:
+            return int(mid)
+        except (TypeError, ValueError):
+            return None
+
+    def set_inbox_customer_telegram_message_id(
+        self, msg_id: str, telegram_message_id: int
+    ) -> None:
+        for m in self.manager_inbox:
+            if m.get("msg_id") == msg_id:
+                m["customer_telegram_message_id"] = int(telegram_message_id)
+                self.save()
+                return
+
+    def reply_preview_row(self, application_id: str, row: dict[str, Any]) -> dict[str, Any]:
+        ref_id = row.get("reply_to_msg_id")
+        if not ref_id:
+            return row
+        ref = self.inbox_row_by_msg_id(application_id, ref_id)
+        if not ref:
+            return row
+        who = "client" if ref.get("type") == "message" else "manager"
+        label = ref.get("label") if who == "manager" else "client"
+        text = (ref.get("text") or "").strip()
+        if len(text) > 220:
+            text = text[:217] + "…"
+        out = dict(row)
+        out["reply_to"] = {
+            "msg_id": ref_id,
+            "who": who,
+            "label": label or who,
+            "text": text,
+            "content_kind": ref.get("content_kind", ref.get("kind", "text")),
+            "file_id": ref.get("file_id"),
+        }
+        return out
+
+    def log_manager_out(
+        self,
+        application_id: str,
+        text: str,
+        *,
+        customer_telegram_id: int,
+        manager_telegram_id: int | None = None,
+        kind: str = "text",
+        file_id: str | None = None,
+        attachment_name: str | None = None,
+        reply_to_msg_id: str | None = None,
+    ) -> str:
+        msg_id = new_conversation_msg_id()
+        entry: dict[str, Any] = {
+            "type": "manager_out",
+            "msg_id": msg_id,
+            "application_id": application_id,
+            "customer_telegram_id": customer_telegram_id,
+            "text": text[:4000],
+            "kind": kind,
+            "at": utc_now_iso(),
+        }
+        if manager_telegram_id is not None:
+            entry["manager_telegram_id"] = manager_telegram_id
+        if file_id:
+            entry["file_id"] = file_id
+        if attachment_name and attachment_name.strip():
+            entry["attachment_name"] = attachment_name.strip()[:200]
+        if reply_to_msg_id:
+            entry["reply_to_msg_id"] = reply_to_msg_id
+        self.manager_inbox.append(entry)
+        self.save()
+        return msg_id
+
+    @staticmethod
+    def _legacy_inbox_body(text: str) -> str:
+        """Убрать обёртку доставки из старых записей customer_inbox."""
+        raw = (text or "").strip()
+        if ":\n\n" in raw and raw.lower().startswith(("сообщение от менеджера", "менеджер согласовал")):
+            return raw.split(":\n\n", 1)[-1].strip()
+        lines = raw.split("\n", 1)
+        if len(lines) > 1 and lines[0].lower().startswith("менеджер согласовал цену"):
+            return lines[1].strip()
+        return raw
+
+    def conversation_for_application(
+        self, application_id: str, *, limit: int | None = 25
+    ) -> list[dict[str, Any]]:
+        """Хронология переписки строго по одной заявке (источник: manager_inbox)."""
+        self.ensure_conversation_msg_ids(application_id)
+        rows: list[dict[str, Any]] = []
+        for m in self.manager_inbox:
+            if m.get("application_id") != application_id:
+                continue
+            t = m.get("type")
+            if t == "message":
+                row: dict[str, Any] = {
+                    "at": m.get("at", ""),
+                    "who": "client",
+                    "label": m.get("from_role", "customer"),
+                    "text": (m.get("text") or "").strip(),
+                    "content_kind": m.get("content_kind", "text"),
+                }
+                if m.get("msg_id"):
+                    row["msg_id"] = m["msg_id"]
+                if m.get("reply_to_msg_id"):
+                    row["reply_to_msg_id"] = m["reply_to_msg_id"]
+                if m.get("file_id"):
+                    row["file_id"] = m["file_id"]
+                    row["msg_label"] = m.get("label", "")
+                rows.append(self.reply_preview_row(application_id, row))
+            elif t == "manager_out":
+                kind = m.get("kind", "text")
+                label = "цена" if kind == "quote" else "менеджер"
+                row = {
+                    "at": m.get("at", ""),
+                    "who": "manager",
+                    "label": label,
+                    "text": (m.get("text") or "").strip(),
+                    "manager_telegram_id": m.get("manager_telegram_id"),
+                    "content_kind": kind if kind in ("file", "photo", "video") else "text",
+                }
+                if m.get("msg_id"):
+                    row["msg_id"] = m["msg_id"]
+                if m.get("reply_to_msg_id"):
+                    row["reply_to_msg_id"] = m["reply_to_msg_id"]
+                if m.get("file_id"):
+                    row["file_id"] = m["file_id"]
+                rows.append(self.reply_preview_row(application_id, row))
+        has_manager_log = any(r["who"] == "manager" for r in rows)
+        app = self.applications.get(application_id)
+        if app and not has_manager_log:
+            for m in self.customer_inbox.get(app.customer_telegram_id, []):
+                if m.get("application_id") != application_id:
+                    continue
+                if m.get("kind") not in ("manager", "quote"):
+                    continue
+                rows.append(
+                    {
+                        "at": m.get("at", ""),
+                        "who": "manager",
+                        "label": "цена" if m.get("kind") == "quote" else "менеджер",
+                        "text": self._legacy_inbox_body(m.get("text", "")),
+                    }
+                )
+        rows.sort(key=lambda x: x.get("at") or "")
+        if limit is None:
+            return rows
+        return rows[-limit:]
+
+    _MANAGER_QUEUE_STATUSES = (
+        "awaiting_price",
+        "awaiting_payment",
+        "payment_verification",
+        "in_progress",
+        "draft",
+    )
+
+    def manager_active_applications(self) -> list[ApplicationDraft]:
+        return sorted(
+            [
+                a
+                for a in self.applications.values()
+                if a.status in self._MANAGER_QUEUE_STATUSES
+            ],
+            key=lambda a: a.created_at,
+            reverse=True,
+        )
+
+    def manager_new_pool_applications(self) -> list[ApplicationDraft]:
+        """Общий пул: отправлено клиентом, ещё никто не взял в работу."""
+        return sorted(
+            [
+                a
+                for a in self.applications.values()
+                if a.status == "awaiting_price"
+                and self.application_claimed_by(a.id) is None
+            ],
+            key=lambda a: a.created_at,
+            reverse=True,
+        )
+
+    def manager_in_progress_applications(
+        self, manager_telegram_id: int
+    ) -> list[ApplicationDraft]:
+        """Заявки, закреплённые за менеджером (не закрыты)."""
+        apps = [
+            a
+            for a in self.applications.values()
+            if a.status not in self._TERMINAL_APP_STATUSES
+            and self.application_claimed_by(a.id) == manager_telegram_id
+            and not self.active_order_for_application(a.id)
+        ]
+        apps.sort(key=lambda a: a.created_at, reverse=True)
+        return apps
+
+    def manager_in_progress_items(
+        self, manager_telegram_id: int
+    ) -> list[dict[str, Any]]:
+        """Строки «в работе» с бейджами задач (как в work_tasks)."""
+        by_app = {
+            it["application_id"]: it
+            for it in self.queue_items()
+            if it.get("kind") == "application"
+        }
+        items: list[dict[str, Any]] = []
+        for app in self.manager_in_progress_applications(manager_telegram_id):
+            if app.id in by_app:
+                items.append(by_app[app.id])
+            else:
+                client_msgs = self.client_messages_for_app(app.id)
+                items.append(
+                    {
+                        "kind": "application",
+                        "application_id": app.id,
+                        "customer_telegram_id": app.customer_telegram_id,
+                        "work_type": app.work_type_name,
+                        "topic": app.topic,
+                        "status": app.status,
+                        "badges": [],
+                        "claimed_by": manager_telegram_id,
+                        "preview": (
+                            client_msgs[-1]["text"][:100] if client_msgs else ""
+                        ),
+                        "sort_at": app.created_at,
+                        "has_forum_topic": bool(app.forum_thread_id),
+                    }
+                )
+        items.sort(key=lambda x: x.get("sort_at") or "", reverse=True)
+        return items
+
+    def application_queue_entry(
+        self, application_id: str
+    ) -> dict[str, Any] | None:
+        for it in self.queue_items():
+            if (
+                it.get("kind") == "application"
+                and it["application_id"] == application_id
+            ):
+                return it
+        app = self.applications.get(application_id)
+        if not app or app.status in self._TERMINAL_APP_STATUSES:
+            return None
+        client_msgs = self.client_messages_for_app(application_id)
+        return {
+            "kind": "application",
+            "application_id": app.id,
+            "customer_telegram_id": app.customer_telegram_id,
+            "work_type": app.work_type_name,
+            "topic": app.topic,
+            "status": app.status,
+            "badges": [],
+            "claimed_by": self.application_claimed_by(app.id),
+            "preview": client_msgs[-1]["text"][:100] if client_msgs else "",
+            "sort_at": app.created_at,
+            "has_forum_topic": bool(app.forum_thread_id),
+        }
+
+    def orphan_client_messages(self) -> list[dict[str, Any]]:
+        return [
+            m
+            for m in self.manager_inbox
+            if m.get("type") == "message" and not m.get("application_id")
+        ]
+
+    def purge_orphan_inbox_messages(
+        self, *, customer_telegram_id: int | None = None
+    ) -> int:
+        """Удалить сообщения без application_id (устаревший поток)."""
+        keep: list[dict[str, Any]] = []
+        removed = 0
+        for m in self.manager_inbox:
+            is_orphan = m.get("type") == "message" and not m.get(
+                "application_id"
+            )
+            if not is_orphan:
+                keep.append(m)
+                continue
+            if customer_telegram_id is not None and m.get(
+                "from_telegram_id"
+            ) != customer_telegram_id:
+                keep.append(m)
+                continue
+            removed += 1
+        if removed:
+            self.manager_inbox = keep
+            self.save()
+        return removed
+
+    def queue_items(self) -> list[dict[str, Any]]:
+        """Очередь из work_tasks (§6.6) + сообщения без заявки."""
+        from bot.work_tasks import OPEN_STATUSES, TASK_LABEL
+
+        by_app: dict[str, dict[str, Any]] = {}
+        for task in self.work_tasks.values():
+            if task.status not in OPEN_STATUSES or task.entity_type != "application":
+                continue
+            app = self.applications.get(task.entity_id)
+            if not app or app.status in self._TERMINAL_APP_STATUSES:
+                continue
+            entry = by_app.get(app.id)
+            if not entry:
+                client_msgs = self.client_messages_for_app(app.id)
+                entry = {
+                    "kind": "application",
+                    "application_id": app.id,
+                    "customer_telegram_id": app.customer_telegram_id,
+                    "work_type": app.work_type_name,
+                    "topic": app.topic,
+                    "status": app.status,
+                    "badges": [],
+                    "task_types": [],
+                    "task_ids": [],
+                    "claimed_by": None,
+                    "preview": "",
+                    "sort_at": task.updated_at,
+                    "has_forum_topic": bool(app.forum_thread_id),
+                }
+                by_app[app.id] = entry
+                if client_msgs:
+                    entry["preview"] = client_msgs[-1]["text"][:100]
+            label = TASK_LABEL.get(task.task_type, task.task_type)
+            if label not in entry["badges"]:
+                entry["badges"].append(label)
+            entry["task_types"].append(task.task_type)
+            entry["task_ids"].append(task.id)
+            if task.claimed_by:
+                entry["claimed_by"] = task.claimed_by
+            if task.updated_at > entry["sort_at"]:
+                entry["sort_at"] = task.updated_at
+            if task.preview and not entry["preview"]:
+                entry["preview"] = task.preview[:100]
+        items = list(by_app.values())
+        for m in self.orphan_client_messages():
+            items.append(
+                {
+                    "kind": "orphan_message",
+                    "customer_telegram_id": m.get("from_telegram_id"),
+                    "preview": m.get("text", "")[:100],
+                    "sort_at": m.get("at", ""),
+                }
+            )
+        items.sort(key=lambda x: x.get("sort_at") or "", reverse=True)
+        return items
+
+    def set_quoted(self, app_id: str, price_rub: int) -> ApplicationDraft | None:
+        app = self.applications.get(app_id)
+        if not app:
+            return None
+        app.status = "awaiting_payment"
+        self.complete_tasks(app_id, task_types={"quote"})
+        self.save()
+        return app
+
+
+store = MemoryStore()

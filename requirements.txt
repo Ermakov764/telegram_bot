@@ -1,0 +1,7 @@
+aiogram>=3.13,<4
+pydantic-settings>=2.0
+python-dotenv>=1.0
+fastapi>=0.115
+python-multipart>=0.0.9
+uvicorn[standard]>=0.32
+openpyxl>=3.1

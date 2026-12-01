@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"
+    />
+    <title>Панель менеджера</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <link rel="stylesheet" href="/static/styles.css?v=__BUILD__" />
+  </head>
+  <body>
+    <div id="app" class="layout hidden">
+      <aside class="sidebar" id="sidebar">
+        <header class="sidebar__head">
+          <h1 id="sidebarTitle">Заявки</h1>
+          <div class="sidebar__toolbar">
+            <button type="button" class="pill-btn pill-btn--compact" id="btnEntitySwitch">
+              Заказы
+            </button>
+            <button type="button" class="icon-btn" id="btnRefresh" title="Обновить">↻</button>
+          </div>
+        </header>
+        <div class="sidebar__search">
+          <input
+            type="search"
+            id="appSearch"
+            placeholder="Поиск: id, тема, тип…"
+            autocomplete="off"
+            enterkeyhint="search"
+          />
+          <div class="filter-chips" id="filterChips" role="group" aria-label="Фильтр">
+            <button type="button" class="chip active" data-filter="all">Все</button>
+            <button type="button" class="chip" data-filter="payment">Оплата</button>
+            <button type="button" class="chip" data-filter="price">Цена</button>
+            <button type="button" class="chip" data-filter="unclaimed">Свободные</button>
+          </div>
+          <p class="sidebar__search-meta muted hidden" id="searchMeta"></p>
+        </div>
+        <nav class="sidebar__tabs" id="scopeTabs" role="tablist">
+          <button type="button" class="tab" data-scope="attention" role="tab">
+            Срочное <span class="tab-count tab-count--hot" id="countAttention"></span>
+          </button>
+          <button type="button" class="tab active" data-scope="new" id="tabNew" role="tab">
+            Новые <span class="tab-count" id="countNew"></span>
+          </button>
+          <button type="button" class="tab" data-scope="mine" role="tab">
+            В работе <span class="tab-count" id="countMine"></span>
+          </button>
+          <button type="button" class="tab hidden" data-scope="archive" id="tabArchive" role="tab">
+            Архив <span class="tab-count" id="countArchive"></span>
+          </button>
+        </nav>
+        <div class="conn-bar hidden" id="connBar" role="status">Нет связи с API · повтор…</div>
+        <div class="sidebar__list" id="appList"></div>
+      </aside>
+      <main class="chat" id="chatPanel">
+        <div class="chat__empty" id="chatEmpty">
+          <p>Выберите заявку слева</p>
+          <p class="muted">Переписка только по выбранной заявке</p>
+        </div>
+        <div class="chat__active hidden" id="chatActive">
+          <header class="chat__head">
+            <button type="button" class="back-btn" id="btnBack" aria-label="Назад">←</button>
+            <div class="chat__meta">
+              <div class="chat__title" id="chatTitle"></div>
+              <div class="chat__sub" id="chatSub"></div>
+              <div class="chat__action-hint hidden" id="chatActionHint"></div>
+            </div>
+            <div class="chat__head-actions" id="chatActions">
+              <button type="button" class="pill-btn pill-btn--accent hidden" id="btnClaim">✋ Взять</button>
+              <button type="button" class="pill-btn hidden" id="btnPrice">Цена</button>
+              <button type="button" class="pill-btn pill-btn--ok hidden" id="btnPayOk">Оплата ✓</button>
+              <button type="button" class="pill-btn pill-btn--danger hidden" id="btnPayNo">Отклонить</button>
+              <button type="button" class="pill-btn hidden" id="btnOrderStep" title="Следующий шаг по заказу">Шаг</button>
+              <button type="button" class="pill-btn pill-btn--danger hidden" id="btnRefuse" title="Отказ до начала работы">Отказ</button>
+              <button type="button" class="pill-btn pill-btn--ok hidden" id="btnComplete" title="Успешное завершение">Завершить</button>
+            </div>
+          </header>
+          <p class="chat__hint muted hidden" id="chatActHint"></p>
+          <section class="order-strip" id="orderStrip" aria-label="Параметры заявки"></section>
+          <div class="receipt-bar hidden" id="receiptBar">
+            <span id="receiptBarText"></span>
+            <button type="button" class="link-btn hidden" id="btnViewReceipt">Открыть чек</button>
+          </div>
+          <details class="app-details" id="appDetails">
+            <summary>Подробности заявки</summary>
+            <div class="app-details__body" id="appDetailsBody"></div>
+          </details>
+          <div class="chat__thread" id="thread"></div>
+          <footer class="chat__composer">
+            <div class="composer-templates" id="composerTemplates" hidden>
+              <button type="button" class="tpl-chip" data-text="Принято, уточню детали и вернусь с ответом.">
+                Принято
+              </button>
+              <button type="button" class="tpl-chip" data-text="Уточните, пожалуйста, срок сдачи и объём работ.">
+                Уточнить срок
+              </button>
+              <button type="button" class="tpl-chip" data-text="Чек не читается — пришлите скриншот или PDF заново.">
+                Плохой чек
+              </button>
+              <button type="button" class="tpl-chip" data-text="Оплату пока не видим, проверьте реквизиты или пришлите чек снова.">
+                Нет оплаты
+              </button>
+            </div>
+            <div class="attach-tray hidden" id="attachTray" aria-live="polite">
+              <div class="attach-tray__head">
+                <span class="attach-tray__title" id="attachTrayTitle">Выбрано 0 файлов</span>
+                <button type="button" class="attach-tray__add" id="attachTrayAdd">Добавить</button>
+                <button type="button" class="attach-tray__add" id="attachTrayFolder" title="Все файлы из папки">
+                  Папка
+                </button>
+                <button
+                  type="button"
+                  class="attach-tray__cancel"
+                  id="attachTrayClearAll"
+                  title="Отменить вложения"
+                >
+                  Отмена
+                </button>
+              </div>
+              <ul class="attach-tray__list" id="attachTrayList"></ul>
+              <label class="attach-tray__group">
+                <input type="checkbox" id="attachGroup" checked />
+                Группировать
+              </label>
+            </div>
+            <input
+              type="file"
+              id="fileInput"
+              class="hidden"
+              multiple
+              accept="image/*,video/*,.pdf,.doc,.docx,.zip,.rar,.7z,.txt,.rtf,.xls,.xlsx,.mp4,.mov,.webm,.mkv,.avi"
+            />
+            <input type="file" id="fileInputDir" class="hidden" multiple webkitdirectory />
+            <div id="replyBar" class="reply-bar hidden" role="status" aria-live="polite">
+              <div class="reply-bar__accent" aria-hidden="true"></div>
+              <div class="reply-bar__body">
+                <span class="reply-bar__label">В ответ</span>
+                <span id="replyBarPreview" class="reply-bar__preview"></span>
+              </div>
+              <button type="button" id="replyBarClose" class="reply-bar__close" aria-label="Отменить ответ">
+                ×
+              </button>
+            </div>
+            <button type="button" class="attach-btn" id="btnAttach" title="Прикрепить файл" aria-label="Прикрепить файл">
+              📎
+            </button>
+            <textarea
+              id="input"
+              rows="1"
+              placeholder="Сообщение"
+              maxlength="4000"
+            ></textarea>
+            <button type="button" class="send-btn" id="btnSend">➤</button>
+          </footer>
+        </div>
+      </main>
+    </div>
+    <div id="loader" class="loader">Загрузка…</div>
+    <div id="error" class="error hidden"></div>
+    <div id="toast" class="toast hidden" role="status"></div>
+    <div id="clientMsgCtxMenu" class="msg-ctx hidden" role="menu" aria-label="Сообщение клиента">
+      <button type="button" class="msg-ctx__btn" data-action="reply" role="menuitem">
+        <svg class="msg-ctx__icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M10 9V5L3 12l7 7v-4.1c5 0 8.5 1.6 11 5.1C20 14 17 10.9 10 9z"
+          />
+        </svg>
+        <span>Ответить</span>
+      </button>
+      <button type="button" class="msg-ctx__btn" data-action="copy-text" role="menuitem">
+        <svg class="msg-ctx__icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M8 7a3 3 0 0 1 3-3h7a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-1v-2h1a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1h-7a1 1 0 0 0-1 1v1H8V7Zm-3 4a3 3 0 0 1 3-3h7a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3v-9Zm3-1a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1H8Z"
+          />
+        </svg>
+        <span>Копировать текст</span>
+      </button>
+    </div>
+    <div id="mediaCtxMenu" class="media-ctx hidden" role="menu" aria-label="Действия с файлом">
+      <button type="button" class="media-ctx__btn hidden" data-action="reply" role="menuitem">Ответить</button>
+      <button type="button" class="media-ctx__btn" data-action="copy" role="menuitem">
+        Копировать изображение
+      </button>
+      <button type="button" class="media-ctx__btn hidden" data-action="copy-name" role="menuitem">
+        Копировать название
+      </button>
+      <button type="button" class="media-ctx__btn" data-action="download" role="menuitem">Скачать</button>
+      <button type="button" class="media-ctx__btn" data-action="open" role="menuitem">Открыть</button>
+    </div>
+    <div id="fileLightbox" class="file-lightbox hidden" role="dialog" aria-modal="true">
+      <div class="file-lightbox__inner">
+        <header class="file-lightbox__head">
+          <span id="fileLightboxTitle" class="file-lightbox__title">Вложение</span>
+          <button type="button" class="icon-btn" id="fileLightboxClose" aria-label="Закрыть">×</button>
+        </header>
+        <div id="fileLightboxBody" class="file-lightbox__body"></div>
+        <footer id="fileLightboxFoot" class="file-lightbox__actions hidden"></footer>
+      </div>
+    </div>
+    <dialog id="rejectDialog" class="dialog">
+      <form method="dialog" id="rejectForm">
+        <h2>Отклонить оплату</h2>
+        <p class="muted">Клиент получит уведомление в боте.</p>
+        <textarea
+          id="rejectNote"
+          rows="3"
+          maxlength="500"
+          placeholder="Комментарий (необязательно)…"
+        ></textarea>
+        <div class="dialog__actions">
+          <button type="button" class="ghost-btn" id="rejectCancel">Отмена</button>
+          <button type="submit" class="pill-btn pill-btn--danger">Отклонить</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="priceDialog" class="dialog">
+      <form method="dialog" id="priceForm">
+        <h2>Цена по заявке</h2>
+        <p class="muted" id="priceAppHint"></p>
+        <input type="number" id="priceInput" min="1" step="1" placeholder="3000" required />
+        <div class="dialog__actions">
+          <button type="button" class="ghost-btn" id="priceCancel">Отмена</button>
+          <button type="submit" class="pill-btn">Сохранить</button>
+        </div>
+      </form>
+    </dialog>
+    <script src="/static/app.js?v=__BUILD__"></script>
+  </body>
+</html>
