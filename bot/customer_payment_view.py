@@ -2,13 +2,44 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from bot.config import settings
 from bot.storage import ApplicationDraft, store
 
 
+def _backfill_quote_from_thread(app: ApplicationDraft) -> None:
+    """Старые заявки: цена/реквизиты только в переписке."""
+    changed = False
+    if not app.price_rub or not (app.payment_requisites or "").strip():
+        for row in reversed(store.client_messages_for_app(app.id)):
+            if row.get("kind") != "quote":
+                continue
+            text = (row.get("text") or "").strip()
+            if not text:
+                continue
+            if not app.price_rub:
+                m = re.search(r"(\d[\d\s]*)\s*₽", text)
+                if m:
+                    digits = m.group(1).replace(" ", "")
+                    if digits.isdigit():
+                        app.price_rub = int(digits)
+                        changed = True
+            if not (app.payment_requisites or "").strip() and "Реквизиты:" in text:
+                tail = text.split("Реквизиты:", 1)[-1]
+                tail = tail.split("Оплата", 1)[0].strip()
+                if tail:
+                    app.payment_requisites = tail[:2000]
+                    changed = True
+            break
+    if changed:
+        store.save()
+
+
 def customer_payment_payload(app: ApplicationDraft) -> dict[str, Any]:
+    app = store.applications.get(app.id) or app
+    _backfill_quote_from_thread(app)
     receipt = app.payment_receipt if isinstance(app.payment_receipt, dict) else None
     pending = store.has_open_payment_verify(app.id)
     price = app.price_rub

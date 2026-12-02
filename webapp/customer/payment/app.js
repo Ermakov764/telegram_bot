@@ -6,14 +6,41 @@ let appId = null;
 let selectedFile = null;
 let view = null;
 
+function show(el) {
+  el?.classList.remove("is-hidden");
+}
+
+function hide(el) {
+  el?.classList.add("is-hidden");
+}
+
+function setVisible(el, on) {
+  if (!el) return;
+  if (on) show(el);
+  else hide(el);
+}
+
 function initTelegram() {
   if (!tg) return;
   document.body.classList.add("tg-webapp");
   tg.ready();
   tg.expand();
+  const p = tg.themeParams || {};
+  const root = document.documentElement;
+  for (const key of Object.keys(p)) {
+    if (p[key]) root.style.setProperty(`--tg-theme-${key.replace(/_/g, "-")}`, p[key]);
+  }
+  if (p.bg_color) document.body.style.background = p.bg_color;
   if (typeof tg.disableVerticalSwipes === "function") {
     try {
       tg.disableVerticalSwipes();
+    } catch {
+      /* ignore */
+    }
+  }
+  if (typeof tg.setHeaderColor === "function" && p.bg_color) {
+    try {
+      tg.setHeaderColor(p.bg_color);
     } catch {
       /* ignore */
     }
@@ -22,82 +49,100 @@ function initTelegram() {
 
 function authHeaders() {
   const headers = { Accept: "application/json" };
-  if (tg?.initData) {
-    headers.Authorization = `tma ${tg.initData}`;
-  }
+  if (tg?.initData) headers.Authorization = `tma ${tg.initData}`;
   const dev = document.querySelector('meta[name="dev-customer-id"]');
-  if (dev?.content) {
-    headers["X-Dev-Customer-Id"] = dev.content;
-  }
+  if (dev?.content) headers["X-Dev-Customer-Id"] = dev.content;
   return headers;
 }
 
 function showError(msg) {
-  $("loader").classList.add("hidden");
-  $("app").classList.add("hidden");
-  const box = $("error");
-  box.textContent = msg;
-  box.classList.remove("hidden");
+  hide($("loader"));
+  hide($("app"));
+  $("errorText").textContent = msg;
+  show($("error"));
 }
 
 function formatRub(n) {
-  if (n == null) return "—";
+  if (n == null || n === 0) return null;
   return `${Number(n).toLocaleString("ru-RU")} ₽`;
 }
 
 function updateSubmitState() {
   const btn = $("btnSubmit");
+  if (!btn) return;
   const can = view?.can_submit && selectedFile && !view?.payment_pending;
   btn.disabled = !can;
 }
 
 function renderView(data) {
   view = data;
-  $("appTitle").textContent = data.topic || "Заявка";
-  $("appMeta").textContent = `#${data.id_short}${data.work_type ? ` · ${data.work_type}` : ""}`;
-  $("priceRub").textContent = formatRub(data.price_rub);
-  $("partsHint").textContent =
+  $("idShort").textContent = data.id_short || "—";
+  $("appTitle").textContent = (data.topic || "Заявка").slice(0, 120);
+  const meta = [data.work_type, data.status === "awaiting_payment" ? "ожидает оплаты" : ""]
+    .filter(Boolean)
+    .join(" · ");
+  $("appMeta").textContent = meta || "";
+
+  const priceStr = formatRub(data.price_rub);
+  $("priceRub").textContent = priceStr || "Сумма уточняется";
+  setVisible(
+    $("partsHint"),
     data.parts_count > 1
-      ? `Оплата за весь заказ (${data.parts_count} частей)`
-      : "";
-  $("requisites").textContent = data.payment_requisites || "Реквизиты не указаны.";
+  );
+  if (data.parts_count > 1) {
+    $("partsHint").textContent = `Оплата за весь заказ (${data.parts_count} частей)`;
+  }
+
+  const req = (data.payment_requisites || "").trim();
+  $("requisites").textContent = req || "Менеджер ещё не указал реквизиты в системе.";
   $("transferHint").textContent = data.transfer_comment_hint || `#${data.id_short}`;
   $("maxMb").textContent = String(data.max_file_mb || 20);
 
-  $("bannerReject").classList.add("hidden");
-  $("bannerPending").classList.add("hidden");
-  $("bannerBlocked").classList.add("hidden");
+  hide($("panelPending"));
+  hide($("panelBlocked"));
+  hide($("panelPay"));
+  hide($("bannerReject"));
 
   if (data.payment_pending) {
-    $("bannerPending").classList.remove("hidden");
-    $("receiptSection").classList.add("hidden");
-    $("btnSubmit").classList.add("hidden");
-  } else if (!data.can_pay) {
-    $("bannerBlocked").classList.remove("hidden");
-    $("bannerBlocked").textContent =
-      data.status !== "awaiting_payment"
-        ? "Для этой заявки оплата сейчас не требуется."
-        : "Дождитесь, пока менеджер укажет сумму и реквизиты.";
-    $("receiptSection").classList.add("hidden");
-    $("btnSubmit").classList.add("hidden");
-  } else {
-    $("receiptSection").classList.remove("hidden");
-    $("btnSubmit").classList.remove("hidden");
-    if (data.payment_rejected && data.reject_note) {
-      $("bannerReject").textContent = data.reject_note;
-      $("bannerReject").classList.remove("hidden");
-    }
+    show($("panelPending"));
+    const rc = data.receipt?.name;
+    $("pendingReceipt").textContent = rc ? `Чек: ${rc}` : "";
+    return;
   }
 
+  if (!data.can_pay) {
+    show($("panelBlocked"));
+    if (data.status !== "awaiting_payment") {
+      $("blockedTitle").textContent = "Оплата не требуется";
+      $("blockedText").textContent =
+        "Заявка уже на другом этапе. Вернитесь в бот и откройте карточку.";
+    } else if (!priceStr) {
+      $("blockedTitle").textContent = "Сумма не выставлена";
+      $("blockedText").textContent =
+        "Попросите менеджера снова отправить цену и реквизиты или откройте заявку позже.";
+    } else if (!req) {
+      $("blockedTitle").textContent = "Нет реквизитов";
+      $("blockedText").textContent =
+        "Менеджер должен указать реквизиты вместе с ценой. Напишите в диалог с менеджером.";
+    } else {
+      $("blockedTitle").textContent = "Сейчас оплатить нельзя";
+      $("blockedText").textContent = "Обновите экран позже или откройте заявку в боте.";
+    }
+    return;
+  }
+
+  show($("panelPay"));
+  if (data.payment_rejected && data.reject_note) {
+    $("bannerReject").textContent = data.reject_note;
+    show($("bannerReject"));
+  }
   updateSubmitState();
 }
 
 async function apiGet(path) {
   const res = await fetch(path, { headers: authHeaders() });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(body.detail || res.statusText || "Ошибка загрузки");
-  }
+  if (!res.ok) throw new Error(body.detail || res.statusText || "Ошибка загрузки");
   return body;
 }
 
@@ -108,27 +153,29 @@ async function apiPostFile(path, file) {
   delete headers.Accept;
   const res = await fetch(path, { method: "POST", headers, body: fd });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(body.detail || res.statusText || "Не удалось отправить");
-  }
+  if (!res.ok) throw new Error(body.detail || res.statusText || "Не удалось отправить");
   return body;
 }
 
 async function loadPayment() {
   if (!appId) {
-    showError("Не указана заявка. Откройте экран из бота кнопкой «Оплатить».");
+    showError("Не указана заявка.\nОткройте экран кнопкой «💳 Оплатить» в боте.");
     return;
   }
   try {
     const data = await apiGet(
       `/api/customer/applications/${encodeURIComponent(appId)}/payment`
     );
-    $("loader").classList.add("hidden");
-    $("app").classList.remove("hidden");
+    hide($("loader"));
+    show($("app"));
     renderView(data);
   } catch (e) {
     showError(String(e.message || e));
   }
+}
+
+function closeApp() {
+  tg?.close?.();
 }
 
 $("btnCopyReq")?.addEventListener("click", async () => {
@@ -137,21 +184,20 @@ $("btnCopyReq")?.addEventListener("click", async () => {
   const blob = `${text}\n\nКомментарий к переводу: ${hint}`;
   try {
     await navigator.clipboard.writeText(blob);
-    tg?.showAlert?.("Скопировано");
+    tg?.showPopup?.({ message: "Реквизиты скопированы" }) ||
+      tg?.showAlert?.("Скопировано");
   } catch {
     tg?.showAlert?.("Не удалось скопировать");
   }
 });
 
-$("btnPickFile")?.addEventListener("click", () => $("fileInput").click());
-
 $("fileInput")?.addEventListener("change", () => {
   const input = $("fileInput");
   const file = input.files?.[0];
   selectedFile = file || null;
-  const prev = $("filePreview");
   if (!file) {
-    prev.classList.add("hidden");
+    hide($("filePreview"));
+    $("fileDropTitle").textContent = "Нажмите, чтобы выбрать";
     updateSubmitState();
     return;
   }
@@ -160,19 +206,23 @@ $("fileInput")?.addEventListener("change", () => {
     selectedFile = null;
     input.value = "";
     tg?.showAlert?.(`Файл больше ${view?.max_file_mb || 20} МБ`);
-    prev.classList.add("hidden");
+    hide($("filePreview"));
     updateSubmitState();
     return;
   }
   $("fileName").textContent = file.name;
-  prev.classList.remove("hidden");
+  $("fileDropTitle").textContent = "Файл выбран — нажмите, чтобы заменить";
+  show($("filePreview"));
   updateSubmitState();
 });
 
-$("btnClearFile")?.addEventListener("click", () => {
+$("btnClearFile")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
   selectedFile = null;
   $("fileInput").value = "";
-  $("filePreview").classList.add("hidden");
+  hide($("filePreview"));
+  $("fileDropTitle").textContent = "Нажмите, чтобы выбрать";
   updateSubmitState();
 });
 
@@ -180,6 +230,7 @@ $("btnSubmit")?.addEventListener("click", async () => {
   if (!selectedFile || !appId) return;
   const btn = $("btnSubmit");
   btn.disabled = true;
+  const prev = btn.textContent;
   btn.textContent = "Отправка…";
   try {
     const data = await apiPostFile(
@@ -188,21 +239,22 @@ $("btnSubmit")?.addEventListener("click", async () => {
     );
     selectedFile = null;
     $("fileInput").value = "";
-    $("filePreview").classList.add("hidden");
+    hide($("filePreview"));
+    $("fileDropTitle").textContent = "Нажмите, чтобы выбрать";
     renderView(data);
     tg?.HapticFeedback?.notificationOccurred?.("success");
-    tg?.showAlert?.("Чек отправлен. Менеджер проверит оплату.");
+    tg?.showPopup?.({ message: "Чек отправлен на проверку" }) ||
+      tg?.showAlert?.("Чек отправлен. Менеджер проверит оплату.");
   } catch (e) {
     tg?.showAlert?.(String(e.message || e));
     updateSubmitState();
   } finally {
-    btn.textContent = "Я оплатил — отправить на проверку";
+    btn.textContent = prev;
   }
 });
 
-$("btnClose")?.addEventListener("click", () => {
-  tg?.close?.();
-});
+$("btnCloseTop")?.addEventListener("click", closeApp);
+$("btnErrorClose")?.addEventListener("click", closeApp);
 
 initTelegram();
 appId = new URLSearchParams(location.search).get("app");

@@ -2,70 +2,119 @@
 <html lang="ru">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Оплата заявки</title>
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"
+    />
+    <title>Оплата</title>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+      /* Критично, если внешний CSS не загрузился (WebView / кэш) */
+      [hidden],
+      .is-hidden {
+        display: none !important;
+      }
+      .file-input {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        border: 0;
+      }
+    </style>
     <link rel="stylesheet" href="/static/customer/styles.css?v=__BUILD__" />
   </head>
   <body>
-    <div id="loader" class="loader">Загрузка…</div>
-    <main id="app" class="shell hidden">
-      <header class="head">
-        <p class="eyebrow">Оплата заявки</p>
-        <h1 id="appTitle">—</h1>
-        <p class="muted" id="appMeta"></p>
-      </header>
+    <div id="loader" class="screen screen--loader" aria-live="polite">
+      <button class="screen__close" type="button" disabled aria-hidden="true">×</button>
+      <div class="spinner" aria-hidden="true"></div>
+      <p class="loader__text">Загружаем данные…</p>
+    </div>
 
-      <div id="bannerReject" class="banner banner--warn hidden"></div>
-      <div id="bannerPending" class="banner banner--ok hidden">
-        Менеджер проверяет оплату. Повторная отправка не нужна.
+    <div id="error" class="screen screen--error is-hidden" role="alert">
+      <p id="errorText" class="error__text"></p>
+      <button type="button" class="btn btn--ghost" id="btnErrorClose">Закрыть</button>
+    </div>
+
+    <main id="app" class="pay-app is-hidden">
+      <div class="pay-app__bar">
+        <span class="pay-app__eyebrow">Заявка #<span id="idShort">—</span></span>
+        <button type="button" class="icon-btn" id="btnCloseTop" title="Закрыть">×</button>
       </div>
-      <div id="bannerBlocked" class="banner banner--muted hidden"></div>
 
-      <section class="card">
-        <div class="row-between">
+      <h1 class="pay-app__title" id="appTitle">Оплата</h1>
+      <p class="pay-app__sub" id="appMeta"></p>
+
+      <section id="panelPending" class="status-card is-hidden">
+        <div class="status-card__icon">⏳</div>
+        <h2 class="status-card__title">Оплата на проверке</h2>
+        <p class="status-card__text">
+          Менеджер сверяет перевод с чеком. Повторно отправлять не нужно.
+        </p>
+        <p class="status-card__meta muted" id="pendingReceipt"></p>
+      </section>
+
+      <section id="panelBlocked" class="status-card status-card--warn is-hidden">
+        <div class="status-card__icon">ℹ️</div>
+        <h2 class="status-card__title" id="blockedTitle">Оплата недоступна</h2>
+        <p class="status-card__text" id="blockedText"></p>
+      </section>
+
+      <section id="panelPay" class="pay-flow is-hidden">
+        <div id="bannerReject" class="alert alert--warn is-hidden"></div>
+
+        <div class="amount-card">
           <span class="label">К оплате</span>
+          <p class="amount-card__sum" id="priceRub">—</p>
+          <p class="muted small" id="partsHint"></p>
         </div>
-        <p class="price" id="priceRub">—</p>
-        <p class="muted small" id="partsHint"></p>
-      </section>
 
-      <section class="card">
-        <div class="row-between">
-          <span class="label">Реквизиты</span>
-          <button type="button" class="ghost-btn" id="btnCopyReq">Копировать</button>
+        <div class="card">
+          <div class="card__head">
+            <span class="label">Реквизиты</span>
+            <button type="button" class="btn btn--ghost btn--sm" id="btnCopyReq">
+              Копировать
+            </button>
+          </div>
+          <div class="requisites-box" id="requisites">—</div>
+          <p class="hint-row muted small">
+            Комментарий к переводу:
+            <strong id="transferHint">—</strong>
+          </p>
         </div>
-        <pre class="requisites" id="requisites"></pre>
-        <p class="muted small">
-          В комментарии к переводу укажите: <code id="transferHint">—</code>
+
+        <div class="card">
+          <span class="label">Чек об оплате <span class="req">*</span></span>
+          <label class="file-drop" id="fileDrop">
+            <input
+              type="file"
+              id="fileInput"
+              class="file-input"
+              accept="image/*,application/pdf"
+            />
+            <span class="file-drop__title" id="fileDropTitle">Нажмите, чтобы выбрать</span>
+            <span class="file-drop__sub muted">Фото или PDF, до <span id="maxMb">20</span> МБ</span>
+          </label>
+          <div id="filePreview" class="file-chip is-hidden">
+            <span id="fileName"></span>
+            <button type="button" class="btn btn--ghost btn--sm" id="btnClearFile">
+              Убрать
+            </button>
+          </div>
+        </div>
+
+        <p class="steps muted small">
+          1. Скопируйте реквизиты → 2. Переведите сумму → 3. Прикрепите чек → 4. Отправьте
         </p>
-      </section>
 
-      <section class="card" id="receiptSection">
-        <span class="label">Чек об оплате <span class="req">*</span></span>
-        <input type="file" id="fileInput" accept="image/*,application/pdf" class="hidden" />
-        <button type="button" class="pill-btn pill-btn--secondary" id="btnPickFile">
-          Выбрать фото или PDF
+        <button type="button" class="btn btn--primary" id="btnSubmit" disabled>
+          Я оплатил — отправить на проверку
         </button>
-        <p class="file-hint muted small" id="fileHint">
-          До <span id="maxMb">20</span> МБ
-        </p>
-        <div id="filePreview" class="file-preview hidden">
-          <span id="fileName"></span>
-          <button type="button" class="link-btn" id="btnClearFile">Удалить</button>
-        </div>
       </section>
-
-      <p class="muted small note">
-        Переведите сумму по реквизитам, приложите чек и отправьте на проверку.
-      </p>
-
-      <button type="button" class="pill-btn pill-btn--primary" id="btnSubmit" disabled>
-        Я оплатил — отправить на проверку
-      </button>
-      <button type="button" class="ghost-btn full" id="btnClose">Закрыть</button>
     </main>
-    <p id="error" class="error hidden"></p>
     <script src="/static/customer/app.js?v=__BUILD__"></script>
   </body>
 </html>
