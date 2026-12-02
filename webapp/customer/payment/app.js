@@ -21,16 +21,22 @@ function setVisible(el, on) {
 }
 
 function initTelegram() {
-  if (!tg) return;
-  document.body.classList.add("tg-webapp");
-  tg.ready();
-  tg.expand();
-  const p = tg.themeParams || {};
   const root = document.documentElement;
+  const p = tg?.themeParams || {};
   for (const key of Object.keys(p)) {
     if (p[key]) root.style.setProperty(`--tg-theme-${key.replace(/_/g, "-")}`, p[key]);
   }
   if (p.bg_color) document.body.style.background = p.bg_color;
+  if (p.text_color) document.body.style.color = p.text_color;
+  const loaderText = document.querySelector(".loader__text");
+  if (loaderText) {
+    loaderText.style.color =
+      p.hint_color || p.subtitle_text_color || p.text_color || "#b8bac4";
+  }
+  if (!tg) return;
+  document.body.classList.add("tg-webapp");
+  tg.ready();
+  tg.expand();
   if (typeof tg.disableVerticalSwipes === "function") {
     try {
       tg.disableVerticalSwipes();
@@ -47,9 +53,27 @@ function initTelegram() {
   }
 }
 
+function apiUrl(path) {
+  const base = window.location.origin;
+  return `${base}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+function parseApiError(data, fallback) {
+  const d = data?.detail;
+  if (typeof d === "string") return d;
+  if (Array.isArray(d) && d.length) return d.map((x) => x.msg || x).join("; ");
+  return fallback;
+}
+
 function authHeaders() {
   const headers = { Accept: "application/json" };
-  if (tg?.initData) headers.Authorization = `tma ${tg.initData}`;
+  if (window.location.hostname.includes("ngrok")) {
+    headers["ngrok-skip-browser-warning"] = "1";
+  }
+  if (tg?.initData) {
+    headers.Authorization = `tma ${tg.initData}`;
+    headers["X-Telegram-Init-Data"] = tg.initData;
+  }
   const dev = document.querySelector('meta[name="dev-customer-id"]');
   if (dev?.content) headers["X-Dev-Customer-Id"] = dev.content;
   return headers;
@@ -140,9 +164,24 @@ function renderView(data) {
 }
 
 async function apiGet(path) {
-  const res = await fetch(path, { headers: authHeaders() });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  let res;
+  try {
+    res = await fetch(apiUrl(path), {
+      headers: authHeaders(),
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    if (e.name === "AbortError") {
+      throw new Error("Таймаут загрузки — проверьте туннель и перезапуск бота.");
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.detail || res.statusText || "Ошибка загрузки");
+  if (!res.ok) throw new Error(parseApiError(body, res.statusText || "Ошибка загрузки"));
   return body;
 }
 
@@ -151,9 +190,9 @@ async function apiPostFile(path, file) {
   fd.append("file", file, file.name);
   const headers = authHeaders();
   delete headers.Accept;
-  const res = await fetch(path, { method: "POST", headers, body: fd });
+  const res = await fetch(apiUrl(path), { method: "POST", headers, body: fd });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.detail || res.statusText || "Не удалось отправить");
+  if (!res.ok) throw new Error(parseApiError(body, res.statusText || "Не удалось отправить"));
   return body;
 }
 
@@ -258,4 +297,8 @@ $("btnErrorClose")?.addEventListener("click", closeApp);
 
 initTelegram();
 appId = new URLSearchParams(location.search).get("app");
-loadPayment();
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", () => loadPayment());
+} else {
+  loadPayment();
+}

@@ -24,12 +24,18 @@
         clip: rect(0, 0, 0, 0);
         border: 0;
       }
+      body {
+        color: var(--tg-theme-text-color, #e8e8ee);
+        background: var(--tg-theme-bg-color, #1c1c21);
+      }
+      .loader__text {
+        color: var(--tg-theme-hint-color, #b8bac4) !important;
+      }
     </style>
     <link rel="stylesheet" href="/static/customer/styles.css?v=__BUILD__" />
   </head>
   <body>
     <div id="loader" class="screen screen--loader" aria-live="polite">
-      <button class="screen__close" type="button" disabled aria-hidden="true">×</button>
       <div class="spinner" aria-hidden="true"></div>
       <p class="loader__text">Загружаем данные…</p>
     </div>

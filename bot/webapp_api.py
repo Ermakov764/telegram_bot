@@ -1528,11 +1528,12 @@ async def manager_index() -> HTMLResponse:
     )
 
 
-if WEBAPP_DIR.is_dir():
-    app.mount("/static", StaticFiles(directory=WEBAPP_DIR), name="static")
+# /static/customer — раньше общего /static (иначе 404 на app.js у заказчика)
 if CUSTOMER_PAYMENT_DIR.is_dir():
     app.mount(
         "/static/customer",
         StaticFiles(directory=CUSTOMER_PAYMENT_DIR),
         name="customer_static",
     )
+if WEBAPP_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=WEBAPP_DIR), name="static")

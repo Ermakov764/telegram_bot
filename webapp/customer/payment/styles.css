@@ -47,8 +47,13 @@ body {
 
 .screen--loader .loader__text {
   margin: 1rem 0 0;
-  color: var(--muted);
+  color: var(--tg-theme-hint-color, var(--muted));
   font-size: 0.95rem;
+}
+
+.screen--loader .spinner {
+  border-color: color-mix(in srgb, var(--tg-theme-hint-color, #999) 35%, transparent);
+  border-top-color: var(--tg-theme-button-color, var(--accent));
 }
 
 .spinner {
