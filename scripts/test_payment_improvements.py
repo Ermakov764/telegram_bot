@@ -28,11 +28,17 @@ def main() -> None:
     s.submit_application(app.id)
     s.claim_application(app.id, mgr)
     app.status = "awaiting_payment"
-    s.push_customer_message(
-        cust,
-        "Согласована цена: 4500 ₽.\nРеквизиты:\nСБП 7999\nОплата — экран.",
+    quote_text = (
+        "Согласована цена: 4500 ₽.\n"
+        "Реквизиты:\nСБП 7999\n"
+        "Оплата — экран."
+    )
+    s.log_manager_out(
+        app.id,
+        quote_text,
+        customer_telegram_id=cust,
+        manager_telegram_id=mgr,
         kind="quote",
-        application_id=app.id,
     )
     _assert(backfill_quote_fields(app, s), "backfill changed")
     _assert(app.price_rub == 4500, "price backfill")
@@ -46,8 +52,14 @@ def main() -> None:
         app2.id,
         receipt={"file_id": "x", "kind": "photo", "name": "c.jpg", "at": "t"},
     )
-    _assert(application_status_key(app2) == "payment_verification", "status key")
-    _assert("проверк" in application_status_label(app2), "status label RU")
+    _assert(
+        application_status_key(app2, s) == "payment_verification",
+        "status key",
+    )
+    _assert(
+        "проверк" in application_status_label(app2, s),
+        "status label RU",
+    )
 
     app3 = s.create_application(cust)
     s.submit_application(app3.id)

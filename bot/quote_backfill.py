@@ -12,6 +12,27 @@ if TYPE_CHECKING:
     from bot.storage import MemoryStore
 
 
+def _quote_log_rows(app: ApplicationDraft, mem: "MemoryStore") -> list[dict]:
+    """Сообщения kind=quote по заявке (manager_out и legacy customer_inbox)."""
+    rows: list[dict] = []
+    for m in mem.manager_inbox:
+        if m.get("application_id") != app.id:
+            continue
+        if m.get("type") not in ("message", "manager_out"):
+            continue
+        if m.get("kind") != "quote":
+            continue
+        rows.append(m)
+    for m in mem.customer_inbox.get(app.customer_telegram_id, []):
+        if m.get("application_id") != app.id:
+            continue
+        if m.get("kind") != "quote":
+            continue
+        rows.append(m)
+    rows.sort(key=lambda x: x.get("at") or "")
+    return rows
+
+
 def backfill_quote_fields(app: ApplicationDraft, mem: "MemoryStore") -> bool:
     """Заполнить price_rub / payment_requisites из сообщения kind=quote. Возвращает changed."""
     if app.status not in ("awaiting_payment", "awaiting_price"):
@@ -19,9 +40,7 @@ def backfill_quote_fields(app: ApplicationDraft, mem: "MemoryStore") -> bool:
     if app.price_rub and (app.payment_requisites or "").strip():
         return False
     changed = False
-    for row in reversed(mem.client_messages_for_app(app.id)):
-        if row.get("kind") != "quote":
-            continue
+    for row in reversed(_quote_log_rows(app, mem)):
         text = (row.get("text") or "").strip()
         if not text:
             continue
