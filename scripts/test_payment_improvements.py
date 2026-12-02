@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Проверка доработок оплаты: backfill, статус payment_verification."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from bot.application_status import application_status_key, application_status_label
+from bot.quote_backfill import backfill_quote_fields
+from bot.storage import MemoryStore  # noqa: E402
+
+
+def _assert(cond: bool, msg: str) -> None:
+    if not cond:
+        raise AssertionError(msg)
+
+
+def main() -> None:
+    s = MemoryStore()
+    s.save = lambda: None  # type: ignore[method-assign]
+
+    cust, mgr = 111, 222
+    app = s.create_application(cust)
+    app.topic = "Тема backfill"
+    s.submit_application(app.id)
+    s.claim_application(app.id, mgr)
+    app.status = "awaiting_payment"
+    s.push_customer_message(
+        cust,
+        "Согласована цена: 4500 ₽.\nРеквизиты:\nСБП 7999\nОплата — экран.",
+        kind="quote",
+        application_id=app.id,
+    )
+    _assert(backfill_quote_fields(app, s), "backfill changed")
+    _assert(app.price_rub == 4500, "price backfill")
+    _assert("7999" in app.payment_requisites, "requisites backfill")
+
+    app2 = s.create_application(cust)
+    app2.topic = "Verify"
+    s.submit_application(app2.id)
+    s.set_quoted(app2.id, 2000, payment_requisites="Карта")
+    s.report_payment(
+        app2.id,
+        receipt={"file_id": "x", "kind": "photo", "name": "c.jpg", "at": "t"},
+    )
+    _assert(application_status_key(app2) == "payment_verification", "status key")
+    _assert("проверк" in application_status_label(app2), "status label RU")
+
+    app3 = s.create_application(cust)
+    s.submit_application(app3.id)
+    s.set_quoted(app3.id, 1000, payment_requisites="СБП")
+    s.report_payment(
+        app3.id,
+        receipt={"file_id": "y", "kind": "file", "name": "c.pdf", "at": "t"},
+    )
+    updated, err = s.reject_payment(app3.id, manager_id=mgr, note="Сумма не совпала")
+    app3 = updated or app3
+    _assert(err is None, f"reject: {err}")
+    _assert(app3.payment_reject_note, "reject note stored")
+    _assert(app3.payment_receipt is None, "receipt cleared on reject")
+
+    print("OK: payment improvements")
+
+
+if __name__ == "__main__":
+    main()

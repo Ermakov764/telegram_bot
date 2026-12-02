@@ -51,6 +51,42 @@ def customer_quote_notify_kb(application_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+async def notify_customer_payment_rejected(
+    bot,
+    app,
+    *,
+    note: str = "",
+    manager_id: int | None = None,
+) -> None:
+    from bot.formatting import escape_html
+    from bot.customer_notify import notify_customer_manager_reply
+
+    body = (note or app.payment_reject_note or "").strip()
+    if not body:
+        body = "Оплата не подтверждена. Проверьте реквизиты и приложите чек снова."
+    topic = escape_html((app.topic or "—")[:120])
+    text = (
+        f"❌ <b>Оплата не подтверждена</b>\n"
+        f"Заявка <code>{escape_html(app.id[:8])}</code> · {topic}\n\n"
+        f"{escape_html(body)}\n\n"
+        "Нажмите <b>💳 Оплатить</b> и отправьте новый чек."
+    )
+    kb = customer_quote_notify_kb(app.id)
+    if customer_payment_public_base():
+        try:
+            await bot.send_message(app.customer_telegram_id, text, reply_markup=kb)
+            return
+        except Exception:
+            pass
+    await notify_customer_manager_reply(
+        bot,
+        app,
+        kind="message",
+        hint=body[:120],
+        manager_id=manager_id,
+    )
+
+
 def customer_quote_message_html(
     topic: str, price_rub: int, parts_note: str = ""
 ) -> str:

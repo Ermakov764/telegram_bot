@@ -9,7 +9,8 @@ from bot.customer_screen_kind import (
     message_is_customer_application_card,
     message_is_customer_chat_panel,
 )
-from bot.formatting import escape_html, short_time, status_label, status_next_step
+from bot.application_status import application_status_key, application_status_label
+from bot.formatting import escape_html, short_time, status_next_step
 from bot.storage import store
 
 MESSAGES_PER_PAGE = 3
@@ -198,12 +199,9 @@ def customer_application_screen(
         hint = (
             "<i>Карточка заявки — переписка отдельно, не в общем чате.</i>\n\n"
         )
-    next_step = status_next_step(app.status)
-    if app.status == "awaiting_payment" and store.has_open_payment_verify(app.id):
-        next_step = "Чек отправлен. Менеджер проверяет поступление оплаты."
-    shown_status = status_label(app.status)
-    if app.status == "awaiting_payment" and store.has_open_payment_verify(app.id):
-        shown_status = "оплата на проверке"
+    st_key = application_status_key(app)
+    next_step = status_next_step(st_key)
+    shown_status = application_status_label(app)
     summary = customer_card_thread_block(
         application_id,
         preview_new_from_manager=preview_new_from_manager and just_opened,

@@ -159,6 +159,17 @@ class MemoryStore:
         self._migrate_orders_from_applications()
         self._migrate_order_managers()
         self._migrate_orders_auto_matching()
+        self._migrate_quote_payment_fields()
+
+    def _migrate_quote_payment_fields(self) -> None:
+        from bot.quote_backfill import backfill_quote_fields
+
+        changed = False
+        for app in self.applications.values():
+            if backfill_quote_fields(app, self):
+                changed = True
+        if changed:
+            self.save()
 
     def _migrate_work_tasks(self) -> None:
         """Старый store.json без work_tasks — восстановить quote по активным заявкам."""

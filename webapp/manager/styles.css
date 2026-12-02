@@ -539,6 +539,21 @@ body {
   color: #f5d78e;
 }
 
+.receipt-bar__amount {
+  font-weight: 700;
+  padding: 0.15rem 0.45rem;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.receipt-thumb {
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid #6b5a30;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 .link-btn {
   font: inherit;
   font-size: 0.78rem;

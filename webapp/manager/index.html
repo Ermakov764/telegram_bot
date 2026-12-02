@@ -32,8 +32,9 @@
           />
           <div class="filter-chips" id="filterChips" role="group" aria-label="Фильтр">
             <button type="button" class="chip active" data-filter="all">Все</button>
-            <button type="button" class="chip" data-filter="payment">Оплата</button>
-            <button type="button" class="chip" data-filter="price">Цена</button>
+            <button type="button" class="chip" data-filter="pay_verify">Проверить чек</button>
+            <button type="button" class="chip" data-filter="pay_wait">Ждём перевод</button>
+            <button type="button" class="chip" data-filter="pay_setup">Выставить оплату</button>
             <button type="button" class="chip" data-filter="unclaimed">Свободные</button>
           </div>
           <p class="sidebar__search-meta muted hidden" id="searchMeta"></p>
@@ -81,7 +82,9 @@
           <p class="chat__hint muted hidden" id="chatActHint"></p>
           <section class="order-strip" id="orderStrip" aria-label="Параметры заявки"></section>
           <div class="receipt-bar hidden" id="receiptBar">
+            <img id="receiptThumb" class="receipt-thumb hidden" alt="" width="48" height="48" />
             <span id="receiptBarText"></span>
+            <span id="receiptBarAmount" class="receipt-bar__amount hidden"></span>
             <button type="button" class="link-btn hidden" id="btnViewReceipt">Открыть чек</button>
           </div>
           <details class="app-details" id="appDetails">

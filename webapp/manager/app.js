@@ -71,6 +71,7 @@ let devManagerId = null;
 let toastTimer = null;
 let listQuery = "";
 let listFilter = "all";
+let paymentRequisitesTemplate = "";
 let crossScopeSearch = false;
 let loadAppsInFlight = null;
 let loadAppsQueued = false;
@@ -150,13 +151,14 @@ function syncEntityChrome() {
     }
   }
   const arch = isOrderPanel() && listScope === "archive";
-  document.querySelectorAll('.chip[data-filter="payment"]').forEach((c) => {
-    if (arch) c.textContent = "Выполнено";
-    else c.textContent = isOrderPanel() ? "Качество" : "Оплата";
-  });
-  document.querySelectorAll('.chip[data-filter="price"]').forEach((c) => {
-    if (arch) c.textContent = "Отказы";
-    else c.textContent = isOrderPanel() ? "Исполнитель" : "Цена";
+  ["pay_verify", "pay_wait", "pay_setup"].forEach((f) => {
+    const c = document.querySelector(`.chip[data-filter="${f}"]`);
+    if (!c) return;
+    if (isOrderPanel()) {
+      c.classList.add("hidden");
+    } else {
+      c.classList.remove("hidden");
+    }
   });
   const tabArch = $("#tabArchive");
   if (tabArch) tabArch.classList.toggle("hidden", !isOrderPanel());
@@ -1986,16 +1988,13 @@ function sortedApplications() {
 
 function appMatchesFilter(a) {
   if (isOrderPanel() && listScope === "archive") {
-    if (listFilter === "payment") return a.archive_outcome === "success";
-    if (listFilter === "price") return a.archive_outcome === "refused";
+    if (listFilter === "pay_verify") return a.archive_outcome === "success";
+    if (listFilter === "pay_setup") return a.archive_outcome === "refused";
     return true;
   }
-  if (listFilter === "payment") {
-    return isOrderPanel() ? a.status === "quality_review" : a.needs_payment_verify;
-  }
-  if (listFilter === "price") {
-    return isOrderPanel() ? a.status === "awaiting_executor" : a.needs_price;
-  }
+  if (listFilter === "pay_verify") return a.needs_payment_verify;
+  if (listFilter === "pay_wait") return a.needs_awaiting_transfer;
+  if (listFilter === "pay_setup") return a.needs_payment_setup;
   if (listFilter === "unclaimed") return a.is_unclaimed;
   return true;
 }
@@ -3120,7 +3119,8 @@ async function openFileViewer(fileMeta) {
     body.innerHTML = `<p class="muted">${escapeHtml(e.message || "Ошибка загрузки")}</p>`;
     const hint = document.createElement("p");
     hint.className = "file-lightbox__hint";
-    hint.textContent = "Можно сохранить файл кнопкой «Скачать» ниже.";
+    hint.textContent =
+      "Можно сохранить файл кнопкой «Скачать» или открыть чек в сообщении Telegram.";
     body.appendChild(hint);
   }
 }
@@ -3271,31 +3271,45 @@ function applySelectedAppUI() {
   }
 
   const receiptText = $("#receiptBarText");
+  const receiptAmount = $("#receiptBarAmount");
   const btnViewReceipt = $("#btnViewReceipt");
   if (receiptBar) {
     if (app.needs_payment_verify && app.payment_receipt_name) {
       if (receiptText) {
         receiptText.textContent = `🧾 Чек: ${app.payment_receipt_name}`;
       }
+      if (receiptAmount) {
+        if (app.price_rub > 0) {
+          receiptAmount.textContent = `Сверка: ${Number(app.price_rub).toLocaleString("ru-RU")} ₽`;
+          receiptAmount.classList.remove("hidden");
+        } else {
+          receiptAmount.classList.add("hidden");
+        }
+      }
+      let fileMeta = null;
       if (btnViewReceipt && app.payment_receipt_file_id) {
-        btnViewReceipt.classList.remove("hidden");
-        btnViewReceipt.onclick = () => {
-          openFileViewer({
-            file_id: app.payment_receipt_file_id,
-            kind: app.payment_receipt_kind || "file",
-            name: app.payment_receipt_name,
-            content_url: `/api/manager/applications/${app.id}/files/${app.payment_receipt_file_id}/content`,
-          });
+        fileMeta = {
+          file_id: app.payment_receipt_file_id,
+          kind: app.payment_receipt_kind || "file",
+          name: app.payment_receipt_name,
+          content_url: `/api/manager/applications/${app.id}/files/${app.payment_receipt_file_id}/content`,
         };
+        btnViewReceipt.classList.remove("hidden");
+        btnViewReceipt.onclick = () => openFileViewer(fileMeta);
       } else if (btnViewReceipt) {
         btnViewReceipt.classList.add("hidden");
       }
+      void refreshReceiptThumb(fileMeta);
       receiptBar.classList.remove("hidden");
     } else if (app.needs_payment_verify) {
       if (receiptText) receiptText.textContent = "🧾 Ожидается проверка оплаты.";
+      receiptAmount?.classList.add("hidden");
+      clearReceiptThumb();
       btnViewReceipt?.classList.add("hidden");
       receiptBar.classList.remove("hidden");
     } else {
+      receiptAmount?.classList.add("hidden");
+      clearReceiptThumb();
       btnViewReceipt?.classList.add("hidden");
       receiptBar.classList.add("hidden");
     }
@@ -3622,8 +3636,36 @@ async function loadDevConfig() {
     if (cfg.dev_bypass && cfg.dev_manager_id) {
       devManagerId = String(cfg.dev_manager_id);
     }
+    if (cfg.payment_requisites_template) {
+      paymentRequisitesTemplate = String(cfg.payment_requisites_template);
+    }
   } catch {
     /* ignore */
+  }
+}
+
+function clearReceiptThumb() {
+  const thumb = $("#receiptThumb");
+  if (!thumb) return;
+  thumb.classList.add("hidden");
+  thumb.removeAttribute("src");
+  thumb.onclick = null;
+}
+
+async function refreshReceiptThumb(fileMeta) {
+  const thumb = $("#receiptThumb");
+  if (!thumb || !fileMeta || fileMeta.kind !== "photo") {
+    clearReceiptThumb();
+    return;
+  }
+  try {
+    const blob = await fetchFileBlob(fileMeta.content_url);
+    const url = URL.createObjectURL(blob);
+    thumb.src = url;
+    thumb.classList.remove("hidden");
+    thumb.onclick = () => openFileViewer(fileMeta);
+  } catch {
+    clearReceiptThumb();
   }
 }
 
@@ -3942,7 +3984,13 @@ $("#btnPrice")?.addEventListener("click", () => {
   }
   $("#priceInput").value =
     app.price_rub != null && app.price_rub > 0 ? String(app.price_rub) : "";
-  $("#requisitesInput").value = app.payment_requisites || "";
+  const reqEl = $("#requisitesInput");
+  if (reqEl) {
+    reqEl.value =
+      app.payment_requisites ||
+      paymentRequisitesTemplate ||
+      "";
+  }
   priceDialog.showModal();
 });
 $("#priceCancel")?.addEventListener("click", () => priceDialog.close());

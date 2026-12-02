@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     customer_api_pace_ms: int = 50
     # При форуме файлы только в тему; в личку менеджерам — если 1
     customer_mirror_files_to_manager_dm: bool = False
+    """Шаблон реквизитов в панели менеджера (форма оплаты)."""
+    payment_requisites_template: str = ""
 
     def manager_ids(self) -> set[int]:
         if not self.manager_telegram_ids.strip():

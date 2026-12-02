@@ -174,11 +174,12 @@ async def reject_payment(
         updated,
         f"⚠️ <b>Оплата не подтверждена</b> · статус: {status_label(updated.status)}",
     )
-    await notify_customer_manager_reply(
+    from bot.customer_payment_webapp import notify_customer_payment_rejected
+
+    await notify_customer_payment_rejected(
         bot,
         updated,
-        kind="message",
-        hint="Оплата не подтверждена — проверьте реквизиты.",
+        note=note,
         manager_id=manager_id,
     )
     return updated, None

@@ -710,14 +710,12 @@ async def payment_reject_cb(callback: CallbackQuery) -> None:
         app,
         f"⚠️ <b>Оплата не подтверждена</b> · статус: {status_label(app.status)}",
     )
-    from bot.customer_notify import notify_customer_manager_reply
+    from bot.customer_payment_webapp import notify_customer_payment_rejected
 
-    await notify_customer_manager_reply(
+    await notify_customer_payment_rejected(
         callback.bot,
         app,
-        kind="message",
-        hint="Оплата не подтверждена — проверьте реквизиты.",
-        manager_id=callback.from_user.id,
+        manager_id=callback.from_user.id,  # type: ignore[arg-type]
     )
     await callback.answer("Клиент уведомлён")
     refreshed = await _refresh_payment_action_message(
@@ -752,6 +750,13 @@ async def quote_start(callback: CallbackQuery, state: FSMContext) -> None:
     if app.status not in ("awaiting_price",):
         await callback.answer(
             "Цена уже согласована для этой заявки", show_alert=True
+        )
+        return
+    pub = (settings.webapp_public_url or "").strip()
+    if pub:
+        await callback.answer(
+            "Форму оплаты выставляйте в 📱 Панели → Форма оплаты",
+            show_alert=True,
         )
         return
     cur = await state.get_state()

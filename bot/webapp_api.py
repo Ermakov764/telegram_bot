@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from bot.config import settings
+from bot.application_status import application_status_key, application_status_label
 from bot.formatting import order_status_label, status_label
 from bot.forum_topics import forum_enabled, forum_topic_deep_link, topic_is_open
 from bot.manager_chat import (
@@ -383,7 +384,23 @@ def _app_item(
         "topic": a.topic,
         "description": (a.description or "")[:300],
         "status": a.status,
-        "status_label": status_label(a.status),
+        "status_key": application_status_key(a),
+        "status_label": application_status_label(a),
+        "needs_awaiting_transfer": (
+            a.status == "awaiting_payment"
+            and not store.has_open_payment_verify(a.id)
+            and bool(a.price_rub)
+            and bool((a.payment_requisites or "").strip())
+        ),
+        "needs_payment_setup": a.status == "awaiting_price"
+        or (
+            a.status == "awaiting_payment"
+            and not store.has_open_payment_verify(a.id)
+            and (
+                not a.price_rub
+                or not (a.payment_requisites or "").strip()
+            )
+        ),
         "customer_label": f"Заказчик · #{a.id[:8]}",
         "parts_count": a.parts_count,
         "client_message_count": len(msgs),
@@ -621,6 +638,7 @@ async def webapp_config() -> dict:
         "dev_bypass": settings.webapp_dev_bypass,
         "dev_manager_id": mids[0] if settings.webapp_dev_bypass and mids else None,
         "forum_enabled": forum_enabled(),
+        "payment_requisites_template": (settings.payment_requisites_template or "").strip(),
     }
 
 

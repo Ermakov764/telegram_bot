@@ -106,6 +106,14 @@ WEBAPP_DEV_BYPASS=1
 Браузер: `http://127.0.0.1:8787` + расширение ModHeader или curl с заголовком  
 `X-Dev-Manager-Id: <ваш telegram id>`.
 
+### Оплата — доработки
+
+- Статус **«на проверке оплаты»** при открытом `payment_verify`.
+- Панель: фильтры **Проверить чек** / **Ждём перевод** / **Выставить оплату**; полоса чека с суммой и превью.
+- Котировка из чата при `WEBAPP_PUBLIC_URL` → подсказка открыть **Форма оплаты** в панели.
+- Шаблон реквизитов: `PAYMENT_REQUISITES_TEMPLATE` в `.env`.
+- Тесты: `python3 scripts/test_payment_flow.py`, `python3 scripts/test_payment_improvements.py`.
+
 ### Mini App оплаты (заказчик)
 
 При настроенном `WEBAPP_PUBLIC_URL` у заказчика на заявке в статусе **ожидает оплаты** — кнопка **💳 Оплатить**:
