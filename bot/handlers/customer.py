@@ -1528,11 +1528,6 @@ async def customer_payment_receipt(message: Message, state: FSMContext) -> None:
     await refresh_customer_main_menu_keyboard(
         message.bot, message.chat.id, uid, force=True
     )
-    await message.answer(
-        "✓ <b>Чек принят</b>\n"
-        "Оплата передана менеджеру на проверку.",
-        reply_markup=customer_app_kb(app.id),
-    )
 
 
 @router.message(PaymentReceipt.waiting_file)
