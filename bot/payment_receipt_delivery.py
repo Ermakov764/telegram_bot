@@ -7,7 +7,7 @@ import logging
 from aiogram import Bot
 
 from bot.config import settings
-from bot.customer_limits import pace_telegram_api
+from bot.telegram_pace import pace_telegram_api
 from bot.formatting import escape_html
 from bot.forum_topics import ensure_application_forum_topic, forum_enabled
 from bot.keyboards import manager_payment_review_kb
