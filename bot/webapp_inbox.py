@@ -9,6 +9,7 @@ ATTENTION_LABEL = {
     "price": "Согласовать цену",
     "new_pool": "Взять в работу",
     "awaiting_payment": "Ждём чек",
+    "payment_form": "Форма оплаты",
 }
 
 
@@ -18,6 +19,10 @@ def action_hint(app: ApplicationDraft, *, manager_telegram_id: int, can_act: boo
     if app.status == "awaiting_price" and can_act:
         return ATTENTION_LABEL["price"]
     if app.status == "awaiting_payment" and can_act:
+        if store.has_open_payment_verify(app.id):
+            return ATTENTION_LABEL["payment"]
+        if not (app.price_rub and (app.payment_requisites or "").strip()):
+            return ATTENTION_LABEL["payment_form"]
         return ATTENTION_LABEL["awaiting_payment"]
     claimed = store.application_claimed_by(app.id)
     if claimed is None and app.status == "awaiting_price":

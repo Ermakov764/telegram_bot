@@ -1688,6 +1688,26 @@ class MemoryStore:
         items.sort(key=lambda x: x.get("sort_at") or "", reverse=True)
         return items
 
+    def update_payment_form(
+        self,
+        app_id: str,
+        price_rub: int,
+        *,
+        payment_requisites: str = "",
+    ) -> ApplicationDraft | None:
+        """awaiting_payment без открытой проверки — обновить сумму и реквизиты."""
+        app = self.applications.get(app_id)
+        if not app or app.status != "awaiting_payment":
+            return None
+        if self.has_open_payment_verify(app_id):
+            return None
+        app.price_rub = int(price_rub)
+        app.payment_requisites = (payment_requisites or "").strip()[:2000]
+        app.quoted_at = utc_now_iso()
+        app.payment_reject_note = None
+        self.save()
+        return app
+
     def set_quoted(
         self,
         app_id: str,

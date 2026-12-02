@@ -70,7 +70,7 @@
             </div>
             <div class="chat__head-actions" id="chatActions">
               <button type="button" class="pill-btn pill-btn--accent hidden" id="btnClaim">✋ Взять</button>
-              <button type="button" class="pill-btn hidden" id="btnPrice">Цена</button>
+              <button type="button" class="pill-btn hidden" id="btnPrice">Форма оплаты</button>
               <button type="button" class="pill-btn pill-btn--ok hidden" id="btnPayOk">Оплата ✓</button>
               <button type="button" class="pill-btn pill-btn--danger hidden" id="btnPayNo">Отклонить</button>
               <button type="button" class="pill-btn hidden" id="btnOrderStep" title="Следующий шаг по заказу">Шаг</button>
@@ -220,8 +220,11 @@
     </dialog>
     <dialog id="priceDialog" class="dialog">
       <form method="dialog" id="priceForm">
-        <h2>Цена по заявке</h2>
+        <h2>Форма оплаты для клиента</h2>
         <p class="muted" id="priceAppHint"></p>
+        <p class="muted small" id="priceDialogNote">
+          Клиент увидит сумму и реквизиты в Mini App «Оплатить».
+        </p>
         <input type="number" id="priceInput" min="1" step="1" placeholder="3000" required />
         <label class="muted" for="requisitesInput">Реквизиты для перевода</label>
         <textarea

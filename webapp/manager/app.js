@@ -280,6 +280,7 @@ function cardNextAction(a) {
   if (a.order_next_label) return a.order_next_label;
   if (a.needs_payment_verify) return "Проверить оплату";
   if (a.needs_price) return "Согласовать цену";
+  if (a.needs_payment_form) return "Выставить оплату";
   if (a.action_hint) return a.action_hint;
   if (isAppUnread(a)) return "Новое от клиента";
   if (a.is_unclaimed && listScope === "new") return "Взять в работу";
@@ -2148,9 +2149,18 @@ function renderOrderStrip(app) {
       ? `<span class="order-strip__item"><b>Частей</b> ${app.parts_count}</span>`
       : "";
   const wait = clientWaitLabel(app.last_client_at);
+  const price =
+    app.price_rub != null && app.price_rub > 0
+      ? `<span class="order-strip__item"><b>К оплате</b> ${Number(app.price_rub).toLocaleString("ru-RU")} ₽</span>`
+      : "";
+  const reqShort = (app.payment_requisites || "").trim();
+  const reqBlock = reqShort
+    ? `<p class="order-strip__desc muted">💳 ${escapeHtml(reqShort.length > 120 ? `${reqShort.slice(0, 120)}…` : reqShort)}</p>`
+    : "";
   strip.innerHTML = `
     <div class="order-strip__grid">
       <span class="order-strip__item"><b>Статус</b> ${escapeHtml(app.status_label)}</span>
+      ${price}
       <span class="order-strip__item"><b>Файлы</b> ${escapeHtml(files)}</span>
       <span class="order-strip__item"><b>Создана</b> ${escapeHtml(formatTime(app.created_at) || "—")}</span>
       ${wait ? `<span class="order-strip__item order-strip__item--wait"><b>Клиент</b> ${escapeHtml(wait)}</span>` : ""}
@@ -2161,6 +2171,7 @@ function renderOrderStrip(app) {
         ? `<p class="order-strip__desc">${escapeHtml(desc.length > 160 ? `${desc.slice(0, 160)}…` : desc)}</p>`
         : '<p class="order-strip__desc muted">Описание не указано.</p>'
     }
+    ${reqBlock}
   `;
 }
 
@@ -2170,6 +2181,13 @@ function renderAppDetails(app) {
     appDetailsBody.innerHTML = "";
     return;
   }
+  const payPrice =
+    app.price_rub != null && app.price_rub > 0
+      ? `<dt>К оплате</dt><dd>${Number(app.price_rub).toLocaleString("ru-RU")} ₽</dd>`
+      : "";
+  const payReq = (app.payment_requisites || "").trim()
+    ? `<dt>Реквизиты</dt><dd>${escapeHtml(app.payment_requisites)}</dd>`
+    : "";
   const parts =
     app.parts_count > 1 ? `<dt>Частей</dt><dd>${app.parts_count}</dd>` : "";
   const desc = (app.description || "").trim();
@@ -2182,6 +2200,8 @@ function renderAppDetails(app) {
       <dt>ID</dt><dd><code>${escapeHtml(app.id_short)}</code></dd>
       <dt>Клиент</dt><dd>tg:<code>${app.customer_telegram_id ?? "—"}</code></dd>
       <dt>Создана</dt><dd>${formatTime(app.created_at) || "—"}</dd>
+      ${payPrice}
+      ${payReq}
       ${parts}
       ${descBlock}
     </dl>
@@ -3211,11 +3231,15 @@ function applySelectedAppUI() {
     btnClaim.classList.toggle("hidden", hideClaim);
   }
   if (!locked && btnPrice) {
-    const showPrice = !isOrder && app.needs_price;
-    btnPrice.classList.toggle("hidden", !showPrice);
-    const enabled = showPrice && app.can_act;
-    btnPrice.disabled = !enabled;
-    btnPrice.title = enabled ? "" : app.act_tip || "Сначала возьмите заявку";
+    const showPayForm =
+      !isOrder && (app.needs_price || app.needs_payment_form) && app.can_act;
+    btnPrice.classList.toggle("hidden", !showPayForm);
+    btnPrice.disabled = !showPayForm;
+    btnPrice.title = showPayForm
+      ? app.needs_price
+        ? "Сумма и реквизиты — клиент сможет оплатить"
+        : "Изменить сумму или реквизиты до отправки чека"
+      : app.act_tip || "Недоступно";
   }
   if (!locked && btnPayOk) {
     btnPayOk.classList.toggle("hidden", isOrder || !(app.needs_payment_verify && app.can_act));
@@ -3907,13 +3931,25 @@ function refreshSlaLabels() {
 
 $("#btnPrice")?.addEventListener("click", () => {
   const app = selectedApp();
-  if (!app || !app.needs_price || !app.can_act) return;
+  if (!app || !app.can_act) return;
+  if (!app.needs_price && !app.needs_payment_form) return;
   $("#priceAppHint").textContent = `${app.id_short} · ${app.topic}`;
+  const note = $("#priceDialogNote");
+  if (note) {
+    note.textContent = app.needs_price
+      ? "После сохранения клиент получит кнопку «Оплатить»."
+      : "Обновление до отправки чека клиентом.";
+  }
+  $("#priceInput").value =
+    app.price_rub != null && app.price_rub > 0 ? String(app.price_rub) : "";
+  $("#requisitesInput").value = app.payment_requisites || "";
   priceDialog.showModal();
 });
 $("#priceCancel")?.addEventListener("click", () => priceDialog.close());
 $("#priceForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
+  const app = selectedApp();
+  if (!app) return;
   const price = parseInt($("#priceInput").value, 10);
   const payment_requisites = ($("#requisitesInput")?.value || "").trim();
   if (!selectedId || !price) return;
@@ -3921,16 +3957,19 @@ $("#priceForm")?.addEventListener("submit", async (e) => {
     toast("Укажите реквизиты для перевода");
     return;
   }
+  const path = app.needs_price
+    ? `/api/manager/applications/${selectedId}/quote`
+    : `/api/manager/applications/${selectedId}/payment-form`;
   setBusy(true);
   try {
-    await api(`/api/manager/applications/${selectedId}/quote`, {
+    await api(path, {
       method: "POST",
       body: JSON.stringify({ price_rub: price, payment_requisites }),
     });
     priceDialog.close();
     $("#priceInput").value = "";
     if ($("#requisitesInput")) $("#requisitesInput").value = "";
-    toast("Цена отправлена клиенту");
+    toast(app.needs_price ? "Форма оплаты отправлена клиенту" : "Форма оплаты обновлена");
     await loadApps();
     await refreshSelectedApp();
     await loadMessages(selectedId);

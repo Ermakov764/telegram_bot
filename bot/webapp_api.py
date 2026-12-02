@@ -390,6 +390,10 @@ def _app_item(
         "last_preview": preview or "—",
         "queue_badges": list(entry.get("badges") or []),
         "needs_price": a.status == "awaiting_price",
+        "needs_payment_form": (
+            a.status == "awaiting_payment"
+            and not store.has_open_payment_verify(a.id)
+        ),
         "needs_payment_verify": store.has_open_payment_verify(a.id),
         "claimed_by": claimed,
         "claimed_by_me": claimed == manager_telegram_id,
@@ -1092,6 +1096,82 @@ async def post_quote(
         "status": updated.status,
         "price_rub": body.price_rub,
         "payment_requisites": req,
+    }
+
+
+@app.post("/api/manager/applications/{app_id}/payment-form")
+async def post_payment_form(
+    app_id: str,
+    body: QuoteIn,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    """Обновить сумму и реквизиты, пока клиент ещё не отправил чек на проверку."""
+    app = _resolve_app(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
+    if not ok_act:
+        raise HTTPException(403, tip)
+    if app.status != "awaiting_payment":
+        raise HTTPException(400, "Форма оплаты только для статуса «ожидает оплаты»")
+    if store.has_open_payment_verify(app.id):
+        raise HTTPException(409, "Чек уже на проверке — дождитесь решения")
+    req = body.payment_requisites.strip()
+    updated = store.update_payment_form(
+        app.id, body.price_rub, payment_requisites=req
+    )
+    if not updated:
+        raise HTTPException(400, "Не удалось сохранить форму оплаты")
+    parts_note = ""
+    if updated.parts_count:
+        parts_note = f" (~{body.price_rub // updated.parts_count} ₽/часть)"
+    thread_line = (
+        f"Форма оплаты: {body.price_rub} ₽{parts_note}.\n"
+        f"Реквизиты:\n{req}\n"
+        "Оплата — экран «Оплатить» в боте."
+    )
+    store.log_manager_out(
+        updated.id,
+        thread_line.strip(),
+        customer_telegram_id=updated.customer_telegram_id,
+        manager_telegram_id=user.telegram_id,
+        kind="quote",
+    )
+    store.push_customer_message(
+        updated.customer_telegram_id,
+        thread_line.strip(),
+        kind="quote",
+        application_id=updated.id,
+    )
+
+    async def notify_customer(bot: Bot) -> dict:
+        from bot.customer_notify import notify_customer_manager_reply
+
+        await notify_customer_manager_reply(
+            bot,
+            updated,
+            kind="quote",
+            hint=f"{body.price_rub} ₽ · реквизиты",
+            manager_id=user.telegram_id,
+        )
+        item = _app_item(updated, manager_telegram_id=user.telegram_id)
+        return {
+            "application_id": updated.id,
+            "status": updated.status,
+            "price_rub": body.price_rub,
+            "payment_requisites": req,
+            "application": item,
+        }
+
+    if settings.bot_token:
+        return await _with_bot(notify_customer)
+    item = _app_item(updated, manager_telegram_id=user.telegram_id)
+    return {
+        "application_id": updated.id,
+        "status": updated.status,
+        "price_rub": body.price_rub,
+        "payment_requisites": req,
+        "application": item,
     }
 
 
