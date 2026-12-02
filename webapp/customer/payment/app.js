@@ -3,8 +3,10 @@ const tg = window.Telegram?.WebApp;
 const $ = (id) => document.getElementById(id);
 
 let appId = null;
-let selectedFile = null;
+let selectedFiles = [];
 let view = null;
+
+const MAX_RECEIPT_FILES = 3;
 
 function show(el) {
   el?.classList.remove("is-hidden");
@@ -91,11 +93,67 @@ function formatRub(n) {
   return `${Number(n).toLocaleString("ru-RU")} ₽`;
 }
 
+function maxReceiptFiles() {
+  return Math.min(view?.max_receipt_files || MAX_RECEIPT_FILES, MAX_RECEIPT_FILES);
+}
+
 function updateSubmitState() {
   const btn = $("btnSubmit");
   if (!btn) return;
-  const can = view?.can_submit && selectedFile && !view?.payment_pending;
+  const can = view?.can_submit && selectedFiles.length > 0 && !view?.payment_pending;
   btn.disabled = !can;
+}
+
+function renderFileList() {
+  const list = $("fileList");
+  if (!list) return;
+  list.innerHTML = "";
+  if (!selectedFiles.length) {
+    hide(list);
+    $("fileDropTitle").textContent = "Нажмите, чтобы выбрать";
+    return;
+  }
+  show(list);
+  const atMax = selectedFiles.length >= maxReceiptFiles();
+  $("fileDropTitle").textContent = atMax
+    ? "Лимит файлов — нажмите ×, чтобы заменить"
+    : `Выбрано ${selectedFiles.length} — нажмите, чтобы добавить`;
+  for (let i = 0; i < selectedFiles.length; i++) {
+    const file = selectedFiles[i];
+    const li = document.createElement("li");
+    li.className = "file-list__item";
+    li.innerHTML = `<span class="file-list__name">${escapeHtml(file.name)}</span>`;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "file-list__remove";
+    rm.setAttribute("aria-label", "Удалить файл");
+    rm.textContent = "×";
+    rm.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      selectedFiles.splice(i, 1);
+      syncFileInput();
+      renderFileList();
+      updateSubmitState();
+    });
+    li.appendChild(rm);
+    list.appendChild(li);
+  }
+}
+
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function syncFileInput() {
+  const input = $("fileInput");
+  if (!input || typeof DataTransfer === "undefined") return;
+  const dt = new DataTransfer();
+  for (const f of selectedFiles) dt.items.add(f);
+  input.files = dt.files;
 }
 
 function renderView(data) {
@@ -109,10 +167,7 @@ function renderView(data) {
 
   const priceStr = formatRub(data.price_rub);
   $("priceRub").textContent = priceStr || "Сумма уточняется";
-  setVisible(
-    $("partsHint"),
-    data.parts_count > 1
-  );
+  setVisible($("partsHint"), data.parts_count > 1);
   if (data.parts_count > 1) {
     $("partsHint").textContent = `Оплата за весь заказ (${data.parts_count} частей)`;
   }
@@ -121,6 +176,7 @@ function renderView(data) {
   $("requisites").textContent = req || "Менеджер ещё не указал реквизиты в системе.";
   $("transferHint").textContent = data.transfer_comment_hint || `#${data.id_short}`;
   $("maxMb").textContent = String(data.max_file_mb || 20);
+  $("maxFiles").textContent = String(data.max_receipt_files || MAX_RECEIPT_FILES);
 
   hide($("panelPending"));
   hide($("panelBlocked"));
@@ -130,7 +186,12 @@ function renderView(data) {
   if (data.payment_pending) {
     show($("panelPending"));
     const rc = data.receipt?.name;
-    $("pendingReceipt").textContent = rc ? `Чек: ${rc}` : "";
+    const cnt = data.receipt?.count || 0;
+    let pending = "";
+    if (rc) {
+      pending = cnt > 1 ? `Чеки (${cnt}): ${rc}` : `Чек: ${rc}`;
+    }
+    $("pendingReceipt").textContent = pending;
     return;
   }
 
@@ -185,9 +246,11 @@ async function apiGet(path) {
   return body;
 }
 
-async function apiPostFile(path, file) {
+async function apiPostFiles(path, files) {
   const fd = new FormData();
-  fd.append("file", file, file.name);
+  for (const file of files) {
+    fd.append("files", file, file.name);
+  }
   const headers = authHeaders();
   delete headers.Accept;
   const res = await fetch(apiUrl(path), { method: "POST", headers, body: fd });
@@ -232,58 +295,42 @@ $("btnCopyReq")?.addEventListener("click", async () => {
 
 $("fileInput")?.addEventListener("change", () => {
   const input = $("fileInput");
-  const file = input.files?.[0];
-  selectedFile = file || null;
-  if (!file) {
-    hide($("filePreview"));
-    $("fileDropTitle").textContent = "Нажмите, чтобы выбрать";
-    updateSubmitState();
-    return;
-  }
+  const picked = [...(input.files || [])];
+  const limit = maxReceiptFiles();
   const maxBytes = (view?.max_file_mb || 20) * 1024 * 1024;
-  if (file.size > maxBytes) {
-    selectedFile = null;
-    input.value = "";
-    tg?.showAlert?.(`Файл больше ${view?.max_file_mb || 20} МБ`);
-    hide($("filePreview"));
-    updateSubmitState();
-    return;
+  const merged = [...selectedFiles];
+  for (const file of picked) {
+    if (merged.length >= limit) break;
+    if (file.size > maxBytes) {
+      tg?.showAlert?.(`Файл «${file.name}» больше ${view?.max_file_mb || 20} МБ`);
+      continue;
+    }
+    if (!merged.some((f) => f.name === file.name && f.size === file.size)) {
+      merged.push(file);
+    }
   }
-  $("fileName").textContent = file.name;
-  $("fileDropTitle").textContent = "Файл выбран — нажмите, чтобы заменить";
-  show($("filePreview"));
-  updateSubmitState();
-});
-
-$("btnClearFile")?.addEventListener("click", (e) => {
-  e.preventDefault();
-  e.stopPropagation();
-  selectedFile = null;
-  $("fileInput").value = "";
-  hide($("filePreview"));
-  $("fileDropTitle").textContent = "Нажмите, чтобы выбрать";
+  selectedFiles = merged.slice(0, limit);
+  syncFileInput();
+  renderFileList();
   updateSubmitState();
 });
 
 $("btnSubmit")?.addEventListener("click", async () => {
-  if (!selectedFile || !appId) return;
+  if (!selectedFiles.length || !appId) return;
   const btn = $("btnSubmit");
   btn.disabled = true;
   const prev = btn.textContent;
   btn.textContent = "Отправка…";
   try {
-    const data = await apiPostFile(
+    const data = await apiPostFiles(
       `/api/customer/applications/${encodeURIComponent(appId)}/report-paid`,
-      selectedFile
+      selectedFiles
     );
-    selectedFile = null;
+    selectedFiles = [];
     $("fileInput").value = "";
-    hide($("filePreview"));
-    $("fileDropTitle").textContent = "Нажмите, чтобы выбрать";
+    renderFileList();
     renderView(data);
     tg?.HapticFeedback?.notificationOccurred?.("success");
-    tg?.showPopup?.({ message: "Чек отправлен на проверку" }) ||
-      tg?.showAlert?.("Чек отправлен. Менеджер проверит оплату.");
   } catch (e) {
     tg?.showAlert?.(String(e.message || e));
     updateSubmitState();

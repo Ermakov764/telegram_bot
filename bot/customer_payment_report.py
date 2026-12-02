@@ -8,6 +8,7 @@ from aiogram import Bot
 
 from bot.formatting import escape_html
 from bot.payment_receipt_delivery import send_payment_receipt_to_managers
+from bot.payment_receipt_util import make_receipt_bundle, receipt_file_entries
 from bot.storage import ApplicationDraft, store, utc_now_iso
 
 log = logging.getLogger("customer_payment_report")
@@ -86,7 +87,11 @@ async def finalize_payment_report(
     *,
     customer_telegram_id: int,
 ) -> ApplicationDraft:
-    push_payment_receipt_inbox(app, customer_telegram_id=customer_telegram_id, receipt=receipt)
+    entries = receipt_file_entries(receipt)
+    for item in entries:
+        push_payment_receipt_inbox(
+            app, customer_telegram_id=customer_telegram_id, receipt=item
+        )
     await send_payment_receipt_to_managers(bot, app, receipt)
     fresh = store.applications.get(app.id) or app
     await notify_customer_payment_submitted(

@@ -74,6 +74,21 @@ def main() -> None:
     _assert(app3.payment_reject_note, "reject note stored")
     _assert(app3.payment_receipt is None, "receipt cleared on reject")
 
+    from bot.payment_receipt_util import make_receipt_bundle, receipt_file_entries
+
+    bundle = make_receipt_bundle(
+        [
+            {"file_id": "a", "kind": "file", "name": "a.pdf", "size": 10, "at": "t"},
+            {"file_id": "b", "kind": "photo", "name": "b.jpg", "size": 20, "at": "t"},
+        ]
+    )
+    _assert(len(receipt_file_entries(bundle)) == 2, "bundle files")
+    app4 = s.create_application(cust)
+    s.submit_application(app4.id)
+    s.set_quoted(app4.id, 500, payment_requisites="СБП")
+    s.report_payment(app4.id, receipt=bundle)
+    _assert(s.has_open_payment_verify(app4.id), "bundle verify task")
+
     print("OK: payment improvements")
 
 

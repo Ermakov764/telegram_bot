@@ -107,18 +107,20 @@ def application_files(application_id: str) -> list[dict[str, Any]]:
             )
         )
 
-    if isinstance(app.payment_receipt, dict) and app.payment_receipt.get("file_id"):
-        pr = app.payment_receipt
-        add(
-            _file_row(
-                file_id=pr["file_id"],
-                kind=pr.get("kind", "file"),
-                name=str(pr.get("name") or "чек оплаты"),
-                at=str(pr.get("at") or ""),
-                source="receipt",
-                label="payment_receipt",
+    if isinstance(app.payment_receipt, dict):
+        from bot.payment_receipt_util import receipt_file_entries
+
+        for pr in receipt_file_entries(app.payment_receipt):
+            add(
+                _file_row(
+                    file_id=pr["file_id"],
+                    kind=pr.get("kind", "file"),
+                    name=str(pr.get("name") or "чек оплаты"),
+                    at=str(pr.get("at") or ""),
+                    source="receipt",
+                    label="payment_receipt",
+                )
             )
-        )
 
     for m in store.manager_inbox:
         if m.get("application_id") != application_id:

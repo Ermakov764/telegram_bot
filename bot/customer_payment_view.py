@@ -7,6 +7,7 @@ from typing import Any
 from bot.application_status import application_status_key, application_status_label
 from bot.config import settings
 from bot.quote_backfill import backfill_quote_fields
+from bot.payment_receipt_util import receipt_file_entries, receipt_summary_name
 from bot.storage import ApplicationDraft, store
 
 
@@ -44,13 +45,15 @@ def customer_payment_payload(app: ApplicationDraft) -> dict[str, Any]:
         "reject_note": app.payment_reject_note,
         "receipt": (
             {
-                "name": receipt.get("name"),
+                "name": receipt_summary_name(receipt),
                 "kind": receipt.get("kind"),
                 "at": receipt.get("at"),
+                "count": len(receipt_file_entries(receipt)),
             }
             if receipt
             else None
         ),
+        "max_receipt_files": 3,
         "max_file_mb": settings.customer_max_file_mb,
         "quoted_at": app.quoted_at,
     }

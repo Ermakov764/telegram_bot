@@ -11,36 +11,58 @@ from bot.telegram_pace import pace_telegram_api
 from bot.formatting import escape_html
 from bot.forum_topics import ensure_application_forum_topic, forum_enabled
 from bot.keyboards import manager_payment_review_kb
+from bot.payment_receipt_util import receipt_file_entries
 
 log = logging.getLogger("payment_receipt")
 
 
+async def _send_receipt_file(
+    bot: Bot,
+    *,
+    chat_id: int,
+    receipt: dict,
+    caption: str | None,
+    reply_markup,
+    thread_id: int | None = None,
+) -> None:
+    await pace_telegram_api()
+    kwargs: dict = {}
+    if thread_id is not None:
+        kwargs["message_thread_id"] = thread_id
+    if reply_markup is not None:
+        kwargs["reply_markup"] = reply_markup
+    if caption:
+        kwargs["caption"] = caption
+    if receipt["kind"] == "photo":
+        await bot.send_photo(chat_id, receipt["file_id"], **kwargs)
+    else:
+        await bot.send_document(chat_id, receipt["file_id"], **kwargs)
+
+
 async def send_payment_receipt_to_managers(bot: Bot, app, receipt: dict) -> None:
+    files = receipt_file_entries(receipt)
+    if not files:
+        return
     caption = (
-        f"🧾 <b>Чек оплаты</b> · <code>{app.id[:8]}</code>\n"
+        f"<b>Чек оплаты</b> · <code>{app.id[:8]}</code>\n"
         f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:50])}\n"
         f"Клиент tg:<code>{app.customer_telegram_id}</code>\n"
         "<i>Проверьте фактическое поступление денег.</i>"
     )
+    kb = manager_payment_review_kb(app.id)
     delivered_to_forum = False
     if forum_enabled() and await ensure_application_forum_topic(bot, app):
         try:
-            await pace_telegram_api()
-            if receipt["kind"] == "photo":
-                await bot.send_photo(
-                    app.forum_chat_id,
-                    receipt["file_id"],
-                    message_thread_id=app.forum_thread_id,
-                    caption=caption,
-                    reply_markup=manager_payment_review_kb(app.id),
-                )
-            else:
-                await bot.send_document(
-                    app.forum_chat_id,
-                    receipt["file_id"],
-                    message_thread_id=app.forum_thread_id,
-                    caption=caption,
-                    reply_markup=manager_payment_review_kb(app.id),
+            for i, item in enumerate(files):
+                cap = caption if i == 0 else None
+                rm = kb if i == 0 else None
+                await _send_receipt_file(
+                    bot,
+                    chat_id=app.forum_chat_id,
+                    receipt=item,
+                    caption=cap,
+                    reply_markup=rm,
+                    thread_id=app.forum_thread_id,
                 )
             delivered_to_forum = True
         except Exception:
@@ -51,20 +73,15 @@ async def send_payment_receipt_to_managers(bot: Bot, app, receipt: dict) -> None
         if manager_id == app.customer_telegram_id:
             continue
         try:
-            await pace_telegram_api()
-            if receipt["kind"] == "photo":
-                await bot.send_photo(
-                    manager_id,
-                    receipt["file_id"],
-                    caption=caption,
-                    reply_markup=manager_payment_review_kb(app.id),
-                )
-            else:
-                await bot.send_document(
-                    manager_id,
-                    receipt["file_id"],
-                    caption=caption,
-                    reply_markup=manager_payment_review_kb(app.id),
+            for i, item in enumerate(files):
+                cap = caption if i == 0 else None
+                rm = kb if i == 0 else None
+                await _send_receipt_file(
+                    bot,
+                    chat_id=manager_id,
+                    receipt=item,
+                    caption=cap,
+                    reply_markup=rm,
                 )
         except Exception:
             log.exception(

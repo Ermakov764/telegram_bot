@@ -36,6 +36,11 @@ from bot.webapp_auth import (
 )
 from bot.customer_payment_view import customer_payment_payload
 from bot.customer_payment_report import finalize_payment_report, make_receipt_record
+from bot.payment_receipt_util import (
+    make_receipt_bundle,
+    receipt_file_entries,
+    receipt_summary_name,
+)
 from bot.payment_receipt_upload import store_receipt_in_telegram
 from bot.customer_limits import attachment_too_large
 from bot.webapp_inbox import (
@@ -422,9 +427,10 @@ def _app_item(
         "has_forum_topic": bool(entry.get("has_forum_topic") or a.forum_thread_id),
         "created_at": a.created_at or "",
         "customer_telegram_id": a.customer_telegram_id,
-        "payment_receipt_name": (receipt or {}).get("name") or None,
+        "payment_receipt_name": receipt_summary_name(receipt),
         "payment_receipt_file_id": (receipt or {}).get("file_id") if receipt else None,
         "payment_receipt_kind": (receipt or {}).get("kind") if receipt else None,
+        "payment_receipt_count": len(receipt_file_entries(receipt)) if receipt else 0,
         "price_rub": a.price_rub,
         "payment_requisites": (a.payment_requisites or "").strip() or None,
         "attachments_count": len(a.draft_attachments or []),
@@ -1529,7 +1535,8 @@ async def get_customer_payment_view(
 @app.post("/api/customer/applications/{app_id}/report-paid")
 async def post_customer_report_paid(
     app_id: str,
-    file: UploadFile = File(...),
+    file: UploadFile | None = File(None),
+    files: list[UploadFile] = File(default=[]),
     user: WebAppUser = Depends(get_customer_webapp_user),
 ) -> dict:
     app = _resolve_app(app_id)
@@ -1539,31 +1546,44 @@ async def post_customer_report_paid(
         raise HTTPException(400, "Сейчас оплата не ожидается")
     if store.has_open_payment_verify(app.id):
         raise HTTPException(409, "Оплата уже на проверке")
-    raw = await file.read()
-    if not raw:
-        raise HTTPException(400, "Пустой файл")
-    if len(raw) > _MAX_MANAGER_UPLOAD:
-        raise HTTPException(413, f"Файл больше {settings.customer_max_file_mb} МБ")
-    if attachment_too_large(len(raw)):
-        raise HTTPException(413, f"Файл больше {settings.customer_max_file_mb} МБ")
-    filename = (file.filename or "receipt").strip()[:200] or "receipt"
-    mime = resolve_content_mime(
-        raw,
-        (file.content_type or "").split(";", 1)[0].strip(),
-        filename,
-    )
-    as_photo = mime.startswith("image/") and not filename.lower().endswith(".pdf")
+    uploads: list[UploadFile] = []
+    if file is not None:
+        uploads.append(file)
+    uploads.extend(files or [])
+    if not uploads:
+        raise HTTPException(400, "Прикрепите хотя бы один файл")
+    if len(uploads) > 3:
+        raise HTTPException(400, "Не больше 3 файлов за раз")
 
     async def run(bot: Bot) -> dict:
-        file_id, kind = await store_receipt_in_telegram(
-            bot, user.telegram_id, raw, filename, as_photo=as_photo
-        )
-        receipt = make_receipt_record(
-            file_id=file_id,
-            kind=kind,
-            name=filename,
-            size=len(raw),
-        )
+        records: list[dict] = []
+        for up in uploads:
+            raw = await up.read()
+            if not raw:
+                raise HTTPException(400, "Пустой файл")
+            if len(raw) > _MAX_MANAGER_UPLOAD:
+                raise HTTPException(413, f"Файл больше {settings.customer_max_file_mb} МБ")
+            if attachment_too_large(len(raw)):
+                raise HTTPException(413, f"Файл больше {settings.customer_max_file_mb} МБ")
+            filename = (up.filename or "receipt").strip()[:200] or "receipt"
+            mime = resolve_content_mime(
+                raw,
+                (up.content_type or "").split(";", 1)[0].strip(),
+                filename,
+            )
+            as_photo = mime.startswith("image/") and not filename.lower().endswith(".pdf")
+            file_id, kind = await store_receipt_in_telegram(
+                bot, user.telegram_id, raw, filename, as_photo=as_photo
+            )
+            records.append(
+                make_receipt_record(
+                    file_id=file_id,
+                    kind=kind,
+                    name=filename,
+                    size=len(raw),
+                )
+            )
+        receipt = make_receipt_bundle(records)
         updated = store.report_payment(app.id, receipt=receipt)
         if not updated:
             raise HTTPException(409, "Оплата уже на проверке")

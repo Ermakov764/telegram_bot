@@ -82,7 +82,7 @@ let lastMessagesFetchAt = 0;
 let lastLoadAppsAt = 0;
 const LOAD_APPS_MIN_MS = 1200;
 const MSG_FETCH_MIN_MS = 4500;
-const POLL_CHAT_MS = 15000;
+const POLL_CHAT_MS = 8000;
 const fileObjectUrls = new Map();
 const MAX_ATTACH_FILES = 10;
 const MAX_ATTACH_BYTES = 20 * 1024 * 1024;
@@ -2141,8 +2141,10 @@ function renderOrderStrip(app) {
   }
   strip.classList.remove("hidden");
   const desc = (app.description || "").trim();
-  const files =
-    app.attachments_count > 0 ? `${app.attachments_count} в ТЗ` : "нет вложений";
+  const filesLine =
+    app.attachments_count > 0
+      ? `<span class="order-strip__item"><b>В ТЗ</b> ${app.attachments_count} файл(ов)</span>`
+      : "";
   const parts =
     app.parts_count > 1
       ? `<span class="order-strip__item"><b>Частей</b> ${app.parts_count}</span>`
@@ -2154,13 +2156,13 @@ function renderOrderStrip(app) {
       : "";
   const reqShort = (app.payment_requisites || "").trim();
   const reqBlock = reqShort
-    ? `<p class="order-strip__desc muted">💳 ${escapeHtml(reqShort.length > 120 ? `${reqShort.slice(0, 120)}…` : reqShort)}</p>`
+    ? `<p class="order-strip__desc muted">${escapeHtml(reqShort.length > 120 ? `${reqShort.slice(0, 120)}…` : reqShort)}</p>`
     : "";
   strip.innerHTML = `
     <div class="order-strip__grid">
       <span class="order-strip__item"><b>Статус</b> ${escapeHtml(app.status_label)}</span>
       ${price}
-      <span class="order-strip__item"><b>Файлы</b> ${escapeHtml(files)}</span>
+      ${filesLine}
       <span class="order-strip__item"><b>Создана</b> ${escapeHtml(formatTime(app.created_at) || "—")}</span>
       ${wait ? `<span class="order-strip__item order-strip__item--wait"><b>Клиент</b> ${escapeHtml(wait)}</span>` : ""}
       ${parts}
@@ -3220,10 +3222,12 @@ function applySelectedAppUI() {
   }
 
   const locked = !!app.claimed_by_other;
+  const receiptBarActions = $("#receiptBarActions");
   if (locked) {
-    [btnClaim, btnPrice, btnPayOk, btnPayNo, btnRefuse, btnComplete, btnOrderStep, btnSend].forEach(
-      (b) => b?.classList.add("hidden")
+    [btnClaim, btnPrice, btnRefuse, btnComplete, btnOrderStep, btnSend].forEach((b) =>
+      b?.classList.add("hidden")
     );
+    receiptBarActions?.classList.add("hidden");
   }
 
   if (!locked && btnClaim) {
@@ -3241,12 +3245,12 @@ function applySelectedAppUI() {
         : "Изменить сумму или реквизиты до отправки чека"
       : app.act_tip || "Недоступно";
   }
-  if (!locked && btnPayOk) {
-    btnPayOk.classList.toggle("hidden", isOrder || !(app.needs_payment_verify && app.can_act));
+  const showPayActions = !locked && !isOrder && app.needs_payment_verify && app.can_act;
+  if (receiptBarActions) {
+    receiptBarActions.classList.toggle("hidden", !showPayActions);
   }
-  if (!locked && btnPayNo) {
-    btnPayNo.classList.toggle("hidden", isOrder || !(app.needs_payment_verify && app.can_act));
-  }
+  if (btnPayOk) btnPayOk.disabled = !showPayActions;
+  if (btnPayNo) btnPayNo.disabled = !showPayActions;
   if (!locked && btnOrderStep) {
     const showStep = isOrder && app.order_next_action && app.can_act;
     btnOrderStep.classList.toggle("hidden", !showStep);
@@ -3276,7 +3280,9 @@ function applySelectedAppUI() {
   if (receiptBar) {
     if (app.needs_payment_verify && app.payment_receipt_name) {
       if (receiptText) {
-        receiptText.textContent = `🧾 Чек: ${app.payment_receipt_name}`;
+        const n = app.payment_receipt_count || 1;
+        const prefix = n > 1 ? `Чеки (${n}): ` : "Чек: ";
+        receiptText.textContent = `${prefix}${app.payment_receipt_name}`;
       }
       if (receiptAmount) {
         if (app.price_rub > 0) {
@@ -3302,7 +3308,7 @@ function applySelectedAppUI() {
       void refreshReceiptThumb(fileMeta);
       receiptBar.classList.remove("hidden");
     } else if (app.needs_payment_verify) {
-      if (receiptText) receiptText.textContent = "🧾 Ожидается проверка оплаты.";
+      if (receiptText) receiptText.textContent = "Ожидается проверка оплаты.";
       receiptAmount?.classList.add("hidden");
       clearReceiptThumb();
       btnViewReceipt?.classList.add("hidden");
@@ -3466,6 +3472,9 @@ async function loadMessages(appId, { scrollToEnd = true, force = false } = {}) {
   messagesInFlight = run;
   try {
     await run;
+    if (selectedId === appId && !scrollToEnd) {
+      void refreshSelectedApp();
+    }
   } finally {
     if (messagesInFlight === run) messagesInFlight = null;
   }

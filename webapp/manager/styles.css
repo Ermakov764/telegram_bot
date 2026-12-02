@@ -539,6 +539,41 @@ body {
   color: #f5d78e;
 }
 
+.receipt-bar__text {
+  flex: 1 1 160px;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.receipt-bar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  width: 100%;
+  justify-content: flex-end;
+  margin-top: 0.15rem;
+}
+
+@media (min-width: 520px) {
+  .receipt-bar__actions {
+    width: auto;
+    margin-top: 0;
+    margin-left: auto;
+  }
+}
+
+.pill-btn--pay-ok {
+  background: #1b6b38;
+  border: 1px solid #3ecf6e;
+  color: #ffffff;
+}
+
+.pill-btn--pay-no {
+  background: #9b2c2c;
+  border: 1px solid #e85a5a;
+  color: #ffffff;
+}
+
 .receipt-bar__amount {
   font-weight: 700;
   padding: 0.15rem 0.45rem;
