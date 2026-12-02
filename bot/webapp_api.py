@@ -25,7 +25,18 @@ from bot.manager_chat import (
 )
 from bot.storage import store
 from bot.file_download_token import make_file_download_token, verify_file_download_token
-from bot.webapp_auth import WebAppUser, dev_user_from_headers, is_manager, parse_init_data
+from bot.webapp_auth import (
+    WebAppUser,
+    dev_customer_from_headers,
+    dev_user_from_headers,
+    is_customer,
+    is_manager,
+    parse_init_data,
+)
+from bot.customer_payment_view import customer_payment_payload
+from bot.customer_payment_report import finalize_payment_report, make_receipt_record
+from bot.payment_receipt_upload import store_receipt_in_telegram
+from bot.customer_limits import attachment_too_large
 from bot.webapp_inbox import (
     ATTENTION_LABEL,
     action_hint,
@@ -59,6 +70,9 @@ from bot.webapp_order_inbox import (
 )
 
 WEBAPP_DIR = Path(__file__).resolve().parent.parent / "webapp" / "manager"
+CUSTOMER_PAYMENT_DIR = (
+    Path(__file__).resolve().parent.parent / "webapp" / "customer" / "payment"
+)
 
 app = FastAPI(title="Manager WebApp API", docs_url=None, redoc_url=None)
 
@@ -104,6 +118,27 @@ def _init_data_from_request(request: Request) -> str | None:
         or request.headers.get("x-telegram-init-data")
         or request.query_params.get("tgWebAppData")
     )
+
+
+async def get_customer_webapp_user(request: Request) -> WebAppUser:
+    dev = dev_customer_from_headers(dict(request.headers))
+    if dev:
+        return dev
+    init_data = _init_data_from_request(request)
+    if not init_data:
+        raise HTTPException(
+            status_code=401,
+            detail="Нет initData — закройте экран и откройте снова кнопкой «💳 Оплатить» в боте.",
+        )
+    user = parse_init_data(init_data)
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="initData не прошёл проверку — /start в боте и снова «Оплатить».",
+        )
+    if not is_customer(user.telegram_id):
+        raise HTTPException(status_code=403, detail="Доступ только для заказчика.")
+    return user
 
 
 async def get_webapp_user(request: Request) -> WebAppUser:
@@ -258,6 +293,7 @@ class SendMessageIn(BaseModel):
 
 class QuoteIn(BaseModel):
     price_rub: int = Field(gt=0, lt=50_000_000)
+    payment_requisites: str = Field(min_length=3, max_length=2000)
 
 
 class RejectPaymentIn(BaseModel):
@@ -368,6 +404,8 @@ def _app_item(
         "payment_receipt_name": (receipt or {}).get("name") or None,
         "payment_receipt_file_id": (receipt or {}).get("file_id") if receipt else None,
         "payment_receipt_kind": (receipt or {}).get("kind") if receipt else None,
+        "price_rub": a.price_rub,
+        "payment_requisites": (a.payment_requisites or "").strip() or None,
         "attachments_count": len(a.draft_attachments or []),
         "forum_enabled": forum_enabled(),
         "forum_topic_open": topic_is_open(a),
@@ -1003,15 +1041,19 @@ async def post_quote(
         raise HTTPException(403, tip)
     if app.status != "awaiting_price":
         raise HTTPException(400, "Цена уже согласована для этой заявки")
-    updated = store.set_quoted(app.id, body.price_rub)
+    req = body.payment_requisites.strip()
+    updated = store.set_quoted(
+        app.id, body.price_rub, payment_requisites=req
+    )
     if not updated:
         raise HTTPException(400, "Не удалось сохранить цену")
     parts_note = ""
     if updated.parts_count:
         parts_note = f" (~{body.price_rub // updated.parts_count} ₽/часть)"
     thread_line = (
-        f"Согласована цена: {body.price_rub} ₽{parts_note}. "
-        "После перевода приложите скриншот или документ с чеком."
+        f"Согласована цена: {body.price_rub} ₽{parts_note}.\n"
+        f"Реквизиты:\n{req}\n"
+        "Оплата — экран «Оплатить» или чек в боте."
     )
     store.log_manager_out(
         updated.id,
@@ -1026,24 +1068,30 @@ async def post_quote(
         kind="quote",
         application_id=updated.id,
     )
-    text = (
-        f"Цена по «{updated.topic}»:\n"
-        f"<b>{body.price_rub} ₽</b>{parts_note}\n"
-        "После перевода нажмите «Я оплатил — приложить чек».\n"
-        "Потребуется скриншот или документ с чеком."
-    )
+    async def notify_customer(bot: Bot) -> dict:
+        from bot.customer_notify import notify_customer_manager_reply
+
+        await notify_customer_manager_reply(
+            bot,
+            updated,
+            kind="quote",
+            hint=f"{body.price_rub} ₽",
+            manager_id=user.telegram_id,
+        )
+        return {
+            "application_id": updated.id,
+            "status": updated.status,
+            "price_rub": body.price_rub,
+            "payment_requisites": req,
+        }
+
     if settings.bot_token:
-        bot = Bot(token=settings.bot_token)
-        try:
-            await bot.send_message(updated.customer_telegram_id, text)
-        except Exception:
-            pass
-        finally:
-            await bot.session.close()
+        return await _with_bot(notify_customer)
     return {
         "application_id": updated.id,
         "status": updated.status,
         "price_rub": body.price_rub,
+        "payment_requisites": req,
     }
 
 
@@ -1369,6 +1417,93 @@ async def post_forum_open(
     return await _with_bot(run)
 
 
+@app.get("/api/customer/applications/{app_id}/payment")
+async def get_customer_payment_view(
+    app_id: str,
+    user: WebAppUser = Depends(get_customer_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app or app.customer_telegram_id != user.telegram_id:
+        raise HTTPException(404, "Заявка не найдена")
+    return customer_payment_payload(app)
+
+
+@app.post("/api/customer/applications/{app_id}/report-paid")
+async def post_customer_report_paid(
+    app_id: str,
+    file: UploadFile = File(...),
+    user: WebAppUser = Depends(get_customer_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app or app.customer_telegram_id != user.telegram_id:
+        raise HTTPException(404, "Заявка не найдена")
+    if app.status != "awaiting_payment":
+        raise HTTPException(400, "Сейчас оплата не ожидается")
+    if store.has_open_payment_verify(app.id):
+        raise HTTPException(409, "Оплата уже на проверке")
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(400, "Пустой файл")
+    if len(raw) > _MAX_MANAGER_UPLOAD:
+        raise HTTPException(413, f"Файл больше {settings.customer_max_file_mb} МБ")
+    if attachment_too_large(len(raw)):
+        raise HTTPException(413, f"Файл больше {settings.customer_max_file_mb} МБ")
+    filename = (file.filename or "receipt").strip()[:200] or "receipt"
+    mime = resolve_content_mime(
+        raw,
+        (file.content_type or "").split(";", 1)[0].strip(),
+        filename,
+    )
+    as_photo = mime.startswith("image/") and not filename.lower().endswith(".pdf")
+
+    async def run(bot: Bot) -> dict:
+        file_id, kind = await store_receipt_in_telegram(
+            bot, user.telegram_id, raw, filename, as_photo=as_photo
+        )
+        receipt = make_receipt_record(
+            file_id=file_id,
+            kind=kind,
+            name=filename,
+            size=len(raw),
+        )
+        updated = store.report_payment(app.id, receipt=receipt)
+        if not updated:
+            raise HTTPException(409, "Оплата уже на проверке")
+        await finalize_payment_report(
+            bot, updated, receipt, customer_telegram_id=user.telegram_id
+        )
+        fresh = store.applications.get(app.id) or updated
+        return customer_payment_payload(fresh)
+
+    return await _with_bot(run)
+
+
+@app.get("/customer/payment", response_class=HTMLResponse)
+async def customer_payment_index() -> HTMLResponse:
+    index = CUSTOMER_PAYMENT_DIR / "index.html"
+    if not index.exists():
+        raise HTTPException(404, "customer payment webapp not built")
+    html = index.read_text(encoding="utf-8")
+    try:
+        build = int((CUSTOMER_PAYMENT_DIR / "app.js").stat().st_mtime)
+    except OSError:
+        build = 0
+    html = html.replace("?v=__BUILD__", f"?v={build}")
+    if settings.webapp_dev_bypass:
+        for uid, role in store.roles.items():
+            if role == "customer":
+                html = html.replace(
+                    "</head>",
+                    f'  <meta name="dev-customer-id" content="{uid}" />\n  </head>',
+                    1,
+                )
+                break
+    return HTMLResponse(
+        html,
+        headers={"Cache-Control": "no-store, must-revalidate", "Pragma": "no-cache"},
+    )
+
+
 @app.get("/")
 async def manager_index() -> HTMLResponse:
     index = WEBAPP_DIR / "index.html"
@@ -1395,3 +1530,9 @@ async def manager_index() -> HTMLResponse:
 
 if WEBAPP_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=WEBAPP_DIR), name="static")
+if CUSTOMER_PAYMENT_DIR.is_dir():
+    app.mount(
+        "/static/customer",
+        StaticFiles(directory=CUSTOMER_PAYMENT_DIR),
+        name="customer_static",
+    )

@@ -25,6 +25,7 @@ class ManagerQuote(StatesGroup):
     app_id = State()
     customer_id = State()
     price = State()
+    requisites = State()
 
 
 class ManagerChatRoom(StatesGroup):

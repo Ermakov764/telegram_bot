@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Оплата заявки</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <link rel="stylesheet" href="/static/customer/styles.css?v=__BUILD__" />
+  </head>
+  <body>
+    <div id="loader" class="loader">Загрузка…</div>
+    <main id="app" class="shell hidden">
+      <header class="head">
+        <p class="eyebrow">Оплата заявки</p>
+        <h1 id="appTitle">—</h1>
+        <p class="muted" id="appMeta"></p>
+      </header>
+
+      <div id="bannerReject" class="banner banner--warn hidden"></div>
+      <div id="bannerPending" class="banner banner--ok hidden">
+        Менеджер проверяет оплату. Повторная отправка не нужна.
+      </div>
+      <div id="bannerBlocked" class="banner banner--muted hidden"></div>
+
+      <section class="card">
+        <div class="row-between">
+          <span class="label">К оплате</span>
+        </div>
+        <p class="price" id="priceRub">—</p>
+        <p class="muted small" id="partsHint"></p>
+      </section>
+
+      <section class="card">
+        <div class="row-between">
+          <span class="label">Реквизиты</span>
+          <button type="button" class="ghost-btn" id="btnCopyReq">Копировать</button>
+        </div>
+        <pre class="requisites" id="requisites"></pre>
+        <p class="muted small">
+          В комментарии к переводу укажите: <code id="transferHint">—</code>
+        </p>
+      </section>
+
+      <section class="card" id="receiptSection">
+        <span class="label">Чек об оплате <span class="req">*</span></span>
+        <input type="file" id="fileInput" accept="image/*,application/pdf" class="hidden" />
+        <button type="button" class="pill-btn pill-btn--secondary" id="btnPickFile">
+          Выбрать фото или PDF
+        </button>
+        <p class="file-hint muted small" id="fileHint">
+          До <span id="maxMb">20</span> МБ
+        </p>
+        <div id="filePreview" class="file-preview hidden">
+          <span id="fileName"></span>
+          <button type="button" class="link-btn" id="btnClearFile">Удалить</button>
+        </div>
+      </section>
+
+      <p class="muted small note">
+        Переведите сумму по реквизитам, приложите чек и отправьте на проверку.
+      </p>
+
+      <button type="button" class="pill-btn pill-btn--primary" id="btnSubmit" disabled>
+        Я оплатил — отправить на проверку
+      </button>
+      <button type="button" class="ghost-btn full" id="btnClose">Закрыть</button>
+    </main>
+    <p id="error" class="error hidden"></p>
+    <script src="/static/customer/app.js?v=__BUILD__"></script>
+  </body>
+</html>

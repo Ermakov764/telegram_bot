@@ -27,7 +27,8 @@ def main() -> None:
     s.submit_application(app.id)
     ok, _ = s.claim_application(app.id, mgr)
     _assert(ok, "claim failed")
-    app = s.set_quoted(app.id, 3000)
+    app = s.set_quoted(app.id, 3000, payment_requisites="СБП +79990000000")
+    _assert(app.price_rub == 3000, "price stored")
     _assert(app and app.status == "awaiting_payment", "awaiting_payment")
     _assert(
         s.application_claimed_by(app.id) == mgr,
@@ -66,13 +67,15 @@ def main() -> None:
     app2.topic = "Тема2"
     s.submit_application(app2.id)
     s.claim_application(app2.id, mgr)
-    app2 = s.set_quoted(app2.id, 1000)
+    app2 = s.set_quoted(app2.id, 1000, payment_requisites="Карта 4111…")
+    _assert(app2.payment_reject_note is None, "no reject note on quote")
     receipt2 = {"file_id": "receipt-2", "kind": "file", "name": "чек.pdf"}
     s.report_payment(app2.id, receipt=receipt2)
     app2, err = s.reject_payment(app2.id, manager_id=mgr)
     _assert(err is None and app2 and app2.status == "awaiting_payment", "reject status")
     _assert(not s.has_open_payment_verify(app2.id), "task closed after reject")
     _assert(app2.payment_receipt is None, "rejected receipt cleared")
+    _assert(bool(app2.payment_reject_note), "reject note for customer UI")
     inbox = s.customer_inbox.get(cust, [])
     _assert(any("не подтверждена" in (m.get("text") or "").lower() for m in inbox), "customer msg")
 

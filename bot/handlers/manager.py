@@ -790,7 +790,46 @@ async def quote_send(message: Message, state: FSMContext) -> None:
         await message.answer("Цена уже согласована или статус изменился.")
         await state.clear()
         return
-    app = store.set_quoted(data["app_id"], price)
+    await state.update_data(price_rub=price)
+    await state.set_state(ManagerQuote.requisites)
+    await message.answer(
+        "Теперь отправьте <b>реквизиты для перевода</b> одним сообщением "
+        "(СБП, карта, счёт, комментарий к переводу).\n/cancel — отмена."
+    )
+    return
+
+
+@router.message(ManagerQuote.requisites)
+async def quote_requisites(message: Message, state: FSMContext) -> None:
+    if not _is_manager(message.from_user.id):  # type: ignore[union-attr]
+        return
+    requisites = (message.text or "").strip()
+    if len(requisites) < 3:
+        await message.answer("Реквизиты слишком короткие — укажите СБП/карту/счёт.")
+        return
+    if len(requisites) > 2000:
+        await message.answer("Сократите реквизиты до 2000 символов.")
+        return
+    data = await state.get_data()
+    price = int(data.get("price_rub") or 0)
+    if price <= 0:
+        await state.clear()
+        await message.answer("Сессия сброшена — начните ввод цены заново.")
+        return
+    ok, tip = store.manager_may_act_on_application(
+        data["app_id"], message.from_user.id  # type: ignore[union-attr]
+    )
+    if not ok:
+        await message.answer(tip)
+        return
+    cur_app = store.applications.get(data["app_id"])
+    if not cur_app or cur_app.status != "awaiting_price":
+        await message.answer("Цена уже согласована или статус изменился.")
+        await state.clear()
+        return
+    app = store.set_quoted(
+        data["app_id"], price, payment_requisites=requisites
+    )
     if not app:
         await state.clear()
         await message.answer("Заявка не найдена")
@@ -800,15 +839,16 @@ async def quote_send(message: Message, state: FSMContext) -> None:
     if app.parts_count:
         per = price // app.parts_count
         parts_note = f" (~{per} ₽/часть)"
-    text = (
-        f"Цена по «{app.topic}»:\n"
-        f"<b>{price} ₽</b>{parts_note}\n"
-        "После перевода нажмите «Я оплатил — приложить чек».\n"
-        "Потребуется скриншот или документ с чеком."
+    from bot.customer_payment_webapp import (
+        customer_quote_message_html,
+        customer_quote_notify_kb,
     )
+
+    text = customer_quote_message_html(app.topic, price, parts_note=parts_note)
     thread_line = (
-        f"Согласована цена: {price} ₽{parts_note}. "
-        "После перевода приложите скриншот или документ с чеком."
+        f"Согласована цена: {price} ₽{parts_note}.\n"
+        f"Реквизиты:\n{requisites}\n"
+        "Оплата — экран «Оплатить» или чек в боте."
     )
     store.log_manager_out(
         app.id,

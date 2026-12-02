@@ -89,7 +89,6 @@ from bot.keyboards import (
     confirm_application_kb,
     draft_flow_cancel_kb,
     manager_open_kb,
-    manager_payment_review_kb,
     parts_count_kb,
     submit_success_kb,
     work_types_kb,
@@ -1395,11 +1394,22 @@ async def customer_pay_requisites(callback: CallbackQuery) -> None:
         await callback.answer("Не найдено", show_alert=True)
         return
     await callback.answer()
+    price_line = ""
+    if app.price_rub:
+        price_line = f"\n<b>К оплате:</b> {app.price_rub} ₽"
+    req = (app.payment_requisites or "").strip()
+    if req:
+        req_block = f"\n\n<b>Реквизиты:</b>\n{escape_html(req)}"
+    else:
+        req_block = (
+            "\n\n<i>Реквизиты пока не выставлены — напишите менеджеру "
+            "или дождитесь обновления карточки.</i>"
+        )
     await callback.message.answer(  # type: ignore[union-attr]
         f"💳 <b>Оплата</b> · <code>{app.id[:8]}</code>\n"
-        f"{escape_html(app.topic[:60])}\n\n"
-        "Тест: реквизиты пришлёт менеджер в диалоге или здесь будет СБП/счёт (§10.8).\n"
-        "После перевода нажмите <b>✅ Я оплатил</b> и приложите чек."
+        f"{escape_html(app.topic[:60])}{price_line}{req_block}\n\n"
+        "После перевода приложите чек кнопкой "
+        "<b>✅ Я оплатил — приложить чек</b>."
     )
 
 
@@ -1472,65 +1482,6 @@ async def customer_payment_receipt_cancel(
         )
 
 
-async def _send_payment_receipt_to_managers(message: Message, app, receipt: dict) -> None:
-    caption = (
-        f"🧾 <b>Чек оплаты</b> · <code>{app.id[:8]}</code>\n"
-        f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:50])}\n"
-        f"Клиент tg:<code>{app.customer_telegram_id}</code>\n"
-        "<i>Проверьте фактическое поступление денег.</i>"
-    )
-    delivered_to_forum = False
-    if forum_enabled() and await ensure_application_forum_topic(message.bot, app):
-        try:
-            await pace_telegram_api()
-            if receipt["kind"] == "photo":
-                await message.bot.send_photo(
-                    app.forum_chat_id,
-                    receipt["file_id"],
-                    message_thread_id=app.forum_thread_id,
-                    caption=caption,
-                    reply_markup=manager_payment_review_kb(app.id),
-                )
-            else:
-                await message.bot.send_document(
-                    app.forum_chat_id,
-                    receipt["file_id"],
-                    message_thread_id=app.forum_thread_id,
-                    caption=caption,
-                    reply_markup=manager_payment_review_kb(app.id),
-                )
-            delivered_to_forum = True
-        except Exception:
-            log.exception("payment receipt forum delivery app=%s", app.id[:8])
-    if delivered_to_forum:
-        return
-    for manager_id in settings.manager_ids():
-        if manager_id == app.customer_telegram_id:
-            continue
-        try:
-            await pace_telegram_api()
-            if receipt["kind"] == "photo":
-                await message.bot.send_photo(
-                    manager_id,
-                    receipt["file_id"],
-                    caption=caption,
-                    reply_markup=manager_payment_review_kb(app.id),
-                )
-            else:
-                await message.bot.send_document(
-                    manager_id,
-                    receipt["file_id"],
-                    caption=caption,
-                    reply_markup=manager_payment_review_kb(app.id),
-                )
-        except Exception:
-            log.exception(
-                "payment receipt manager delivery app=%s manager=%s",
-                app.id[:8],
-                manager_id,
-            )
-
-
 @router.message(PaymentReceipt.waiting_file, F.media_group_id)
 async def customer_payment_receipt_album(message: Message) -> None:
     await message.answer(
@@ -1570,24 +1521,10 @@ async def customer_payment_receipt(message: Message, state: FSMContext) -> None:
         await state.clear()
         await message.answer("Оплата уже передана на проверку.")
         return
-    store.manager_inbox.append(
-        {
-            "type": "message",
-            "from_role": "customer",
-            "from_telegram_id": uid,
-            "text": f"Чек оплаты: {receipt['name']}",
-            "application_id": app.id,
-            "work_type": app.work_type_name,
-            "topic": app.topic,
-            "at": receipt["at"],
-            "content_kind": receipt["kind"],
-            "file_id": receipt["file_id"],
-            "label": "payment_receipt",
-        }
-    )
-    store.save()
+    from bot.customer_payment_report import finalize_payment_report
+
     await state.clear()
-    await _send_payment_receipt_to_managers(message, app, receipt)
+    await finalize_payment_report(message.bot, app, receipt, customer_telegram_id=uid)
     await refresh_customer_main_menu_keyboard(
         message.bot, message.chat.id, uid, force=True
     )

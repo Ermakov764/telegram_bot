@@ -40,6 +40,10 @@ class ApplicationDraft:
     customer_notify_message_id: int | None = None
     draft_attachments: list[dict[str, Any]] = field(default_factory=list)
     payment_receipt: dict[str, Any] | None = None
+    price_rub: int | None = None
+    payment_requisites: str = ""
+    quoted_at: str | None = None
+    payment_reject_note: str | None = None
 
 
 @dataclass
@@ -749,7 +753,9 @@ class MemoryStore:
         if not receipt.get("file_id") or receipt.get("kind") not in ("file", "photo"):
             return None
         app.payment_receipt = dict(receipt)
+        app.payment_reject_note = None
         self.upsert_payment_verify_task(app_id)
+        self.save()
         return app
 
     def confirm_payment(
@@ -792,6 +798,7 @@ class MemoryStore:
         body = note.strip() or (
             "Оплата не подтверждена. Проверьте реквизиты или напишите менеджеру."
         )
+        app.payment_reject_note = body[:500]
         store_line = f"Менеджер: оплата не подтверждена. {body}"
         self.log_manager_out(
             app_id,
@@ -1681,11 +1688,21 @@ class MemoryStore:
         items.sort(key=lambda x: x.get("sort_at") or "", reverse=True)
         return items
 
-    def set_quoted(self, app_id: str, price_rub: int) -> ApplicationDraft | None:
+    def set_quoted(
+        self,
+        app_id: str,
+        price_rub: int,
+        *,
+        payment_requisites: str = "",
+    ) -> ApplicationDraft | None:
         app = self.applications.get(app_id)
         if not app:
             return None
         app.status = "awaiting_payment"
+        app.price_rub = int(price_rub)
+        app.payment_requisites = (payment_requisites or "").strip()[:2000]
+        app.quoted_at = utc_now_iso()
+        app.payment_reject_note = None
         self.complete_tasks(app_id, task_types={"quote"})
         self.save()
         return app

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from bot.customer_payment_webapp import customer_payment_webapp_button
 from bot.customer_screen_kind import (
     message_is_customer_application_card,
     message_is_customer_chat_panel,
@@ -427,21 +428,25 @@ def customer_app_kb(app_id: str) -> InlineKeyboardMarkup:
         and app.status == "awaiting_payment"
         and not store.has_open_payment_verify(app.id)
     ):
-        rows.extend(
-            [
+        pay_web = customer_payment_webapp_button(app.id)
+        if pay_web:
+            rows.append([pay_web])
+        else:
+            rows.extend(
                 [
-                    InlineKeyboardButton(
-                        text="💳 Реквизиты", callback_data=f"cust:pay:req:{p}"
-                    )
+                    [
+                        InlineKeyboardButton(
+                            text="💳 Реквизиты", callback_data=f"cust:pay:req:{p}"
+                        )
+                    ],
+                    [
+                        InlineKeyboardButton(
+                            text="✅ Я оплатил — приложить чек",
+                            callback_data=f"cust:pay:ok:{p}",
+                        )
+                    ],
                 ],
-                [
-                    InlineKeyboardButton(
-                        text="✅ Я оплатил — приложить чек",
-                        callback_data=f"cust:pay:ok:{p}",
-                    )
-                ],
-            ],
-        )
+            )
     rows.append(
         [InlineKeyboardButton(text="← Мои заявки", callback_data="cust:list:active:0")]
     )

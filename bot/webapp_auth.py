@@ -37,6 +37,10 @@ def is_manager(user_id: int) -> bool:
     return user_id in settings.manager_ids()
 
 
+def is_customer(user_id: int) -> bool:
+    return store.get_role(user_id) == "customer"
+
+
 def dev_user_from_headers(headers: dict[str, str]) -> WebAppUser | None:
     if not settings.webapp_dev_bypass:
         return None
@@ -45,5 +49,17 @@ def dev_user_from_headers(headers: dict[str, str]) -> WebAppUser | None:
         return None
     uid = int(raw)
     if not is_manager(uid):
+        return None
+    return WebAppUser(telegram_id=uid, username="dev")
+
+
+def dev_customer_from_headers(headers: dict[str, str]) -> WebAppUser | None:
+    if not settings.webapp_dev_bypass:
+        return None
+    raw = headers.get("x-dev-customer-id", "").strip()
+    if not raw.isdigit():
+        return None
+    uid = int(raw)
+    if store.get_role(uid) == "manager" and uid in settings.manager_ids():
         return None
     return WebAppUser(telegram_id=uid, username="dev")

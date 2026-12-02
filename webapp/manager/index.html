@@ -223,6 +223,14 @@
         <h2>Цена по заявке</h2>
         <p class="muted" id="priceAppHint"></p>
         <input type="number" id="priceInput" min="1" step="1" placeholder="3000" required />
+        <label class="muted" for="requisitesInput">Реквизиты для перевода</label>
+        <textarea
+          id="requisitesInput"
+          rows="5"
+          maxlength="2000"
+          placeholder="СБП, номер карты, банк, ФИО, комментарий к переводу…"
+          required
+        ></textarea>
         <div class="dialog__actions">
           <button type="button" class="ghost-btn" id="priceCancel">Отмена</button>
           <button type="submit" class="pill-btn">Сохранить</button>

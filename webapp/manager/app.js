@@ -3915,15 +3915,21 @@ $("#priceCancel")?.addEventListener("click", () => priceDialog.close());
 $("#priceForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const price = parseInt($("#priceInput").value, 10);
+  const payment_requisites = ($("#requisitesInput")?.value || "").trim();
   if (!selectedId || !price) return;
+  if (payment_requisites.length < 3) {
+    toast("Укажите реквизиты для перевода");
+    return;
+  }
   setBusy(true);
   try {
     await api(`/api/manager/applications/${selectedId}/quote`, {
       method: "POST",
-      body: JSON.stringify({ price_rub: price }),
+      body: JSON.stringify({ price_rub: price, payment_requisites }),
     });
     priceDialog.close();
     $("#priceInput").value = "";
+    if ($("#requisitesInput")) $("#requisitesInput").value = "";
     toast("Цена отправлена клиенту");
     await loadApps();
     await refreshSelectedApp();
