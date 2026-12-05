@@ -3,7 +3,6 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     KeyboardButton,
     ReplyKeyboardMarkup,
-    WebAppInfo,
 )
 
 from bot.config import settings
@@ -46,7 +45,7 @@ def main_menu_kb(role: str, *, customer_unread: int = 0) -> ReplyKeyboardMarkup:
         pub = (settings.webapp_public_url or "").strip().rstrip("/")
         if pub:
             rows.append(
-                [KeyboardButton(text="📱 Панель", web_app=WebAppInfo(url=pub))]
+                [KeyboardButton(text="📱 Панель")]
             )
         rows.append([KeyboardButton(text="Сменить роль")])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)

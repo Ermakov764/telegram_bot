@@ -4,7 +4,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
 
 log = logging.getLogger("manager")
 
@@ -182,8 +182,10 @@ async def mgr_webapp_panel_hint(message: Message) -> None:
     pub = (settings.webapp_public_url or "").strip().rstrip("/")
     if pub:
         await message.answer(
-            f"Панель: <code>{escape_html(pub)}</code>\n"
-            "Если окно не открылось — нажмите кнопку «📱 Панель» внизу (Web App).",
+            "Откройте панель кнопкой под этим сообщением:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="📱 Открыть панель", web_app=WebAppInfo(url=pub))
+            ]]),
         )
         return
     await message.answer(
