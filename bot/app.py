@@ -3,9 +3,9 @@ import fcntl
 import logging
 from pathlib import Path
 
-from aiogram import Bot, Dispatcher
-from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ParseMode
+from aiogram import Dispatcher
+
+from bot.bot_client import make_bot
 from aiogram.fsm.storage.memory import MemoryStorage
 
 from bot.config import settings
@@ -50,10 +50,7 @@ async def main() -> None:
         raise SystemExit(
             "Задайте BOT_TOKEN в .env (скопируйте из .env.example). Токен: @BotFather"
         )
-    bot = Bot(
-        token=settings.bot_token,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
-    )
+    bot = make_bot(settings.bot_token)
     dp = Dispatcher(storage=MemoryStorage())
     for r in routers:
         dp.include_router(r)

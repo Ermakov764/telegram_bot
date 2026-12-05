@@ -73,6 +73,11 @@ def main() -> None:
     _assert(err is None, f"reject: {err}")
     _assert(app3.payment_reject_note, "reject note stored")
     _assert(app3.payment_receipt is None, "receipt cleared on reject")
+    from bot.payment_reject_followup import repeat_payment_thread_line
+
+    repeat = repeat_payment_thread_line(app3, reject_note=app3.payment_reject_note or "")
+    _assert(repeat and "Повторная форма" in repeat, "repeat payment line")
+    _assert("1000" in repeat, "repeat price in line")
 
     from bot.payment_receipt_util import make_receipt_bundle, receipt_file_entries
 

@@ -50,12 +50,171 @@ function initTelegramViewport() {
     document.documentElement.style.setProperty("--border", "#ddd");
     document.documentElement.style.setProperty("--muted", "#666");
   }
-  if (tg.themeParams?.bg_color) {
-    document.body.style.background = tg.themeParams.bg_color;
+  const themeBg = (tg.themeParams?.bg_color || "").trim();
+  const opaqueBg =
+    themeBg && !/^#([0-9a-f]{6})00$/i.test(themeBg) && !/^#([0-9a-f]{3})0$/i.test(themeBg)
+      ? themeBg
+      : getComputedStyle(document.documentElement).getPropertyValue("--bg").trim() ||
+        "#0f0f14";
+  document.documentElement.style.background = opaqueBg;
+  document.body.style.background = opaqueBg;
+  try {
+    tg.setBackgroundColor?.(opaqueBg);
+    tg.setHeaderColor?.(opaqueBg);
+  } catch {
+    /* older clients */
   }
 }
 
 initTelegramViewport();
+
+function anyDialogOpen() {
+  return !!document.querySelector("dialog[open]");
+}
+
+function focusDialogField(selector) {
+  const el = $(selector);
+  if (!el) return;
+  const focus = () => {
+    try {
+      el.focus({ preventScroll: true });
+    } catch {
+      el.focus();
+    }
+  };
+  requestAnimationFrame(() => {
+    focus();
+    requestAnimationFrame(focus);
+  });
+}
+
+function initModalDialogInputs() {
+  for (const dlg of document.querySelectorAll("dialog")) {
+    dlg.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (!dlg.open) return;
+        const field = e.target.closest(
+          "input:not([type=hidden]):not([disabled]), textarea:not([disabled]), select:not([disabled])"
+        );
+        if (field && dlg.contains(field)) field.focus();
+      },
+      true
+    );
+  }
+}
+
+function insertTextAtCursor(field, text) {
+  if (!field || text == null) return;
+  const val = field.value || "";
+  const start = typeof field.selectionStart === "number" ? field.selectionStart : val.length;
+  const end = typeof field.selectionEnd === "number" ? field.selectionEnd : val.length;
+  field.value = val.slice(0, start) + text + val.slice(end);
+  const pos = start + text.length;
+  try {
+    field.setSelectionRange(pos, pos);
+  } catch {
+    /* ignore */
+  }
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function initDialogPasteTextFirst() {
+  document.addEventListener(
+    "paste",
+    (e) => {
+      if (!anyDialogOpen()) return;
+      const field = e.target.closest(
+        "dialog[open] textarea, dialog[open] input:not([type=hidden]):not([type=file]):not([type=checkbox]):not([type=radio])"
+      );
+      if (!field) return;
+      const text = (e.clipboardData?.getData("text/plain") || "").replace(/\r\n/g, "\n");
+      if (!text) return;
+      e.preventDefault();
+      e.stopPropagation();
+      insertTextAtCursor(field, text);
+    },
+    true
+  );
+}
+
+function loadComposerDrafts() {
+  try {
+    const raw = localStorage.getItem(DRAFTS_KEY);
+    composerDrafts = raw ? JSON.parse(raw) : {};
+  } catch {
+    composerDrafts = {};
+  }
+}
+
+function saveComposerDrafts() {
+  try {
+    localStorage.setItem(DRAFTS_KEY, JSON.stringify(composerDrafts));
+  } catch {
+    /* ignore */
+  }
+}
+
+function persistComposerDraft() {
+  if (!selectedId || !input) return;
+  const text = input.value;
+  if (!text.trim()) {
+    delete composerDrafts[selectedId];
+  } else {
+    composerDrafts[selectedId] = text;
+  }
+  saveComposerDrafts();
+}
+
+function scheduleComposerDraftSave() {
+  if (draftSaveTimer) clearTimeout(draftSaveTimer);
+  draftSaveTimer = setTimeout(() => {
+    draftSaveTimer = null;
+    persistComposerDraft();
+  }, 250);
+}
+
+function restoreComposerDraft(appId) {
+  if (!input) return;
+  const draft = appId ? composerDrafts[appId] : "";
+  input.value = typeof draft === "string" ? draft : "";
+  syncComposer();
+}
+
+function clearComposerDraft(appId) {
+  if (!appId) return;
+  delete composerDrafts[appId];
+  saveComposerDrafts();
+}
+
+function clientMessageStats(msgs) {
+  let count = 0;
+  let lastAt = "";
+  for (const m of msgs || []) {
+    if (m.who !== "client" || m.is_system) continue;
+    count += 1;
+    if (m.at) lastAt = m.at;
+  }
+  return { count, lastAt };
+}
+
+function onIncomingClientMessages(appId, stats, { isInitial } = {}) {
+  const prev = clientMsgStats[appId];
+  clientMsgStats[appId] = stats;
+  if (isInitial || !prev || (prev.count === 0 && !prev.lastAt)) return;
+  const grew =
+    stats.count > prev.count || (stats.lastAt && prev.lastAt && stats.lastAt > prev.lastAt);
+  if (!grew) return;
+  void loadApps({ force: true });
+  const app = applications.find((x) => x.id === appId);
+  const short = (app?.id_short || appId || "").slice(0, 8);
+  if (appId !== selectedId) {
+    toast(`Новое от клиента · ${short}`, 3200);
+  } else {
+    toast("Новое сообщение клиента", 1800);
+  }
+  if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+}
 
 let applications = [];
 let counts = { new: 0, mine: 0, attention: 0 };
@@ -65,6 +224,12 @@ let managerId = null;
 let readMap = {};
 let pollFailStreak = 0;
 const PREFS_KEY = "mgr_panel_prefs_v1";
+const DRAFTS_KEY = "mgr_composer_drafts_v1";
+let composerDrafts = {};
+let clientMsgStats = {};
+let threadMessagesCache = [];
+let threadSearchQuery = "";
+let draftSaveTimer = null;
 let selectedId = null;
 let pollTimer = null;
 let devManagerId = null;
@@ -72,6 +237,12 @@ let toastTimer = null;
 let listQuery = "";
 let listFilter = "all";
 let paymentRequisitesTemplate = "";
+let requisitesTemplates = [];
+let editingReqTemplateId = null;
+let lastInsertedTemplateId = null;
+let messageTemplates = [];
+let lastMessageTemplateId = null;
+let editingMessageTemplateId = null;
 let crossScopeSearch = false;
 let loadAppsInFlight = null;
 let loadAppsQueued = false;
@@ -1270,11 +1441,103 @@ function mediaCaptionOnly(text) {
 function isSystemMessage(m) {
   return (
     m.is_system ||
+    m.content_kind === "payment_reject" ||
     (m.who === "manager" &&
       m.label === "цена") ||
     (m.who === "manager" &&
       /оплата подтверждена|оплата не подтверждена|согласована цена/i.test(m.text || ""))
   );
+}
+
+function highlightSearchInHtml(html, query) {
+  const q = (query || "").trim();
+  if (!q || q.length < 2) return html;
+  const low = q.toLowerCase();
+  const root = document.createElement("div");
+  root.innerHTML = html;
+  const walk = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.textContent || "";
+      const idx = text.toLowerCase().indexOf(low);
+      if (idx === -1) return;
+      const before = text.slice(0, idx);
+      const hit = text.slice(idx, idx + q.length);
+      const after = text.slice(idx + q.length);
+      const frag = document.createDocumentFragment();
+      if (before) frag.appendChild(document.createTextNode(before));
+      const mark = document.createElement("mark");
+      mark.textContent = hit;
+      frag.appendChild(mark);
+      if (after) frag.appendChild(document.createTextNode(after));
+      node.parentNode?.replaceChild(frag, node);
+      return;
+    }
+    const kids = [...node.childNodes];
+    for (const ch of kids) walk(ch);
+  };
+  walk(root);
+  return root.innerHTML;
+}
+
+function applyThreadSearchFilter() {
+  const q = (threadSearchQuery || "").trim().toLowerCase();
+  const meta = $("#chatThreadSearchMeta");
+  if (!q || q.length < 2) {
+    thread?.querySelectorAll(".msg, .msg-event, .msg-day, .msg-album").forEach((el) => {
+      el.classList.remove("msg--search-hide");
+    });
+    if (meta) meta.textContent = "";
+    return;
+  }
+  let hits = 0;
+  thread?.querySelectorAll(".msg, .msg-event, .msg-album").forEach((el) => {
+    const text = (el.textContent || "").toLowerCase();
+    const ok = text.includes(q);
+    el.classList.toggle("msg--search-hide", !ok);
+    if (ok) hits += 1;
+  });
+  thread?.querySelectorAll(".msg-day").forEach((el) => {
+    let sib = el.nextElementSibling;
+    let any = false;
+    while (sib && !sib.classList.contains("msg-day")) {
+      if (
+        sib.classList.contains("msg") ||
+        sib.classList.contains("msg-event") ||
+        sib.classList.contains("msg-album")
+      ) {
+        if (!sib.classList.contains("msg--search-hide")) any = true;
+      }
+      sib = sib.nextElementSibling;
+    }
+    el.classList.toggle("msg--search-hide", !any);
+  });
+  if (meta) meta.textContent = hits ? `Найдено: ${hits}` : "Ничего не найдено";
+}
+
+function renderPaymentRejectJournal(app) {
+  const box = $("#paymentRejectJournal");
+  if (!box) return;
+  const hist = app?.payment_reject_history || [];
+  if (!hist.length) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  const rows = [...hist]
+    .reverse()
+    .map((h) => {
+      const when = formatTime(h.at) || "—";
+      const client = (h.customer_text || h.note || "").trim();
+      const note = (h.note || client).trim();
+      return `<li><b>${escapeHtml(when)}</b> — клиенту: «${escapeHtml(client.slice(0, 200))}»${
+        note && note !== client
+          ? `<br><span class="muted">Заметка: ${escapeHtml(note.slice(0, 200))}</span>`
+          : ""
+      }</li>`;
+    })
+    .join("");
+  box.innerHTML = `<h3>Отклонения оплаты</h3><ul>${rows}</ul>`;
 }
 
 function fileMetaFromMessage(m) {
@@ -1739,6 +2002,7 @@ let lastClipboardPasteAt = 0;
 async function pasteFromSystemClipboard() {
   const now = Date.now();
   if (now - lastClipboardPasteAt < 350) return false;
+  if (anyDialogOpen()) return false;
   if (!document.body.classList.contains("chat-open")) return false;
   if (!canAcceptDroppedFiles()) {
     toast("Возьмите заявку в работу, чтобы вставлять файлы", 2800);
@@ -1793,6 +2057,7 @@ async function pasteFromSystemClipboard() {
 
 function initComposerPaste() {
   const onPaste = async (e) => {
+    if (anyDialogOpen()) return;
     if (!document.body.classList.contains("chat-open")) return;
     if (interceptLocalPathPaste(e)) return;
     if (!canAcceptDroppedFiles()) return;
@@ -2042,6 +2307,8 @@ function updateSearchMeta(shown, total) {
 }
 
 function goBackToAppList() {
+  persistComposerDraft();
+  setChatSearchOpen(false);
   document.body.classList.remove("chat-open");
   selectedId = null;
   clearPendingAttachment();
@@ -2195,6 +2462,17 @@ function renderAppDetails(app) {
   const descBlock = desc
     ? `<dt>Описание</dt><dd>${escapeHtml(desc)}</dd>`
     : "<dd class='muted'>Описание не указано.</dd>";
+  const rejectHist = (app.payment_reject_history || [])
+    .slice(-5)
+    .reverse()
+  .map(
+      (h) =>
+        `<li>${formatTime(h.at) || "—"}: «${escapeHtml((h.customer_text || h.note || "").slice(0, 160))}»</li>`
+    )
+    .join("");
+  const rejectBlock = rejectHist
+    ? `<dt>Отклонения оплаты</dt><dd><ul class="muted">${rejectHist}</ul></dd>`
+    : "";
   const fullId = app.id || app.id_short;
   appDetailsBody.innerHTML = `
     <dl>
@@ -2205,6 +2483,7 @@ function renderAppDetails(app) {
       ${payReq}
       ${parts}
       ${descBlock}
+      ${rejectBlock}
     </dl>
     <div class="copy-row">
       <button type="button" class="link-btn" data-copy="${escapeHtml(fullId)}">ID</button>
@@ -2243,7 +2522,7 @@ function filePreviewKind(name, kind) {
   if (kind === "photo" || /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(lower)) {
     return "image";
   }
-  if (/\.pdf$/i.test(lower)) return "pdf";
+  if (/\.pdf(\b|$)/i.test(lower) || lower.includes(".pdf")) return "pdf";
   if (/\.docx$/i.test(lower)) return "docx";
   if (/\.xlsx$/i.test(lower)) return "xlsx";
   if (/\.pptx$/i.test(lower)) return "pptx";
@@ -3129,11 +3408,14 @@ async function openFileViewer(fileMeta) {
 
 function renderMessages(messages, { scrollToEnd = true } = {}) {
   const stickBottom = scrollToEnd && threadNearBottom();
+  threadMessagesCache = messages || [];
   thread.innerHTML = "";
   if (!messages.length) {
     thread.innerHTML = '<p class="muted">Диалог пуст. Напишите клиенту.</p>';
+    applyThreadSearchFilter();
     return;
   }
+  const searchQ = (threadSearchQuery || "").trim();
   let prevDay = "";
   const blocks = buildChatBlocks(messages);
   for (const block of blocks) {
@@ -3148,8 +3430,11 @@ function renderMessages(messages, { scrollToEnd = true } = {}) {
     }
     if (block.type === "system") {
       const ev = document.createElement("div");
-      ev.className = "msg-event";
-      ev.innerHTML = `<span>${escapeHtml((block.m.text || "").trim() || "Событие")}</span>`;
+      const isReject = block.m.content_kind === "payment_reject";
+      ev.className = "msg-event" + (isReject ? " msg-event--reject" : "");
+      const raw = (block.m.text || "").trim() || "Событие";
+      const html = searchQ.length >= 2 ? highlightSearchInHtml(escapeHtml(raw), searchQ) : escapeHtml(raw);
+      ev.innerHTML = `<span>${html}</span>`;
       ev.title = formatTime(block.m.at);
       thread.appendChild(ev);
       continue;
@@ -3164,10 +3449,14 @@ function renderMessages(messages, { scrollToEnd = true } = {}) {
     el.className = "msg " + (isClient ? "msg--client" : "msg--manager");
     const who = isClient ? "Клиент" : m.label === "цена" ? "Цена" : "Менеджер";
     const rawText = (m.text || "").trim();
-    const showText =
+    let bodyHtml =
       rawText && !(m.file_id && mediaCaptionOnly(rawText))
-        ? `<div class="msg__body-text">${linkifyPlainTextToHtml(rawText)}</div>`
+        ? linkifyPlainTextToHtml(rawText)
         : "";
+    if (bodyHtml && searchQ.length >= 2) {
+      bodyHtml = highlightSearchInHtml(bodyHtml, searchQ);
+    }
+  const showText = bodyHtml ? `<div class="msg__body-text">${bodyHtml}</div>` : "";
     el.innerHTML = `${replyQuoteHtml(m)}<div class="msg__meta">${escapeHtml(who)} · ${formatTime(m.at)}</div>${showText}`;
     if (m.file_id && m.content_url) {
       appendMediaToMessage(el, m);
@@ -3177,6 +3466,7 @@ function renderMessages(messages, { scrollToEnd = true } = {}) {
     else bindManagerMessageQuickReply(el, m);
     thread.appendChild(el);
   }
+  applyThreadSearchFilter();
   if (stickBottom) thread.scrollTop = thread.scrollHeight;
 }
 
@@ -3189,6 +3479,7 @@ function applySelectedAppUI() {
   const btnRefuse = $("#btnRefuse");
   const btnComplete = $("#btnComplete");
   const btnOrderStep = $("#btnOrderStep");
+  const btnExecutorChat = $("#btnExecutorChat");
   const btnSend = $("#btnSend");
   const isOrder = isOrderPanel() || app?.entity === "order";
 
@@ -3219,13 +3510,17 @@ function applySelectedAppUI() {
   if (tpl) {
     const showTpl = !!app.can_act && !app.claimed_by_other;
     tpl.hidden = !showTpl;
+    if (showTpl) renderComposerTemplates();
   }
+
+  const btnSearch = $("#btnChatSearch");
+  if (btnSearch) btnSearch.classList.toggle("hidden", !app);
 
   const locked = !!app.claimed_by_other;
   const receiptBarActions = $("#receiptBarActions");
   if (locked) {
-    [btnClaim, btnPrice, btnRefuse, btnComplete, btnOrderStep, btnSend].forEach((b) =>
-      b?.classList.add("hidden")
+    [btnClaim, btnPrice, btnRefuse, btnComplete, btnExecutorChat, btnOrderStep, btnSend].forEach(
+      (b) => b?.classList.add("hidden")
     );
     receiptBarActions?.classList.add("hidden");
   }
@@ -3251,6 +3546,12 @@ function applySelectedAppUI() {
   }
   if (btnPayOk) btnPayOk.disabled = !showPayActions;
   if (btnPayNo) btnPayNo.disabled = !showPayActions;
+  if (!locked && btnExecutorChat) {
+    const showExecChat =
+      isOrder && !!app.can_act && !app.is_archived;
+    btnExecutorChat.classList.toggle("hidden", !showExecChat);
+    btnExecutorChat.disabled = !showExecChat;
+  }
   if (!locked && btnOrderStep) {
     const showStep = isOrder && app.order_next_action && app.can_act;
     btnOrderStep.classList.toggle("hidden", !showStep);
@@ -3276,13 +3577,12 @@ function applySelectedAppUI() {
 
   const receiptText = $("#receiptBarText");
   const receiptAmount = $("#receiptBarAmount");
-  const btnViewReceipt = $("#btnViewReceipt");
   if (receiptBar) {
     if (app.needs_payment_verify && app.payment_receipt_name) {
       if (receiptText) {
         const n = app.payment_receipt_count || 1;
-        const prefix = n > 1 ? `Чеки (${n}): ` : "Чек: ";
-        receiptText.textContent = `${prefix}${app.payment_receipt_name}`;
+        receiptText.textContent =
+          n > 1 ? `Проверьте ${n} чека` : "Проверьте чек оплаты";
       }
       if (receiptAmount) {
         if (app.price_rub > 0) {
@@ -3292,31 +3592,39 @@ function applySelectedAppUI() {
           receiptAmount.classList.add("hidden");
         }
       }
-      let fileMeta = null;
-      if (btnViewReceipt && app.payment_receipt_file_id) {
-        fileMeta = {
-          file_id: app.payment_receipt_file_id,
-          kind: app.payment_receipt_kind || "file",
-          name: app.payment_receipt_name,
-          content_url: `/api/manager/applications/${app.id}/files/${app.payment_receipt_file_id}/content`,
-        };
-        btnViewReceipt.classList.remove("hidden");
-        btnViewReceipt.onclick = () => openFileViewer(fileMeta);
-      } else if (btnViewReceipt) {
-        btnViewReceipt.classList.add("hidden");
-      }
-      void refreshReceiptThumb(fileMeta);
+      const files = app.payment_receipt_files || [];
+      const primary =
+        files[0] ||
+        (app.payment_receipt_file_id
+          ? {
+              file_id: app.payment_receipt_file_id,
+              kind: app.payment_receipt_kind || "file",
+              name: app.payment_receipt_name,
+              content_url: `/api/manager/applications/${app.id}/files/${app.payment_receipt_file_id}/content`,
+            }
+          : null);
+      const thumbMeta = primary
+        ? {
+            ...primary,
+            name:
+              primary.name && !String(primary.name).includes("+")
+                ? primary.name
+                : (files[0]?.name || "чек"),
+          }
+        : null;
+      renderReceiptFileButtons(app);
+      void refreshReceiptThumb(thumbMeta);
       receiptBar.classList.remove("hidden");
     } else if (app.needs_payment_verify) {
       if (receiptText) receiptText.textContent = "Ожидается проверка оплаты.";
       receiptAmount?.classList.add("hidden");
       clearReceiptThumb();
-      btnViewReceipt?.classList.add("hidden");
+      $("#receiptFiles")?.classList.add("hidden");
       receiptBar.classList.remove("hidden");
     } else {
       receiptAmount?.classList.add("hidden");
       clearReceiptThumb();
-      btnViewReceipt?.classList.add("hidden");
+      $("#receiptFiles")?.classList.add("hidden");
       receiptBar.classList.add("hidden");
     }
   }
@@ -3345,6 +3653,7 @@ function applySelectedAppUI() {
   }
 
   renderOrderStrip(app);
+  renderPaymentRejectJournal(app);
   renderAppDetails(app);
   syncMainButton();
 }
@@ -3466,6 +3775,11 @@ async function loadMessages(appId, { scrollToEnd = true, force = false } = {}) {
     const key = `${msgs.length}:${last?.at || ""}:${last?.text?.length || 0}`;
     if (!scrollToEnd && key === lastMessagesKey) return;
     lastMessagesKey = key;
+    const stats = clientMessageStats(msgs);
+    const initial =
+      !clientMsgStats[appId] ||
+      (clientMsgStats[appId].count === 0 && !clientMsgStats[appId].lastAt);
+    onIncomingClientMessages(appId, stats, { isInitial: initial });
     renderMessages(msgs, { scrollToEnd });
   })();
   if (messagesInFlight) await messagesInFlight.catch(() => {});
@@ -3481,6 +3795,10 @@ async function loadMessages(appId, { scrollToEnd = true, force = false } = {}) {
 }
 
 function selectApp(id) {
+  if (selectedId && selectedId !== id) {
+    persistComposerDraft();
+    setChatSearchOpen(false);
+  }
   closeFileLightbox();
   clearFileCache();
   clearPendingAttachment();
@@ -3488,6 +3806,7 @@ function selectApp(id) {
   lastMessagesKey = "";
   lastMessagesFetchAt = 0;
   selectedId = id;
+  restoreComposerDraft(id);
   document.body.classList.add("chat-open");
   chatEmpty.classList.add("hidden");
   chatActive.classList.remove("hidden");
@@ -3618,6 +3937,7 @@ async function sendMessage() {
   }
   if (!text) return;
   input.value = "";
+  clearComposerDraft(selectedId);
   syncComposer();
   setBusy(true);
   try {
@@ -3659,6 +3979,68 @@ function clearReceiptThumb() {
   thumb.classList.add("hidden");
   thumb.removeAttribute("src");
   thumb.onclick = null;
+}
+
+function renderReceiptFileButtons(app) {
+  const box = $("#receiptFiles");
+  if (!box) return;
+  box.innerHTML = "";
+  const files = (app.payment_receipt_files || []).filter((f) => f.file_id);
+  if (!files.length && app.payment_receipt_file_id) {
+    files.push({
+      file_id: app.payment_receipt_file_id,
+      kind: app.payment_receipt_kind || "file",
+      name: app.payment_receipt_primary_name || app.payment_receipt_name || "чек",
+      content_url: `/api/manager/applications/${app.id}/files/${app.payment_receipt_file_id}/content`,
+    });
+  }
+  if (!files.length) {
+    box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  files.forEach((f, idx) => {
+    const row = document.createElement("div");
+    row.className = "receipt-bar__file";
+    const badge = document.createElement("span");
+    badge.className = "receipt-bar__file-badge";
+    const shortName = f.name || `Файл ${idx + 1}`;
+    const ext = shortName.split(".").pop()?.slice(0, 4).toUpperCase() || "📎";
+    badge.textContent = f.kind === "photo" ? "IMG" : ext;
+    row.appendChild(badge);
+    const label = document.createElement("span");
+    label.className = "receipt-bar__file-name";
+    label.textContent = shortName;
+    label.title = shortName;
+    row.appendChild(label);
+    const actions = document.createElement("div");
+    actions.className = "receipt-bar__file-actions";
+    const meta = {
+      file_id: f.file_id,
+      kind: f.kind || "file",
+      name: shortName,
+      content_url: f.content_url,
+    };
+    const canPreview = canPreviewFileMeta(meta);
+    if (canPreview) {
+      const btnOpen = document.createElement("button");
+      btnOpen.type = "button";
+      btnOpen.className = "receipt-bar__mini-btn";
+      btnOpen.textContent = "Открыть";
+      btnOpen.title = "Просмотр";
+      btnOpen.addEventListener("click", () => openFileViewer(meta));
+      actions.appendChild(btnOpen);
+    }
+    const btnDl = document.createElement("button");
+    btnDl.type = "button";
+    btnDl.className = "receipt-bar__mini-btn";
+    btnDl.textContent = "↓";
+    btnDl.title = "Скачать";
+    btnDl.addEventListener("click", () => downloadFileMeta(meta));
+    actions.appendChild(btnDl);
+    row.appendChild(actions);
+    box.appendChild(row);
+  });
 }
 
 async function refreshReceiptThumb(fileMeta) {
@@ -3707,6 +4089,7 @@ function showError(err) {
 async function boot() {
   try {
     await loadDevConfig();
+    loadComposerDrafts();
     loadPrefs();
     syncEntityChrome();
     hookMainButton();
@@ -3724,6 +4107,7 @@ async function boot() {
     appRoot?.classList.remove("hidden");
     loader?.classList.add("hidden");
     await loadApps();
+    await loadMessageTemplates();
     if (counts.attention > 0 && !localStorage.getItem(`${PREFS_KEY}_opened`)) {
       try {
         localStorage.setItem(`${PREFS_KEY}_opened`, "1");
@@ -3791,11 +4175,210 @@ $("#filterChips")?.addEventListener("click", (e) => {
   renderAppList();
 });
 
+async function loadMessageTemplates() {
+  try {
+    const data = await api("/api/manager/message-templates");
+    messageTemplates = data.templates || [];
+  } catch {
+    messageTemplates = [];
+  }
+  renderComposerTemplates();
+}
+
+function renderComposerTemplates() {
+  const box = $("#composerTemplates");
+  if (!box) return;
+  const showBar = !box.hidden;
+  box.innerHTML = "";
+  for (const tpl of messageTemplates) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tpl-chip";
+    if (tpl.id && tpl.id === lastMessageTemplateId) {
+      btn.classList.add("tpl-chip--active");
+    }
+    btn.dataset.text = tpl.body || "";
+    btn.dataset.id = tpl.id || "";
+    btn.textContent = tpl.title || "Фраза";
+    btn.title = (tpl.body || "").slice(0, 120);
+    box.appendChild(btn);
+  }
+  const editBtn = document.createElement("button");
+  editBtn.type = "button";
+  editBtn.className = "tpl-chip tpl-chip--edit";
+  editBtn.textContent = "Изменить";
+  editBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    openMessageTemplatesDialog();
+  });
+  box.appendChild(editBtn);
+  box.hidden = !showBar;
+}
+
+function syncMessageTemplateEditorChrome() {
+  const del = $("#msgTplDelete");
+  if (del) del.classList.toggle("hidden", !editingMessageTemplateId);
+}
+
+function resetMessageTemplateEditor() {
+  editingMessageTemplateId = null;
+  const t = $("#msgTplTitle");
+  const b = $("#msgTplBody");
+  if (t) t.value = "";
+  if (b) b.value = "";
+  const saveBtn = $("#msgTplSave");
+  if (saveBtn) saveBtn.textContent = "Сохранить фразу";
+  const heading = $("#messageTemplateEditorHeading");
+  if (heading) heading.textContent = "Добавить новую фразу";
+  syncMessageTemplateEditorChrome();
+}
+
+async function saveMessageTemplatesOrder() {
+  const ids = messageTemplates.map((t) => t.id).filter(Boolean);
+  if (ids.length < 2) return;
+  try {
+    const data = await api("/api/manager/message-templates/order", {
+      method: "PUT",
+      body: JSON.stringify({ ids }),
+    });
+    messageTemplates = data.templates || messageTemplates;
+    renderComposerTemplates();
+  } catch (err) {
+    showActionError(err);
+  }
+}
+
+function moveMessageTemplate(idx, delta) {
+  const j = idx + delta;
+  if (j < 0 || j >= messageTemplates.length) return;
+  const next = [...messageTemplates];
+  const tmp = next[idx];
+  next[idx] = next[j];
+  next[j] = tmp;
+  messageTemplates = next;
+  renderMessageTemplatesManageList();
+  void saveMessageTemplatesOrder();
+}
+
+function renderMessageTemplatesManageList() {
+  const list = $("#messageTemplatesList");
+  if (!list) return;
+  list.innerHTML = "";
+  messageTemplates.forEach((tpl, idx) => {
+    const li = document.createElement("li");
+    li.className = "req-templates-list__item";
+    const title = document.createElement("span");
+    title.className = "req-templates-list__title";
+    title.textContent = tpl.title || "—";
+    li.appendChild(title);
+    const up = document.createElement("button");
+    up.type = "button";
+    up.className = "tpl-sort-btn";
+    up.textContent = "↑";
+    up.disabled = idx === 0;
+    up.title = "Выше";
+    up.addEventListener("click", () => moveMessageTemplate(idx, -1));
+    const down = document.createElement("button");
+    down.type = "button";
+    down.className = "tpl-sort-btn";
+    down.textContent = "↓";
+    down.disabled = idx === messageTemplates.length - 1;
+    down.title = "Ниже";
+    down.addEventListener("click", () => moveMessageTemplate(idx, 1));
+    li.appendChild(up);
+    li.appendChild(down);
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "ghost-btn ghost-btn--sm";
+    edit.textContent = "Изменить";
+    edit.addEventListener("click", () => {
+      editingMessageTemplateId = tpl.id;
+      const t = $("#msgTplTitle");
+      const b = $("#msgTplBody");
+      if (t) t.value = tpl.title || "";
+      if (b) b.value = tpl.body || "";
+      const saveBtn = $("#msgTplSave");
+      if (saveBtn) saveBtn.textContent = "Обновить";
+      const heading = $("#messageTemplateEditorHeading");
+      if (heading) heading.textContent = "Редактирование фразы";
+      syncMessageTemplateEditorChrome();
+      focusDialogField("#msgTplTitle");
+    });
+    li.appendChild(edit);
+    list.appendChild(li);
+  });
+  if (!messageTemplates.length) {
+    list.innerHTML = '<li class="muted small">Пока пусто — добавьте фразу ниже.</li>';
+  }
+}
+
+async function openMessageTemplatesDialog() {
+  await loadMessageTemplates();
+  resetMessageTemplateEditor();
+  renderMessageTemplatesManageList();
+  input?.blur();
+  $("#messageTemplatesDialog")?.showModal();
+  focusDialogField("#msgTplTitle");
+}
+
+$("#messageTemplatesClose")?.addEventListener("click", () => {
+  $("#messageTemplatesDialog")?.close();
+});
+$("#msgTplCancelEdit")?.addEventListener("click", () => resetMessageTemplateEditor());
+$("#msgTplDelete")?.addEventListener("click", async () => {
+  if (!editingMessageTemplateId) return;
+  if (!confirm("Удалить эту фразу?")) return;
+  try {
+    await api(
+      `/api/manager/message-templates/${encodeURIComponent(editingMessageTemplateId)}`,
+      { method: "DELETE" }
+    );
+    if (lastMessageTemplateId === editingMessageTemplateId) lastMessageTemplateId = null;
+    await loadMessageTemplates();
+    renderMessageTemplatesManageList();
+    resetMessageTemplateEditor();
+    toast("Фраза удалена");
+  } catch (err) {
+    showActionError(err);
+  }
+});
+$("#msgTplSave")?.addEventListener("click", async () => {
+  const title = ($("#msgTplTitle")?.value || "").trim();
+  const body = ($("#msgTplBody")?.value || "").trim();
+  if (title.length < 1 || body.length < 1) {
+    toast("Укажите название и текст фразы");
+    return;
+  }
+  try {
+    if (editingMessageTemplateId) {
+      await api(
+        `/api/manager/message-templates/${encodeURIComponent(editingMessageTemplateId)}`,
+        { method: "PUT", body: JSON.stringify({ title, body }) }
+      );
+    } else {
+      await api("/api/manager/message-templates", {
+        method: "POST",
+        body: JSON.stringify({ title, body }),
+      });
+    }
+    await loadMessageTemplates();
+    renderMessageTemplatesManageList();
+    resetMessageTemplateEditor();
+    toast("Фраза сохранена");
+  } catch (err) {
+    showActionError(err);
+  }
+});
+
 $("#composerTemplates")?.addEventListener("click", (e) => {
+  if (e.target.closest(".tpl-chip--manage")) return;
   const chip = e.target.closest(".tpl-chip[data-text]");
   if (!chip || !input) return;
   const t = chip.getAttribute("data-text") || "";
-  input.value = input.value ? `${input.value.trim()}\n${t}` : t;
+  const id = chip.getAttribute("data-id");
+  input.value = t;
+  lastMessageTemplateId = id || null;
+  renderComposerTemplates();
   input.focus();
 });
 
@@ -3851,12 +4434,13 @@ input?.addEventListener("input", () => {
     input.value = "";
     notifyLocalPathInsteadOfFile();
   }
+  scheduleComposerDraftSave();
   syncComposer();
 });
 $("#btnSend")?.addEventListener("click", () => sendMessage().catch(showActionError));
 $("#input")?.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
-    void pasteFromSystemClipboard();
+    if (!anyDialogOpen()) void pasteFromSystemClipboard();
   }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
@@ -3878,18 +4462,69 @@ $("#btnClaim")?.addEventListener("click", async () => {
 });
 
 
+async function afterPaymentConfirmed(data, prevAppId) {
+  const orderId = data?.order_id;
+  const short = (orderId || prevAppId || "").slice(0, 8);
+  toast(
+    orderId
+      ? `Оплата подтверждена. Создан заказ #${short} — открыт раздел «Заказы».`
+      : "Оплата подтверждена. Заявка переведена в работу."
+  );
+  stopChatPoll();
+  closeFileLightbox();
+  panelEntity = "order";
+  listScope = "mine";
+  savePrefs();
+  syncEntityChrome();
+  updateScopeTabs();
+  selectedId = null;
+  lastMessagesKey = "";
+  document.body.classList.remove("chat-open");
+  chatActive.classList.add("hidden");
+  chatEmpty.classList.remove("hidden");
+  renderOrderStrip(null);
+  tg?.MainButton?.hide();
+  await loadApps({ force: true });
+  if (orderId) {
+    const inList = applications.find((x) => x.id === orderId);
+    if (inList) {
+      selectApp(orderId);
+    } else {
+      try {
+        const detail = await api(`/api/manager/orders/${orderId}`);
+        applications.push(detail);
+        selectApp(orderId);
+      } catch {
+        /* список уже обновлён */
+      }
+    }
+  }
+}
+
 $("#btnPayOk")?.addEventListener("click", async () => {
   if (!selectedId) return;
-  if (!(await confirmAction("Подтвердить оплату по этой заявке?"))) return;
-  postAction(`/api/manager/applications/${selectedId}/payment/confirm`)
-    .then(() => toast("Оплата подтверждена"))
-    .catch(showActionError);
+  const appId = selectedId;
+  setBusy(true);
+  try {
+    const data = await api(`/api/manager/applications/${appId}/payment/confirm`, {
+      method: "POST",
+      body: "{}",
+    });
+    if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+    await afterPaymentConfirmed(data, appId);
+  } catch (e) {
+    showActionError(e);
+  } finally {
+    setBusy(false);
+  }
 });
 
 $("#btnPayNo")?.addEventListener("click", () => {
   if (!selectedId) return;
   $("#rejectNote").value = "";
+  input?.blur();
   rejectDialog?.showModal();
+  focusDialogField("#rejectNote");
 });
 
 function afterTerminalApplication(toastText) {
@@ -3923,6 +4558,13 @@ $("#btnRefuse")?.addEventListener("click", async () => {
   postAction(`${apiEntityBase()}/${selectedId}/refuse`)
     .then(() => afterTerminalApplication(isOrderPanel() ? "Заказ отменён" : "Отказ оформлен"))
     .catch(showActionError);
+});
+
+$("#btnExecutorChat")?.addEventListener("click", () => {
+  if (!selectedId) return;
+  const app = selectedApp();
+  if (!app || !(isOrderPanel() || app.entity === "order")) return;
+  toast("Отдельный чат с исполнителем по заказу — следующий шаг разработки");
 });
 
 $("#btnOrderStep")?.addEventListener("click", async () => {
@@ -3980,7 +4622,128 @@ function refreshSlaLabels() {
   if (app) renderOrderStrip(app);
 }
 
-$("#btnPrice")?.addEventListener("click", () => {
+function updatePriceFormSaveState() {
+  const btn = $("#priceSaveBtn");
+  if (!btn) return;
+  const price = parseInt(String($("#priceInput")?.value || "").replace(/\s/g, ""), 10);
+  const req = ($("#requisitesInput")?.value || "").trim();
+  const ok = Number.isFinite(price) && price > 0 && req.length >= 3;
+  btn.disabled = !ok;
+}
+
+function insertRequisitesTemplate(tpl) {
+  const reqEl = $("#requisitesInput");
+  if (!reqEl || !tpl?.body) return;
+  const body = String(tpl.body).trim();
+  reqEl.value = body;
+  lastInsertedTemplateId = tpl.id || null;
+  renderReqTemplateChips();
+  updatePriceFormSaveState();
+  reqEl.focus();
+}
+
+async function loadRequisitesTemplates() {
+  try {
+    const data = await api("/api/manager/requisites-templates");
+    requisitesTemplates = data.templates || [];
+  } catch {
+    requisitesTemplates = [];
+  }
+  renderReqTemplateChips();
+}
+
+function renderReqTemplateChips() {
+  const box = $("#reqTemplateChips");
+  if (!box) return;
+  box.innerHTML = "";
+  if (!requisitesTemplates.length) {
+    box.textContent = "Нет шаблонов — нажмите «Изменить», чтобы добавить.";
+    return;
+  }
+  for (const tpl of requisitesTemplates) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tpl-chip--insert";
+    if (tpl.id && tpl.id === lastInsertedTemplateId) {
+      btn.classList.add("tpl-chip--insert--active");
+    }
+    btn.textContent = tpl.title || "Шаблон";
+    btn.title = (tpl.body || "").slice(0, 120);
+    btn.addEventListener("click", () => insertRequisitesTemplate(tpl));
+    box.appendChild(btn);
+  }
+}
+
+function syncSelectedTemplateFromRequisitesField() {
+  const reqEl = $("#requisitesInput");
+  if (!reqEl) return;
+  const cur = reqEl.value.trim();
+  if (!cur) {
+    lastInsertedTemplateId = null;
+    renderReqTemplateChips();
+    return;
+  }
+  const hit = requisitesTemplates.find((t) => String(t.body || "").trim() === cur);
+  lastInsertedTemplateId = hit?.id || null;
+  renderReqTemplateChips();
+  updatePriceFormSaveState();
+}
+
+function syncReqTemplateEditorChrome() {
+  const del = $("#reqTplDelete");
+  if (del) del.classList.toggle("hidden", !editingReqTemplateId);
+}
+
+function resetReqTemplateEditor() {
+  editingReqTemplateId = null;
+  const t = $("#reqTplTitle");
+  const b = $("#reqTplBody");
+  if (t) t.value = "";
+  if (b) b.value = "";
+  const saveBtn = $("#reqTplSave");
+  if (saveBtn) saveBtn.textContent = "Сохранить шаблон";
+  const heading = $("#reqTemplateEditorHeading");
+  if (heading) heading.textContent = "Добавить новый шаблон";
+  syncReqTemplateEditorChrome();
+}
+
+function renderReqTemplatesManageList() {
+  const list = $("#reqTemplatesList");
+  if (!list) return;
+  list.innerHTML = "";
+  for (const tpl of requisitesTemplates) {
+    const li = document.createElement("li");
+    li.className = "req-templates-list__item";
+    const title = document.createElement("span");
+    title.className = "req-templates-list__title";
+    title.textContent = tpl.title || "—";
+    li.appendChild(title);
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "ghost-btn ghost-btn--sm";
+    edit.textContent = "Изменить";
+    edit.addEventListener("click", () => {
+      editingReqTemplateId = tpl.id;
+      const t = $("#reqTplTitle");
+      const b = $("#reqTplBody");
+      if (t) t.value = tpl.title || "";
+      if (b) b.value = tpl.body || "";
+      const saveBtn = $("#reqTplSave");
+      if (saveBtn) saveBtn.textContent = "Обновить";
+      const heading = $("#reqTemplateEditorHeading");
+      if (heading) heading.textContent = "Редактирование шаблона";
+      syncReqTemplateEditorChrome();
+      focusDialogField("#reqTplTitle");
+    });
+    li.appendChild(edit);
+    list.appendChild(li);
+  }
+  if (!requisitesTemplates.length) {
+    list.innerHTML = '<li class="muted small">Пока пусто — добавьте шаблон ниже.</li>';
+  }
+}
+
+$("#btnPrice")?.addEventListener("click", async () => {
   const app = selectedApp();
   if (!app || !app.can_act) return;
   if (!app.needs_price && !app.needs_payment_form) return;
@@ -3993,21 +4756,97 @@ $("#btnPrice")?.addEventListener("click", () => {
   }
   $("#priceInput").value =
     app.price_rub != null && app.price_rub > 0 ? String(app.price_rub) : "";
+  await loadRequisitesTemplates();
   const reqEl = $("#requisitesInput");
-  if (reqEl) {
-    reqEl.value =
-      app.payment_requisites ||
-      paymentRequisitesTemplate ||
-      "";
+  lastInsertedTemplateId = null;
+  if (reqEl) reqEl.value = "";
+  renderReqTemplateChips();
+  if (!reqEl?.dataset.tplInputBound) {
+    reqEl?.addEventListener("input", () => {
+      syncSelectedTemplateFromRequisitesField();
+      updatePriceFormSaveState();
+    });
+    if (reqEl) reqEl.dataset.tplInputBound = "1";
   }
+  if (!$("#priceInput")?.dataset.priceBound) {
+    $("#priceInput")?.addEventListener("input", updatePriceFormSaveState);
+    const pi = $("#priceInput");
+    if (pi) pi.dataset.priceBound = "1";
+  }
+  updatePriceFormSaveState();
+  input?.blur();
   priceDialog.showModal();
+  focusDialogField("#priceInput");
+});
+
+$("#btnReqTemplatesManage")?.addEventListener("click", async () => {
+  await loadRequisitesTemplates();
+  resetReqTemplateEditor();
+  renderReqTemplatesManageList();
+  input?.blur();
+  $("#reqTemplatesDialog")?.showModal();
+  focusDialogField("#reqTplTitle");
+});
+
+$("#reqTemplatesClose")?.addEventListener("click", () => {
+  $("#reqTemplatesDialog")?.close();
+});
+
+$("#reqTplCancelEdit")?.addEventListener("click", () => resetReqTemplateEditor());
+$("#reqTplDelete")?.addEventListener("click", async () => {
+  if (!editingReqTemplateId) return;
+  if (!confirm("Удалить этот шаблон реквизитов?")) return;
+  try {
+    await api(
+      `/api/manager/requisites-templates/${encodeURIComponent(editingReqTemplateId)}`,
+      { method: "DELETE" }
+    );
+    if (lastInsertedTemplateId === editingReqTemplateId) lastInsertedTemplateId = null;
+    await loadRequisitesTemplates();
+    renderReqTemplatesManageList();
+    resetReqTemplateEditor();
+    toast("Шаблон удалён");
+  } catch (e) {
+    showActionError(e);
+  }
+});
+
+$("#reqTplSave")?.addEventListener("click", async () => {
+  const title = ($("#reqTplTitle")?.value || "").trim();
+  const body = ($("#reqTplBody")?.value || "").trim();
+  if (title.length < 1 || body.length < 3) {
+    toast("Укажите название и текст шаблона");
+    return;
+  }
+  try {
+    if (editingReqTemplateId) {
+      await api(
+        `/api/manager/requisites-templates/${encodeURIComponent(editingReqTemplateId)}`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ title, body }),
+        }
+      );
+    } else {
+      await api("/api/manager/requisites-templates", {
+        method: "POST",
+        body: JSON.stringify({ title, body }),
+      });
+    }
+    await loadRequisitesTemplates();
+    renderReqTemplatesManageList();
+    resetReqTemplateEditor();
+    toast("Шаблон сохранён");
+  } catch (e) {
+    showActionError(e);
+  }
 });
 $("#priceCancel")?.addEventListener("click", () => priceDialog.close());
 $("#priceForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const app = selectedApp();
   if (!app) return;
-  const price = parseInt($("#priceInput").value, 10);
+  const price = parseInt(String($("#priceInput").value || "").replace(/\s/g, ""), 10);
   const payment_requisites = ($("#requisitesInput")?.value || "").trim();
   if (!selectedId || !price) return;
   if (payment_requisites.length < 3) {
@@ -4061,9 +4900,42 @@ function initReplyBar() {
   });
 }
 
+function setChatSearchOpen(open) {
+  const bar = $("#chatThreadSearchBar");
+  const btn = $("#btnChatSearch");
+  if (bar) bar.classList.toggle("hidden", !open);
+  btn?.classList.toggle("is-active", !!open);
+  if (open) {
+    requestAnimationFrame(() => $("#chatThreadSearch")?.focus());
+  } else {
+    const inp = $("#chatThreadSearch");
+    if (inp) inp.value = "";
+    threadSearchQuery = "";
+    applyThreadSearchFilter();
+    input?.focus();
+  }
+}
+
+$("#btnChatSearch")?.addEventListener("click", () => {
+  const bar = $("#chatThreadSearchBar");
+  const open = bar?.classList.contains("hidden");
+  setChatSearchOpen(!!open);
+});
+$("#chatThreadSearchClose")?.addEventListener("click", () => setChatSearchOpen(false));
+$("#chatThreadSearch")?.addEventListener("input", (e) => {
+  threadSearchQuery = e.target.value || "";
+  if (threadSearchQuery.trim().length >= 2) {
+    renderMessages(threadMessagesCache, { scrollToEnd: false });
+  } else {
+    applyThreadSearchFilter();
+  }
+});
+
 initClientMsgContextMenu();
 initMediaContextMenu();
 initReplyBar();
+initModalDialogInputs();
+initDialogPasteTextFirst();
 initComposerPaste();
 initChatFileDrop();
 boot();

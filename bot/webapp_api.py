@@ -8,6 +8,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 from aiogram import Bot
+
+from bot.bot_client import make_bot
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -68,6 +70,13 @@ from bot.webapp_manager_actions import (
     refuse_order as action_refuse_order,
     reject_payment as action_reject_payment,
 )
+from bot.message_templates import (
+    delete_message_template,
+    list_message_templates,
+    reorder_message_templates,
+    upsert_message_template,
+)
+from bot.requisites_templates import delete_template, list_templates, upsert_template
 from bot.webapp_order_inbox import (
     ORDER_ATTENTION_LABEL,
     manager_attention_orders,
@@ -302,6 +311,20 @@ class QuoteIn(BaseModel):
     payment_requisites: str = Field(min_length=3, max_length=2000)
 
 
+class RequisitesTemplateIn(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+    body: str = Field(min_length=3, max_length=2000)
+
+
+class MessageTemplateIn(BaseModel):
+    title: str = Field(min_length=1, max_length=40)
+    body: str = Field(min_length=1, max_length=4000)
+
+
+class TemplateOrderIn(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=80)
+
+
 class RejectPaymentIn(BaseModel):
     note: str = Field(default="", max_length=500)
 
@@ -428,9 +451,23 @@ def _app_item(
         "created_at": a.created_at or "",
         "customer_telegram_id": a.customer_telegram_id,
         "payment_receipt_name": receipt_summary_name(receipt),
+        "payment_receipt_primary_name": (
+            receipt_file_entries(receipt)[0].get("name")
+            if receipt and receipt_file_entries(receipt)
+            else None
+        ),
         "payment_receipt_file_id": (receipt or {}).get("file_id") if receipt else None,
         "payment_receipt_kind": (receipt or {}).get("kind") if receipt else None,
         "payment_receipt_count": len(receipt_file_entries(receipt)) if receipt else 0,
+        "payment_receipt_files": [
+            {
+                "file_id": pr["file_id"],
+                "kind": pr.get("kind", "file"),
+                "name": str(pr.get("name") or "чек"),
+                "content_url": f"/api/manager/applications/{a.id}/files/{pr['file_id']}/content",
+            }
+            for pr in receipt_file_entries(receipt)
+        ],
         "price_rub": a.price_rub,
         "payment_requisites": (a.payment_requisites or "").strip() or None,
         "attachments_count": len(a.draft_attachments or []),
@@ -458,6 +495,14 @@ def _app_item(
             if a.status not in store._MANAGER_MAY_COMPLETE_STATUSES
             else (act_tip or "")
         ),
+        "payment_reject_history": [
+            {
+                "at": h.get("at") or "",
+                "note": h.get("note") or "",
+                "customer_text": h.get("customer_text") or h.get("note") or "",
+            }
+            for h in (a.payment_reject_history or [])[-8:]
+        ],
     }
 
 
@@ -593,6 +638,8 @@ def _is_system_event_message(m: dict) -> bool:
     text = (m.get("text") or "").strip().lower()
     if not text:
         return False
+    if m.get("content_kind") == "payment_reject":
+        return True
     markers = (
         "оплата подтверждена",
         "оплата не подтверждена",
@@ -655,6 +702,117 @@ async def manager_me(user: WebAppUser = Depends(get_webapp_user)) -> dict:
         "username": user.username,
         "panel_url": (settings.webapp_public_url or "").strip() or None,
     }
+
+
+@app.get("/api/manager/requisites-templates")
+async def get_requisites_templates(
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    rows = list_templates(store, user.telegram_id)
+    return {"templates": rows}
+
+
+@app.post("/api/manager/requisites-templates")
+async def post_requisites_template(
+    body: RequisitesTemplateIn,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    row = upsert_template(
+        store,
+        user.telegram_id,
+        template_id=None,
+        title=body.title,
+        body=body.body,
+    )
+    return {"template": row}
+
+
+@app.put("/api/manager/requisites-templates/{template_id}")
+async def put_requisites_template(
+    template_id: str,
+    body: RequisitesTemplateIn,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    row = upsert_template(
+        store,
+        user.telegram_id,
+        template_id=template_id,
+        title=body.title,
+        body=body.body,
+    )
+    if not row:
+        raise HTTPException(404, "Шаблон не найден")
+    return {"template": row}
+
+
+@app.delete("/api/manager/requisites-templates/{template_id}")
+async def delete_requisites_template(
+    template_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    if not delete_template(store, user.telegram_id, template_id):
+        raise HTTPException(404, "Шаблон не найден")
+    return {"ok": True}
+
+
+@app.get("/api/manager/message-templates")
+async def get_message_templates(
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    rows = list_message_templates(store, user.telegram_id)
+    return {"templates": rows}
+
+
+@app.post("/api/manager/message-templates")
+async def post_message_template(
+    body: MessageTemplateIn,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    row = upsert_message_template(
+        store,
+        user.telegram_id,
+        template_id=None,
+        title=body.title,
+        body=body.body,
+    )
+    return {"template": row}
+
+
+@app.put("/api/manager/message-templates/order")
+async def put_message_templates_order(
+    body: TemplateOrderIn,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    rows = reorder_message_templates(store, user.telegram_id, body.ids)
+    return {"templates": rows}
+
+
+@app.put("/api/manager/message-templates/{template_id}")
+async def put_message_template(
+    template_id: str,
+    body: MessageTemplateIn,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    row = upsert_message_template(
+        store,
+        user.telegram_id,
+        template_id=template_id,
+        title=body.title,
+        body=body.body,
+    )
+    if not row:
+        raise HTTPException(404, "Шаблон не найден")
+    return {"template": row}
+
+
+@app.delete("/api/manager/message-templates/{template_id}")
+async def delete_message_template_api(
+    template_id: str,
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    if not delete_message_template(store, user.telegram_id, template_id):
+        raise HTTPException(404, "Шаблон не найден")
+    return {"ok": True}
 
 
 @app.get("/api/manager/applications")
@@ -911,7 +1069,7 @@ async def post_message(
         raise HTTPException(403, tip)
     if not settings.bot_token:
         raise HTTPException(500, "BOT_TOKEN не задан")
-    bot = Bot(token=settings.bot_token)
+    bot = make_bot(settings.bot_token)
     try:
         reply_id = (body.reply_to_msg_id or "").strip() or None
         if reply_id and not store.inbox_row_by_msg_id(app.id, reply_id):
@@ -1202,7 +1360,7 @@ async def post_payment_form(
 async def _with_bot(coro):
     if not settings.bot_token:
         raise HTTPException(500, "BOT_TOKEN не задан")
-    bot = Bot(token=settings.bot_token)
+    bot = make_bot(settings.bot_token)
     try:
         return await coro(bot)
     finally:
@@ -1301,8 +1459,11 @@ async def post_payment_confirm(
         updated, err = await action_confirm_payment(bot, app, manager_id=user.telegram_id)
         if not updated:
             raise HTTPException(400, _PAYMENT_ERR.get(err or "", "Ошибка"))
+        order = store.order_for_application(updated.id)
         return {
             "application": _app_item(updated, manager_telegram_id=user.telegram_id),
+            "order_id": order.id if order else None,
+            "status": updated.status,
         }
 
     return await _with_bot(run)

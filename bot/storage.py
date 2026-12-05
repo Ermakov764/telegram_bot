@@ -44,6 +44,7 @@ class ApplicationDraft:
     payment_requisites: str = ""
     quoted_at: str | None = None
     payment_reject_note: str | None = None
+    payment_reject_history: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -58,6 +59,7 @@ class OrderDraft:
     parts_count: int = 0
     status: str = "awaiting_executor"
     manager_telegram_id: int | None = None
+    executor_telegram_id: int | None = None
     created_at: str = field(default_factory=utc_now_iso)
 
 
@@ -95,6 +97,9 @@ class MemoryStore:
         self.customer_apps_list_mid: dict[int, int] = {}
         self.customer_apps_list_extra: dict[int, list[int]] = {}
         self.customer_pick_app_mid: dict[int, int] = {}
+        self.manager_requisites_templates: dict[str, list[dict[str, Any]]] = {}
+        self.manager_message_templates: dict[str, list[dict[str, Any]]] = {}
+        self.executor_offers: list[dict[str, Any]] = []
         self._load()
 
     def _load(self) -> None:
@@ -152,6 +157,13 @@ class MemoryStore:
                 int(k): int(v)
                 for k, v in (raw.get("customer_pick_app_mid") or {}).items()
             }
+            self.manager_requisites_templates = raw.get(
+                "manager_requisites_templates"
+            ) or {}
+            self.manager_message_templates = raw.get(
+                "manager_message_templates"
+            ) or {}
+            self.executor_offers = list(raw.get("executor_offers") or [])
         except (json.JSONDecodeError, TypeError, KeyError):
             pass
         self._migrate_work_tasks()
@@ -284,6 +296,9 @@ class MemoryStore:
             "customer_pick_app_mid": {
                 str(k): v for k, v in self.customer_pick_app_mid.items()
             },
+            "manager_requisites_templates": self.manager_requisites_templates,
+            "manager_message_templates": self.manager_message_templates,
+            "executor_offers": self.executor_offers,
         }
         DATA_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -810,7 +825,17 @@ class MemoryStore:
             "Оплата не подтверждена. Проверьте реквизиты или напишите менеджеру."
         )
         app.payment_reject_note = body[:500]
-        store_line = f"Менеджер: оплата не подтверждена. {body}"
+        reject_at = utc_now_iso()
+        app.payment_reject_history = list(app.payment_reject_history or [])
+        app.payment_reject_history.append(
+            {
+                "at": reject_at,
+                "note": body[:500],
+                "customer_text": body[:500],
+                "manager_telegram_id": manager_id,
+            }
+        )
+        store_line = f"Менеджер: оплата не подтверждена.\nКлиенту: {body}"
         self.log_manager_out(
             app_id,
             store_line,
@@ -927,10 +952,85 @@ class MemoryStore:
             task.claimed_by = manager_id
             task.updated_at = utc_now_iso()
         self._start_order_matching(order.id, save=False)
-        order = self._auto_match_executor_stub(order.id, save=False) or order
+        from bot.config import settings
+
+        if settings.executor_ids():
+            from bot.executor_offers import create_offers_for_order
+
+            create_offers_for_order(self, order.id)
+        else:
+            order = self._auto_match_executor_stub(order.id, save=False) or order
         if save:
             self.save()
         return order
+
+    def pending_offers_for_executor(self, executor_id: int) -> list[dict]:
+        out: list[dict] = []
+        for o in self.executor_offers:
+            if o.get("status") != "pending":
+                continue
+            if int(o.get("executor_telegram_id") or 0) != int(executor_id):
+                continue
+            out.append(dict(o))
+        out.sort(key=lambda x: x.get("created_at") or "")
+        return out
+
+    def executor_orders(self, executor_id: int) -> list[OrderDraft]:
+        eid = int(executor_id)
+        rows = [
+            o
+            for o in self.orders.values()
+            if o.executor_telegram_id == eid
+            and o.status not in self._TERMINAL_ORDER_STATUSES
+        ]
+        rows.sort(key=lambda x: x.created_at or "")
+        return rows
+
+    def accept_executor_offer(
+        self, offer_id: str, *, executor_id: int
+    ) -> tuple[OrderDraft | None, str | None]:
+        offer = None
+        for o in self.executor_offers:
+            if o.get("id") == offer_id or str(o.get("id", "")).startswith(offer_id):
+                offer = o
+                break
+        if not offer or offer.get("status") != "pending":
+            return None, "Оффер не найден или уже обработан"
+        if int(offer.get("executor_telegram_id") or 0) != int(executor_id):
+            return None, "Это предложение не для вас"
+        order = self.orders.get(offer.get("order_id", ""))
+        if not order or order.status != "awaiting_executor":
+            return None, "Заказ уже не ждёт исполнителя"
+        now = utc_now_iso()
+        offer["status"] = "accepted"
+        offer["responded_at"] = now
+        for o in self.executor_offers:
+            if o.get("order_id") == order.id and o.get("id") != offer.get("id"):
+                if o.get("status") == "pending":
+                    o["status"] = "expired"
+                    o["responded_at"] = now
+        order.executor_telegram_id = int(executor_id)
+        order.status = "in_progress"
+        self.complete_tasks(order.id, task_types={"matching", "assignment_sla"})
+        self.save()
+        return order, None
+
+    def reject_executor_offer(
+        self, offer_id: str, *, executor_id: int
+    ) -> tuple[dict | None, str | None]:
+        offer = None
+        for o in self.executor_offers:
+            if o.get("id") == offer_id or str(o.get("id", "")).startswith(offer_id):
+                offer = o
+                break
+        if not offer or offer.get("status") != "pending":
+            return None, "Оффер не найден или уже обработан"
+        if int(offer.get("executor_telegram_id") or 0) != int(executor_id):
+            return None, "Это предложение не для вас"
+        offer["status"] = "rejected"
+        offer["responded_at"] = utc_now_iso()
+        self.save()
+        return offer, None
 
     def _start_order_matching(self, order_id: str, *, save: bool = True) -> None:
         """matching/start после создания заказа (§5 — подбор исполнителя)."""
@@ -1467,14 +1567,23 @@ class MemoryStore:
                 rows.append(self.reply_preview_row(application_id, row))
             elif t == "manager_out":
                 kind = m.get("kind", "text")
-                label = "цена" if kind == "quote" else "менеджер"
+                if kind == "payment_reject":
+                    label = "отклонение оплаты"
+                elif kind == "quote":
+                    label = "цена"
+                else:
+                    label = "менеджер"
                 row = {
                     "at": m.get("at", ""),
                     "who": "manager",
                     "label": label,
                     "text": (m.get("text") or "").strip(),
                     "manager_telegram_id": m.get("manager_telegram_id"),
-                    "content_kind": kind if kind in ("file", "photo", "video") else "text",
+                    "content_kind": (
+                        kind
+                        if kind in ("file", "photo", "video", "payment_reject")
+                        else "text"
+                    ),
                 }
                 if m.get("msg_id"):
                     row["msg_id"] = m["msg_id"]

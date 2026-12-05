@@ -668,6 +668,17 @@ async def payment_confirm_cb(callback: CallbackQuery) -> None:
         app,
         f"✅ <b>Оплата подтверждена</b> · статус: {status_label(app.status)}",
     )
+    order = store.order_for_application(app.id)
+    if order:
+        from bot.executor_offers import notify_pending_offers
+
+        pending = [
+            o
+            for o in store.executor_offers
+            if o.get("order_id") == order.id and o.get("status") == "pending"
+        ]
+        if pending:
+            await notify_pending_offers(callback.bot, pending)
     await callback.answer("Оплата подтверждена")
     refreshed = await _refresh_payment_action_message(
         callback,
@@ -710,9 +721,9 @@ async def payment_reject_cb(callback: CallbackQuery) -> None:
         app,
         f"⚠️ <b>Оплата не подтверждена</b> · статус: {status_label(app.status)}",
     )
-    from bot.customer_payment_webapp import notify_customer_payment_rejected
+    from bot.payment_reject_followup import after_payment_rejected
 
-    await notify_customer_payment_rejected(
+    await after_payment_rejected(
         callback.bot,
         app,
         manager_id=callback.from_user.id,  # type: ignore[arg-type]

@@ -78,6 +78,7 @@ body {
 }
 
 .pay-app {
+  position: relative;
   max-width: 440px;
   margin: 0 auto;
   padding: 0.75rem 1rem calc(1.25rem + env(safe-area-inset-bottom));
@@ -337,4 +338,55 @@ body {
 
 .btn--sm {
   font-size: 0.85rem;
+}
+
+.pay-app.pay-app--busy .pay-flow {
+  pointer-events: none;
+  opacity: 0.55;
+}
+
+.upload-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  backdrop-filter: blur(4px);
+}
+
+.upload-overlay__card {
+  width: min(100%, 18rem);
+  padding: 1.35rem 1.1rem;
+  border-radius: 16px;
+  background: var(--card);
+  text-align: center;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
+}
+
+.upload-overlay__card .spinner {
+  margin: 0 auto 0.85rem;
+}
+
+.upload-overlay__title {
+  margin: 0 0 0.35rem;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.upload-overlay__sub {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.file-list__item {
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.file-drop--muted {
+  opacity: 0.65;
+  pointer-events: none;
 }

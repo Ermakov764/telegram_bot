@@ -57,6 +57,7 @@ async def notify_customer_payment_rejected(
     *,
     note: str = "",
     manager_id: int | None = None,
+    form_resent: bool = True,
 ) -> None:
     from bot.formatting import escape_html
     from bot.customer_notify import notify_customer_manager_reply
@@ -65,10 +66,20 @@ async def notify_customer_payment_rejected(
     if not body:
         body = "Оплата не подтверждена. Проверьте реквизиты и приложите чек снова."
     topic = escape_html((app.topic or "—")[:120])
+    price = app.price_rub
+    req = (app.payment_requisites or "").strip()
+    price_line = ""
+    if price and price > 0 and req and form_resent:
+        price_line = (
+            f"\n<b>К оплате: {price} ₽</b> (реквизиты — в экране «Оплатить»).\n"
+        )
+    elif not form_resent:
+        price_line = "\nМенеджер вышлет сумму и реквизиты отдельно.\n"
     text = (
         f"❌ <b>Оплата не подтверждена</b>\n"
         f"Заявка <code>{escape_html(app.id[:8])}</code> · {topic}\n\n"
-        f"{escape_html(body)}\n\n"
+        f"{escape_html(body)}"
+        f"{price_line}\n"
         "Нажмите <b>💳 Оплатить</b> и отправьте новый чек."
     )
     kb = customer_quote_notify_kb(app.id)
@@ -81,7 +92,7 @@ async def notify_customer_payment_rejected(
     await notify_customer_manager_reply(
         bot,
         app,
-        kind="message",
+        kind="quote" if form_resent and price and req else "message",
         hint=body[:120],
         manager_id=manager_id,
     )

@@ -206,7 +206,13 @@ async def deliver_customer_message(
             content_kind=kind,
         )
     elif mirror_customer_text_to_manager_dm() or not forum_delivered:
-        for mid in settings.manager_ids():
+        claimed = store.application_claimed_by(application_id)
+        mids = (
+            [claimed]
+            if claimed
+            else [m for m in settings.manager_ids() if m != user_id]
+        )
+        for mid in mids:
             if mid == user_id:
                 continue
             try:

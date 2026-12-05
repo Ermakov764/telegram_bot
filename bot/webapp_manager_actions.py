@@ -149,17 +149,33 @@ async def confirm_payment(bot: Bot, app, *, manager_id: int) -> tuple[object | N
         f"✅ <b>Оплата подтверждена</b> · статус: {status_label(updated.status)}",
     )
     order = store.order_for_application(updated.id)
-    if order and order.status == "in_progress":
-        await notify_customer_manager_reply(
-            bot,
-            updated,
-            kind="message",
-            hint=(
-                "Оплата подтверждена. Запущен подбор исполнителя — "
-                "заказ в работе."
-            ),
-            manager_id=manager_id,
-        )
+    if order:
+        from bot.executor_offers import notify_pending_offers
+
+        pending = [
+            o
+            for o in store.executor_offers
+            if o.get("order_id") == order.id and o.get("status") == "pending"
+        ]
+        if pending:
+            await notify_pending_offers(bot, pending)
+            await notify_customer_manager_reply(
+                bot,
+                updated,
+                kind="message",
+                hint="Оплата подтверждена. Менеджер подбирает исполнителя.",
+                manager_id=manager_id,
+            )
+        elif order.status == "in_progress":
+            await notify_customer_manager_reply(
+                bot,
+                updated,
+                kind="message",
+                hint=(
+                    "Оплата подтверждена. Заказ в работе."
+                ),
+                manager_id=manager_id,
+            )
     return updated, None
 
 
@@ -174,13 +190,10 @@ async def reject_payment(
         updated,
         f"⚠️ <b>Оплата не подтверждена</b> · статус: {status_label(updated.status)}",
     )
-    from bot.customer_payment_webapp import notify_customer_payment_rejected
+    from bot.payment_reject_followup import after_payment_rejected
 
-    await notify_customer_payment_rejected(
-        bot,
-        updated,
-        note=note,
-        manager_id=manager_id,
+    await after_payment_rejected(
+        bot, updated, manager_id=manager_id, note=note
     )
     return updated, None
 

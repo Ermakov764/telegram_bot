@@ -6,6 +6,7 @@ class Settings(BaseSettings):
 
     bot_token: str = ""
     manager_telegram_ids: str = ""
+    executor_telegram_ids: str = ""
     webapp_host: str = "127.0.0.1"
     webapp_port: int = 8787
     webapp_public_url: str = ""
@@ -31,6 +32,11 @@ class Settings(BaseSettings):
         if not self.manager_telegram_ids.strip():
             return set()
         return {int(x.strip()) for x in self.manager_telegram_ids.split(",") if x.strip()}
+
+    def executor_ids(self) -> set[int]:
+        if not self.executor_telegram_ids.strip():
+            return set()
+        return {int(x.strip()) for x in self.executor_telegram_ids.split(",") if x.strip()}
 
     def forum_chat_id(self) -> int | None:
         raw = (self.manager_forum_chat_id or "").strip()

@@ -1,0 +1,148 @@
+"""Офферы исполнителю (MVP, store.json)."""
+
+from __future__ import annotations
+
+import logging
+from uuid import uuid4
+
+from aiogram import Bot
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from bot.config import settings
+from bot.formatting import escape_html, order_status_label
+from bot.storage import MemoryStore, store, utc_now_iso
+
+log = logging.getLogger(__name__)
+
+
+def offer_format(order, app, offer: dict) -> str:
+    price = ""
+    if app and app.price_rub:
+        price = f"\nСумма: <b>{int(app.price_rub):,} ₽</b>".replace(",", " ")
+    desc = (order.description or (app.description if app else "") or "").strip()
+    if len(desc) > 400:
+        desc = desc[:397] + "…"
+    parts = (
+        f"\nЧастей: {order.parts_count}"
+        if order.parts_count and order.parts_count > 1
+        else ""
+    )
+    att = len(app.draft_attachments or []) if app else 0
+    files = f"\nМатериалы заказчика: <b>{att}</b> файл(ов) (после принятия)" if att else ""
+    return (
+        f"📋 <b>Предложение по заказу</b> <code>{order.id[:8]}</code>\n"
+        f"{escape_html(order.work_type_name)} — {escape_html(order.topic[:80])}\n"
+        f"Статус: {escape_html(order_status_label(order.status))}"
+        f"{price}{parts}"
+        + (f"\n\n{escape_html(desc)}" if desc else "")
+        + files
+        + "\n\n<i>Заказчик недоступен — вопросы только менеджеру.</i>"
+    )
+
+
+def offer_keyboard(offer_id: str) -> InlineKeyboardMarkup:
+    short = offer_id[:12]
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Принять",
+                    callback_data=f"exec:offer:ok:{short}",
+                ),
+                InlineKeyboardButton(
+                    text="❌ Отказ",
+                    callback_data=f"exec:offer:no:{short}",
+                ),
+            ],
+        ]
+    )
+
+
+def create_offers_for_order(st: MemoryStore, order_id: str) -> list[dict]:
+    order = st.orders.get(order_id)
+    if not order or order.status != "awaiting_executor":
+        return []
+    executors = settings.executor_ids()
+    if not executors:
+        return []
+    created: list[dict] = []
+    now = utc_now_iso()
+    for eid in sorted(executors):
+        if any(
+            o.get("order_id") == order_id
+            and o.get("executor_telegram_id") == eid
+            and o.get("status") == "pending"
+            for o in st.executor_offers
+        ):
+            continue
+        row = {
+            "id": uuid4().hex[:12],
+            "order_id": order_id,
+            "executor_telegram_id": eid,
+            "status": "pending",
+            "created_at": now,
+        }
+        st.executor_offers.append(row)
+        created.append(row)
+    if created:
+        st.save()
+    return created
+
+
+async def notify_pending_offers(bot: Bot, offers: list[dict]) -> None:
+    for offer in offers:
+        order = store.orders.get(offer.get("order_id", ""))
+        if not order:
+            continue
+        app = store.applications.get(order.application_id)
+        eid = int(offer["executor_telegram_id"])
+        text = offer_format(order, app, offer)
+        try:
+            await bot.send_message(
+                eid,
+                text + "\n\n👇 Решение по предложению:",
+                reply_markup=offer_keyboard(offer["id"]),
+            )
+        except Exception:
+            log.exception("notify executor offer %s", offer.get("id"))
+
+
+async def deliver_materials_to_executor(
+    bot: Bot, *, order_id: str, executor_id: int
+) -> None:
+    order = store.orders.get(order_id)
+    if not order:
+        return
+    app = store.applications.get(order.application_id)
+    if not app or not app.draft_attachments:
+        await bot.send_message(
+            executor_id,
+            "Материалов от заказчика в заявке нет — уточните у менеджера.",
+        )
+        return
+    await bot.send_message(
+        executor_id,
+        f"📎 Материалы по заказу <code>{order_id[:8]}</code> (только для работы):",
+    )
+    for att in app.draft_attachments:
+        fid = att.get("file_id")
+        if not fid:
+            continue
+        name = att.get("name", "файл")
+        try:
+            if att.get("kind") == "photo":
+                await bot.send_photo(executor_id, fid, caption=name[:200])
+            else:
+                await bot.send_document(executor_id, fid, caption=name[:200])
+        except Exception:
+            log.exception("send material to executor order=%s", order_id[:8])
+
+
+def find_offer(offer_id: str) -> dict | None:
+    pref = (offer_id or "").strip()
+    if not pref:
+        return None
+    for o in store.executor_offers:
+        if o.get("id") == pref or str(o.get("id", "")).startswith(pref):
+            return o
+    return None

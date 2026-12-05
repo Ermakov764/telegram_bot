@@ -97,11 +97,55 @@ function maxReceiptFiles() {
   return Math.min(view?.max_receipt_files || MAX_RECEIPT_FILES, MAX_RECEIPT_FILES);
 }
 
+let uploadBusy = false;
+let uploadHintTimer = null;
+
 function updateSubmitState() {
   const btn = $("btnSubmit");
   if (!btn) return;
-  const can = view?.can_submit && selectedFiles.length > 0 && !view?.payment_pending;
+  const can =
+    view?.can_submit && selectedFiles.length > 0 && !view?.payment_pending && !uploadBusy;
   btn.disabled = !can;
+}
+
+function setUploadBusy(busy, { count = 0 } = {}) {
+  uploadBusy = busy;
+  const app = $("app");
+  const overlay = $("uploadOverlay");
+  const drop = $("fileDrop");
+  const closeBtn = $("btnCloseTop");
+  if (busy) {
+    app?.classList.add("pay-app--busy");
+    show(overlay);
+    $("uploadOverlaySub").textContent =
+      count > 1
+        ? `Обрабатываем ${count} файла. Обычно 5–15 секунд.`
+        : "Загружаем файл на сервер. Обычно 5–15 секунд.";
+    const hints = [
+      "Загружаем файлы…",
+      "Передаём в Telegram…",
+      "Отправляем менеджеру на проверку…",
+    ];
+    let step = 0;
+    $("uploadOverlayTitle").textContent = hints[0];
+    uploadHintTimer = window.setInterval(() => {
+      step = (step + 1) % hints.length;
+      const t = $("uploadOverlayTitle");
+      if (t) t.textContent = hints[step];
+    }, 1800);
+    drop?.classList.add("file-drop--muted");
+    if (closeBtn) closeBtn.disabled = true;
+  } else {
+    app?.classList.remove("pay-app--busy");
+    hide(overlay);
+    if (uploadHintTimer) {
+      clearInterval(uploadHintTimer);
+      uploadHintTimer = null;
+    }
+    drop?.classList.remove("file-drop--muted");
+    if (closeBtn) closeBtn.disabled = false;
+  }
+  updateSubmitState();
 }
 
 function renderFileList() {
@@ -316,10 +360,11 @@ $("fileInput")?.addEventListener("change", () => {
 });
 
 $("btnSubmit")?.addEventListener("click", async () => {
-  if (!selectedFiles.length || !appId) return;
+  if (!selectedFiles.length || !appId || uploadBusy) return;
   const btn = $("btnSubmit");
-  btn.disabled = true;
   const prev = btn.textContent;
+  const n = selectedFiles.length;
+  setUploadBusy(true, { count: n });
   btn.textContent = "Отправка…";
   try {
     const data = await apiPostFiles(
@@ -333,9 +378,10 @@ $("btnSubmit")?.addEventListener("click", async () => {
     tg?.HapticFeedback?.notificationOccurred?.("success");
   } catch (e) {
     tg?.showAlert?.(String(e.message || e));
-    updateSubmitState();
   } finally {
+    setUploadBusy(false);
     btn.textContent = prev;
+    updateSubmitState();
   }
 });
 
