@@ -1038,6 +1038,9 @@ class MemoryStore:
                 continue
             if int(o.get("executor_telegram_id") or 0) != int(executor_id):
                 continue
+            order = self.orders.get(o.get("order_id", ""))
+            if not order or order.status != "awaiting_executor" or int(executor_id) in {order.customer_telegram_id, order.manager_telegram_id}:
+                continue
             out.append(dict(o))
         out.sort(key=lambda x: x.get("created_at") or "")
         return out
@@ -1068,6 +1071,8 @@ class MemoryStore:
         order = self.orders.get(offer.get("order_id", ""))
         if not order or order.status != "awaiting_executor":
             return None, "Заказ уже не ждёт исполнителя"
+        if int(executor_id) in {order.customer_telegram_id, order.manager_telegram_id}:
+            return None, "Нельзя принять собственный заказ"
         now = utc_now_iso()
         offer["status"] = "accepted"
         offer["responded_at"] = now

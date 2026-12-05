@@ -68,6 +68,8 @@ def create_offers_for_order(st: MemoryStore, order_id: str) -> list[dict]:
     created: list[dict] = []
     now = utc_now_iso()
     for eid in sorted(executors):
+        if eid in {order.customer_telegram_id, order.manager_telegram_id}:
+            continue
         if any(
             o.get("order_id") == order_id
             and o.get("executor_telegram_id") == eid
@@ -92,10 +94,12 @@ def create_offers_for_order(st: MemoryStore, order_id: str) -> list[dict]:
 async def notify_pending_offers(bot: Bot, offers: list[dict]) -> None:
     for offer in offers:
         order = store.orders.get(offer.get("order_id", ""))
-        if not order:
+        if not order or order.status != "awaiting_executor" or offer.get("status") != "pending":
             continue
         app = store.applications.get(order.application_id)
         eid = int(offer["executor_telegram_id"])
+        if eid in {order.customer_telegram_id, order.manager_telegram_id} or store.get_role(eid) != "executor":
+            continue
         text = offer_format(order, app, offer)
         try:
             await bot.send_message(
@@ -103,6 +107,10 @@ async def notify_pending_offers(bot: Bot, offers: list[dict]) -> None:
                 text + "\n\n👇 Решение по предложению:",
                 reply_markup=offer_keyboard(offer["id"]),
             )
+            saved = next((o for o in store.executor_offers if o.get("id") == offer.get("id")), None)
+            if saved is not None:
+                saved["notified_at"] = utc_now_iso()
+            store.save()
         except Exception:
             log.exception("notify executor offer %s", offer.get("id"))
 

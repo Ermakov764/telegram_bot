@@ -14,6 +14,9 @@ ORDER_ATTENTION_LABEL = {
 def order_action_hint(
     order: OrderDraft, *, manager_telegram_id: int, can_act: bool
 ) -> str:
+    if order.status == "awaiting_executor" and can_act:
+        eligible = any(o.get("order_id") == order.id and o.get("status") == "pending" and o.get("executor_telegram_id") not in (order.customer_telegram_id, order.manager_telegram_id) for o in store.executor_offers)
+        return "Ожидается ответ исполнителя" if eligible else "Нет доступных исполнителей для этого заказа"
     if order.status == "quality_review" and can_act:
         return ORDER_ATTENTION_LABEL["quality"]
     if order.status == "in_progress" and can_act:
