@@ -4032,10 +4032,11 @@ async function sendMessage() {
   try {
     const body = { text };
     if (pendingReply?.msg_id) body.reply_to_msg_id = pendingReply.msg_id;
-    await api(executorMode ? `/api/manager/orders/${orderId}/executor-chat` : `/api/manager/applications/${chatAppId(app)}/messages`, {
+    const result = await api(executorMode ? `/api/manager/orders/${orderId}/executor-chat` : `/api/manager/applications/${chatAppId(app)}/messages`, {
       method: "POST",
       body: JSON.stringify(body),
     });
+    if (executorMode && !result.notified) toast("Сообщение сохранено. Уведомление появится при входе исполнителя в бота.", 4500);
     if (selectedId === orderId && executorMode === isExecutorPanel()) {
       clearPendingReply();
       await loadMessages(orderId, {force: true});

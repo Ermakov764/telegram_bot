@@ -162,21 +162,51 @@ async def my_orders(message: Message) -> None:
     eid = _executor_id(message)
     if eid is None:
         return
+    text, kb = _executor_orders_page(eid, 0)
+    await message.answer(text, reply_markup=kb)
+
+
+def _executor_orders_page(eid: int, page: int):
     rows = store.executor_orders(eid)
     if not rows:
-        await message.answer("Пока нет заказов в работе — примите предложение.")
-        return
+        return "Пока нет заказов в работе — примите предложение.", None
     rows.sort(key=lambda o: (not bool(store.executor_unread_messages(eid, o.id)), o.deadline_at or "9999", o.created_at))
-    buttons = [[InlineKeyboardButton(text=f"{'🔴 ' if store.executor_unread_messages(eid, o.id) else ''}{o.work_type_name} — {o.topic[:35]} · {o.id[:8]}", callback_data=f"exec:order:{o.id}")] for o in rows]
-    await message.answer("<b>Ваши заказы:</b> выберите заказ, чтобы увидеть подробности.", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    pages = max(1, (len(rows) + 7) // 8)
+    page = max(0, min(page, pages - 1))
+    buttons = [[InlineKeyboardButton(text=f"{'🔴 ' if store.executor_unread_messages(eid, o.id) else ''}{o.work_type_name} — {o.topic[:35]} · {o.id[:8]}", callback_data=f"exec:order:{o.id}")] for o in rows[page * 8:(page + 1) * 8]]
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(text="◀️ Назад", callback_data=f"exec:orders:{page - 1}"))
+    if page + 1 < pages:
+        nav.append(InlineKeyboardButton(text="Далее ▶️", callback_data=f"exec:orders:{page + 1}"))
+    if nav:
+        buttons.append(nav)
+    return f"<b>Ваши заказы</b> · страница {page + 1}/{pages}\nВыберите заказ, чтобы увидеть подробности.", InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+@router.callback_query(F.data.startswith("exec:orders:"))
+async def executor_orders_page(callback: CallbackQuery) -> None:
+    uid = callback.from_user.id
+    raw = (callback.data or "").split(":")[-1]
+    if store.get_role(uid) != "executor" or not raw.isdigit():
+        await callback.answer("Список недоступен", show_alert=True)
+        return
+    text, kb = _executor_orders_page(uid, int(raw))
+    await callback.answer()
+    await callback.message.edit_text(text, reply_markup=kb)
 
 
 @router.callback_query(F.data.startswith("exec:order:"))
-async def executor_order_card(callback: CallbackQuery) -> None:
+async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> None:
     order = _executor_order(callback.from_user.id, (callback.data or "").split(":", 2)[-1])
     if not order:
         await callback.answer("Заказ недоступен", show_alert=True)
         return
+    if await state.get_state() == ExecutorChat.active.state:
+        await state.clear()
+        from bot.executor_notify import active_executor_sessions
+        active_executor_sessions.discard(callback.from_user.id)
+        await callback.message.answer("Меню исполнителя", reply_markup=main_menu_for_user(callback.from_user.id))
     app = store.applications.get(order.application_id)
     files = len(app.draft_attachments or []) if app else 0
     rows = store.submissions_for_order(order.id)
@@ -255,6 +285,46 @@ async def finish_submission(message: Message, state: FSMContext) -> None:
             await message.bot.send_message(order.manager_telegram_id, f"📥 Исполнитель передал работу по заказу <code>{order.id[:8]}</code>. Откройте заказ в панели для проверки.")
         except Exception:
             log.exception("Work submission notification failed")
+
+
+@router.message(WorkSubmission.collecting, F.media_group_id)
+async def collect_submission_album(message: Message, state: FSMContext) -> None:
+    from bot.media_group_buffer import schedule_media_group
+    uid = _executor_id(message)
+    data = await state.get_data()
+    order_id = data.get("submission_order", "")
+
+    async def collect(batch: list[Message]) -> None:
+        if uid is None or await state.get_state() != WorkSubmission.collecting.state:
+            await batch[-1].answer("Сдача больше не открыта. Выберите заказ и приложите файлы снова.")
+            return
+        async with _submission_locks.setdefault(uid, asyncio.Lock()):
+            current = await state.get_data()
+            order = _executor_order(uid, order_id)
+            if not order or order.status != "in_progress" or current.get("submission_order") != order_id:
+                await batch[-1].answer("Сдача больше недоступна.")
+                return
+            files = current.get("submission_files", [])
+            comment = current.get("submission_comment", "")
+            added = 0
+            for item in batch:
+                if len(files) >= 10:
+                    break
+                if item.document:
+                    file = {"file_id": item.document.file_id, "name": item.document.file_name or "файл", "kind": "document"}
+                elif item.photo:
+                    file = {"file_id": item.photo[-1].file_id, "name": "Фото.jpg", "kind": "photo"}
+                else:
+                    continue
+                files.append(file)
+                added += 1
+                if item.caption:
+                    comment = (comment + "\n" + item.caption.strip()).strip()[:4000]
+            await state.update_data(submission_files=files, submission_comment=comment)
+        skipped = len(batch) - added
+        extra = f" Не добавлено: {skipped} (максимум 10 файлов)." if skipped else ""
+        await batch[-1].answer(f"Добавлено файлов: {added}, всего: {len(files)}.{extra} Нажмите «Передать на проверку».")
+    schedule_media_group(message, collect)
 
 
 @router.message(WorkSubmission.collecting)
