@@ -63,6 +63,8 @@ class OrderDraft:
     created_at: str = field(default_factory=utc_now_iso)
     deadline_at: str | None = None
     reminder_flags: dict[str, str] = field(default_factory=dict)
+    executor_accepted_at: str | None = None
+    executor_acceptance_seen: bool = True
 
 
 @dataclass
@@ -176,8 +178,23 @@ class MemoryStore:
         self._migrate_payment_verify_receipts()
         self._migrate_orders_from_applications()
         self._migrate_order_managers()
+        self._migrate_executor_acceptance()
         # Ожидающие ответа предложения должны переживать перезапуск.
         self._migrate_quote_payment_fields()
+
+    def _migrate_executor_acceptance(self) -> None:
+        changed = False
+        for offer in self.executor_offers:
+            if offer.get("status") != "accepted":
+                continue
+            order = self.orders.get(offer.get("order_id", ""))
+            if not order or order.executor_accepted_at or order.executor_telegram_id != offer.get("executor_telegram_id") or order.status in self._TERMINAL_ORDER_STATUSES:
+                continue
+            order.executor_accepted_at = offer.get("responded_at") or offer.get("created_at") or utc_now_iso()
+            order.executor_acceptance_seen = False
+            changed = True
+        if changed:
+            self.save()
 
     def _migrate_quote_payment_fields(self) -> None:
         from bot.quote_backfill import backfill_quote_fields
@@ -1085,6 +1102,8 @@ class MemoryStore:
                     o["responded_at"] = now
         order.executor_telegram_id = int(executor_id)
         order.status = "in_progress"
+        order.executor_accepted_at = now
+        order.executor_acceptance_seen = False
         self.complete_tasks(order.id, task_types={"matching", "assignment_sla"})
         self.save()
         return order, None

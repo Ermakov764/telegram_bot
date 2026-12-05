@@ -558,6 +558,8 @@ def _order_item(
         "customer_telegram_id": o.customer_telegram_id,
         "manager_telegram_id": o.manager_telegram_id,
         "executor_telegram_id": o.executor_telegram_id,
+        "executor_accepted_at": o.executor_accepted_at,
+        "executor_acceptance_unread": bool(o.executor_accepted_at and not o.executor_acceptance_seen),
         "executor_unread": sum(1 for m in store.executor_conversation(o.id) if m.get("sender") == "executor" and not m.get("manager_read")),
         "executor_last_message_at": (store.executor_conversation(o.id)[-1].get("at") if store.executor_conversation(o.id) else None),
         "deadline_at": o.deadline_at,
@@ -911,6 +913,19 @@ async def get_order(
     if not order:
         raise HTTPException(404, "Заказ не найден")
     return _order_item(order, manager_telegram_id=user.telegram_id)
+
+
+@app.post("/api/manager/orders/{order_id}/executor-acceptance/seen")
+async def acknowledge_executor_acceptance(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order = _resolve_order(order_id)
+    if not order:
+        raise HTTPException(404, "Заказ не найден")
+    allowed, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
+    if not allowed:
+        raise HTTPException(403, tip)
+    order.executor_acceptance_seen = True
+    store.save()
+    return {"ok": True}
 
 
 class OrderAdvanceIn(BaseModel):

@@ -2240,6 +2240,7 @@ function selectedApp() {
 function sortedApplications() {
   const list = [...applications];
   list.sort((a, b) => {
+    if (isOrderPanel() && !!a.executor_acceptance_unread !== !!b.executor_acceptance_unread) return a.executor_acceptance_unread ? -1 : 1;
     if (isOrderPanel() && !!a.executor_unread !== !!b.executor_unread) return a.executor_unread ? -1 : 1;
     const au = a.needs_payment_verify ? 1 : 0;
     const bu = b.needs_payment_verify ? 1 : 0;
@@ -2372,6 +2373,7 @@ function renderAppList() {
       : 0;
     const waitHot = waitMin >= 30 || !!a.needs_payment_verify;
     const foot = [];
+    if (a.entity === "order" && a.executor_acceptance_unread) foot.push('<span class="badge badge--unread">Исполнитель принял заказ</span>');
     if (a.entity === "order" && a.executor_unread) foot.push(`<span class="badge badge--unread">Исполнитель: ${Number(a.executor_unread)} новых</span>`);
     if (action) {
       foot.push(`<span class="badge badge--action">${escapeHtml(action)}</span>`);
@@ -2428,6 +2430,7 @@ function renderOrderStrip(app) {
     ? `<p class="order-strip__desc muted">${escapeHtml(reqShort.length > 120 ? `${reqShort.slice(0, 120)}…` : reqShort)}</p>`
     : "";
   strip.innerHTML = `
+    ${app.entity === "order" && app.executor_acceptance_unread && app.can_act ? `<div class="executor-accepted-banner"><span>✅ Исполнитель принял заказ${app.executor_accepted_at ? ` · ${escapeHtml(formatTime(app.executor_accepted_at))}` : ""}. Работа началась.</span><button type="button" class="pill-btn" id="ackExecutorAcceptance">Понятно</button></div>` : ""}
     <div class="order-strip__grid">
       <span class="order-strip__item"><b>Статус</b> ${escapeHtml(app.status_label)}</span>
       ${price}
@@ -2445,6 +2448,12 @@ function renderOrderStrip(app) {
     }
     ${reqBlock}
   `;
+  $("#ackExecutorAcceptance")?.addEventListener("click", async () => {
+    const btn = $("#ackExecutorAcceptance"); btn.disabled = true;
+    try { await api(`/api/manager/orders/${app.id}/executor-acceptance/seen`, {method: "POST", body: "{}"});
+      app.executor_acceptance_unread = false; renderOrderStrip(app); renderAppList(); await loadApps();
+    } catch (e) { btn.disabled = false; showActionError(e); }
+  });
 }
 
 function renderAppDetails(app) {

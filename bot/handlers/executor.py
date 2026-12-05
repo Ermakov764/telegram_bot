@@ -108,6 +108,11 @@ async def offer_callback(callback: CallbackQuery) -> None:
             await callback.answer(err or "Ошибка", show_alert=True)
             return
         await callback.answer("Заказ принят")
+        if order.manager_telegram_id:
+            try:
+                await callback.bot.send_message(order.manager_telegram_id, f"✅ Исполнитель принял заказ <code>{order.id[:8]}</code>. Заказ в работе. Откройте карточку заказа в панели.")
+            except Exception:
+                log.exception("Executor acceptance notification failed")
         if callback.message:
             await callback.message.edit_reply_markup(reply_markup=None)
             await callback.message.answer(

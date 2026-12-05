@@ -9,6 +9,7 @@ ORDER_ATTENTION_LABEL = {
     "quality": "Проверить работу",
     "in_progress": "Контроль выполнения",
     "executor_message": "Сообщение исполнителя",
+    "executor_accepted": "Исполнитель принял заказ",
 }
 
 
@@ -62,7 +63,9 @@ def manager_order_attention_entries(
         out.append((priority, order, kind))
 
     for order in store.manager_in_progress_orders(manager_telegram_id):
-        if any(m.get("sender") == "executor" and not m.get("manager_read") for m in store.executor_conversation(order.id)):
+        if order.executor_accepted_at and not order.executor_acceptance_seen:
+            add(order, 120, "executor_accepted")
+        elif any(m.get("sender") == "executor" and not m.get("manager_read") for m in store.executor_conversation(order.id)):
             add(order, 110, "executor_message")
         elif order.status == "quality_review":
             add(order, 95, "quality")
