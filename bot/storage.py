@@ -990,10 +990,13 @@ class MemoryStore:
         return order
 
     def add_executor_message(self, order_id: str, sender: str, sender_id: int,
-                             text: str = "", attachment: dict | None = None) -> dict:
+                             text: str = "", attachment: dict | None = None,
+                             reply_to_msg_id: str | None = None) -> dict:
         row = {"id": uuid4().hex, "order_id": order_id, "sender": sender,
                "sender_id": sender_id, "text": text, "attachment": attachment,
                "at": utc_now_iso(), "manager_read": sender == "manager"}
+        if reply_to_msg_id:
+            row["reply_to_msg_id"] = reply_to_msg_id
         self.executor_messages.append(row)
         self.save()
         return row

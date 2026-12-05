@@ -1179,31 +1179,39 @@ async def executor_chat_send(order_id: str, body: SendMessageIn, user: WebAppUse
     message = body.text.strip()
     if not message or len(message) > 4000:
         raise HTTPException(400, "Введите сообщение длиной до 4000 символов")
+    reply_id = body.reply_to_msg_id if any(r.get("id") == body.reply_to_msg_id for r in store.executor_conversation(order.id)) else None
+    replied = next((r for r in store.executor_conversation(order.id) if r.get("id") == reply_id), None)
     async def send(bot: Bot):
         from html import escape
-        await bot.send_message(order.executor_telegram_id, f"💬 Менеджер, заказ <code>{order.id[:8]}</code>:\n{escape(message)}\n\nОтветить: «Написать менеджеру».")
+        quote = ("↪ " + escape((replied.get("text") or "📎 Вложение")[:200]) + "\n\n") if replied else ""
+        await bot.send_message(order.executor_telegram_id, f"💬 Менеджер, заказ <code>{order.id[:8]}</code>:\n{quote}{escape(message)}\n\nОтветить: «Написать менеджеру».")
     try:
         await _with_bot(send)
     except Exception:
         raise HTTPException(502, "Не удалось доставить сообщение исполнителю")
-    store.add_executor_message(order.id, "manager", user.telegram_id, message)
+    store.add_executor_message(order.id, "manager", user.telegram_id, message, reply_to_msg_id=reply_id)
     return {"delivered": True}
 
 
 @app.post("/api/manager/orders/{order_id}/executor-chat/file")
-async def executor_chat_upload(order_id: str, file: UploadFile = File(...), user: WebAppUser = Depends(get_webapp_user)) -> dict:
+async def executor_chat_upload(order_id: str, file: UploadFile = File(...), caption: str = Form(""), reply_to_msg_id: str = Form(""), user: WebAppUser = Depends(get_webapp_user)) -> dict:
     order = _executor_chat_order(order_id, user, sending=True)
     raw = await file.read(20 * 1024 * 1024 + 1)
     if not raw or len(raw) > 20 * 1024 * 1024:
         raise HTTPException(400, "Файл пуст или больше 20 МБ")
     name = (file.filename or "file.bin")[:200]
+    caption = caption.strip()
+    if len(caption) > 900:
+        raise HTTPException(400, "Подпись к файлу должна быть не длиннее 900 символов")
+    reply_id = reply_to_msg_id if any(r.get("id") == reply_to_msg_id for r in store.executor_conversation(order.id)) else None
     async def send(bot: Bot):
-        return await bot.send_document(order.executor_telegram_id, BufferedInputFile(raw, filename=name), caption=f"Файл от менеджера по заказу {order.id[:8]}")
+        from html import escape
+        return await bot.send_document(order.executor_telegram_id, BufferedInputFile(raw, filename=name), caption=f"Файл от менеджера по заказу {order.id[:8]}" + ("\n" + escape(caption) if caption else ""))
     try:
         sent = await _with_bot(send)
     except Exception:
         raise HTTPException(502, "Не удалось доставить файл исполнителю")
-    store.add_executor_message(order.id, "manager", user.telegram_id, attachment={"file_id": sent.document.file_id, "name": name, "kind": "document"})
+    store.add_executor_message(order.id, "manager", user.telegram_id, text=caption, attachment={"file_id": sent.document.file_id, "name": name, "kind": "document"}, reply_to_msg_id=reply_id)
     return {"delivered": True}
 
 

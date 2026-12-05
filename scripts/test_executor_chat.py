@@ -42,22 +42,31 @@ async def main():
             raise AssertionError("other manager has access")
         except HTTPException as exc:
             assert exc.status_code == 403
-        st.add_executor_message(order.id, "executor", 303, "Вопрос", {"file_id": "file", "name": "x.pdf"})
+        incoming = st.add_executor_message(order.id, "executor", 303, "Вопрос", {"file_id": "file", "name": "x.pdf"})
         assert not st.manager_inbox and not st.customer_inbox
         sent = []
         class FakeBot:
             async def send_message(self, user_id, text):
                 sent.append((user_id, text))
+            async def send_document(self, user_id, document, caption):
+                sent.append((user_id, caption))
+                return SimpleNamespace(document=SimpleNamespace(file_id="upload"))
         async def with_bot(fn):
             return await fn(FakeBot())
         api._with_bot = with_bot
-        await api.executor_chat_send(order.id, api.SendMessageIn(text="Ответ <тест>"), owner)
+        await api.executor_chat_send(order.id, api.SendMessageIn(text="Ответ <тест>", reply_to_msg_id=incoming["id"]), owner)
         assert sent[0][0] == 303 and "&lt;тест&gt;" in sent[0][1]
+        assert "Вопрос" in sent[0][1]
+        class FakeUpload:
+            filename = "test.txt"
+            async def read(self, size): return b"test"
+        await api.executor_chat_upload(order.id, FakeUpload(), "подпись", incoming["id"], owner)
         history = await api.executor_chat_history(order.id, owner)
-        assert [x["text"] for x in history["messages"]] == ["Вопрос", "Ответ <тест>"]
+        assert [x["text"] for x in history["messages"]] == ["Вопрос", "Ответ <тест>", "подпись"]
+        assert all(x["reply_to_msg_id"] == incoming["id"] for x in history["messages"][1:])
         assert history["messages"][0]["manager_read"]
         st = storage.MemoryStore()
-        assert len(st.executor_conversation(order.id)) == 2
+        assert len(st.executor_conversation(order.id)) == 3
         assert not st.manager_inbox and not st.customer_inbox
         st.orders[order.id].status = "closed"
         api.store = st
