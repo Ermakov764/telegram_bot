@@ -107,6 +107,7 @@ class MemoryStore:
         self.executor_offers: list[dict[str, Any]] = []
         self.executor_messages: list[dict[str, Any]] = []
         self.work_submissions: list[dict[str, Any]] = []
+        self.executor_submission_drafts: dict[str, dict[str, Any]] = {}
         self._load()
 
     def _load(self) -> None:
@@ -173,6 +174,7 @@ class MemoryStore:
             self.executor_offers = list(raw.get("executor_offers") or [])
             self.executor_messages = list(raw.get("executor_messages") or [])
             self.work_submissions = list(raw.get("work_submissions") or [])
+            self.executor_submission_drafts = dict(raw.get("executor_submission_drafts") or {})
         except (json.JSONDecodeError, TypeError, KeyError):
             pass
         self._migrate_work_tasks()
@@ -325,6 +327,7 @@ class MemoryStore:
             "executor_offers": self.executor_offers,
             "executor_messages": self.executor_messages,
             "work_submissions": self.work_submissions,
+            "executor_submission_drafts": self.executor_submission_drafts,
         }
         DATA_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -996,6 +999,11 @@ class MemoryStore:
         row = {"id": uuid4().hex, "order_id": order_id, "sender": sender,
                "sender_id": sender_id, "text": text, "attachment": attachment,
                "at": utc_now_iso(), "manager_read": sender == "manager"}
+        if sender == "executor":
+            from bot.config import settings
+            order = self.orders.get(order_id)
+            recipients = {order.manager_telegram_id} if order and order.manager_telegram_id else settings.manager_ids()
+            row["manager_notification_pending"] = list(recipients)
         if sender == "manager":
             row["executor_read"] = False
             row["executor_notified"] = False

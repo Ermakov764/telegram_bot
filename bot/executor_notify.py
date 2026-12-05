@@ -62,3 +62,43 @@ async def notify_executor_messages(bot: Bot, executor_id: int) -> None:
         store.save()
     if attempted:
         await refresh_executor_menu(bot, executor_id)
+
+
+_manager_notification_lock = None
+
+
+async def retry_manager_notifications(bot: Bot) -> None:
+    """Повторяет сохранённые уведомления; сообщения уже доступны в панели."""
+    import asyncio
+    global _manager_notification_lock
+    if _manager_notification_lock is None:
+        _manager_notification_lock = asyncio.Lock()
+    async with _manager_notification_lock:
+        groups = {}
+        for row in store.executor_messages:
+            for manager_id in row.get("manager_notification_pending", []):
+                groups.setdefault((row.get("order_id"), manager_id), []).append(row)
+        for (order_id, manager_id), rows in groups.items():
+            if not order_id:
+                continue
+            try:
+                await bot.send_message(manager_id, f"💬 Новое сообщение исполнителя по заказу <code>{escape_html(order_id[:8])}</code>. Откройте чат исполнителя в панели.")
+            except Exception:
+                log.warning("Manager notification failed for order %s", order_id, exc_info=True)
+                continue
+            for row in rows:
+                row["manager_notification_pending"] = [x for x in row.get("manager_notification_pending", []) if x != manager_id]
+            store.save()
+
+
+async def notification_retry_loop(bot: Bot) -> None:
+    import asyncio
+    while True:
+        try:
+            await retry_manager_notifications(bot)
+            executor_ids = {o.executor_telegram_id for o in store.orders.values() if o.executor_telegram_id}
+            for executor_id in executor_ids:
+                await notify_executor_messages(bot, executor_id)
+        except Exception:
+            log.exception("Notification retry loop failed")
+        await asyncio.sleep(60)

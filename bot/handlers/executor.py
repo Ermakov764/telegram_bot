@@ -249,14 +249,18 @@ async def start_submission(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(WorkSubmission.collecting)
     from bot.executor_notify import active_executor_sessions
     active_executor_sessions.add(callback.from_user.id)
-    await state.update_data(submission_order=order.id, submission_files=[], submission_comment="")
+    draft = store.executor_submission_drafts.get(order.id, {})
+    await state.update_data(submission_order=order.id, submission_files=list(draft.get("files", [])), submission_comment=draft.get("comment", ""))
     kb = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="✅ Передать на проверку")], [KeyboardButton(text="Отменить сдачу")]], resize_keyboard=True)
     await callback.answer()
-    await callback.message.answer("Пришлите до 10 документов или фотографий и, при необходимости, комментарий текстом. Затем нажмите «Передать на проверку».", reply_markup=kb)
+    await callback.message.answer((f"Черновик восстановлен: файлов {len(draft.get('files', []))}.\n" if draft else "") + "Пришлите до 10 документов или фотографий и, при необходимости, комментарий текстом. Затем нажмите «Передать на проверку».", reply_markup=kb)
 
 
 @router.message(WorkSubmission.collecting, F.text == "Отменить сдачу")
 async def cancel_submission(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    store.executor_submission_drafts.pop(data.get("submission_order", ""), None)
+    store.save()
     await state.clear()
     from bot.executor_notify import active_executor_sessions
     active_executor_sessions.discard(message.from_user.id)
@@ -275,6 +279,8 @@ async def finish_submission(message: Message, state: FSMContext) -> None:
         if not row:
             await message.answer(err or "Не удалось передать работу")
             return
+        store.executor_submission_drafts.pop(data.get("submission_order", ""), None)
+        store.save()
         await state.clear()
     from bot.executor_notify import active_executor_sessions
     active_executor_sessions.discard(uid)
@@ -320,6 +326,8 @@ async def collect_submission_album(message: Message, state: FSMContext) -> None:
                 added += 1
                 if item.caption:
                     comment = (comment + "\n" + item.caption.strip()).strip()[:4000]
+            store.executor_submission_drafts[order_id] = {"files": files, "comment": comment}
+            store.save()
             await state.update_data(submission_files=files, submission_comment=comment)
         skipped = len(batch) - added
         extra = f" Не добавлено: {skipped} (максимум 10 файлов)." if skipped else ""
@@ -360,6 +368,8 @@ async def collect_submission(message: Message, state: FSMContext) -> None:
         if not item and not text:
             await message.answer("Пришлите документ, фотографию или текст.")
             return
+        store.executor_submission_drafts[order.id] = {"files": files, "comment": comment}
+        store.save()
         await state.update_data(submission_files=files, submission_comment=comment)
     await message.answer(f"Добавлено файлов: {len(files)}. Когда всё готово, нажмите «Передать на проверку».")
 
@@ -497,11 +507,9 @@ async def executor_album(message: Message, state: FSMContext) -> None:
             count += 1
         store.save()
         await batch[-1].answer(f"✓ Менеджеру передано файлов: {count}.")
-        if count and order.manager_telegram_id:
-            try:
-                await batch[-1].bot.send_message(order.manager_telegram_id, f"📎 Исполнитель прислал {count} файлов по заказу <code>{order.id[:8]}</code>. Откройте переписку в панели.")
-            except Exception:
-                log.exception("Executor album notification failed")
+        if count:
+            from bot.executor_notify import retry_manager_notifications
+            await retry_manager_notifications(batch[-1].bot)
     schedule_media_group(message, deliver)
 
 
@@ -530,12 +538,8 @@ async def executor_chat_message(message: Message, state: FSMContext) -> None:
     row["telegram_message_id"] = message.message_id
     store.save()
     await message.answer("✓ Сообщение сохранено для менеджера.")
-    recipients = {order.manager_telegram_id} if order.manager_telegram_id else settings.manager_ids()
-    for manager_id in recipients:
-        try:
-            await message.bot.send_message(manager_id, f"💬 Новое сообщение исполнителя по заказу <code>{order.id[:8]}</code>. Откройте чат исполнителя в панели.")
-        except Exception:
-            log.exception("Executor chat notification failed")
+    from bot.executor_notify import retry_manager_notifications
+    await retry_manager_notifications(message.bot)
 
 
 @router.message(F.reply_to_message, F.func(lambda m: _reply_target(m) is not None))
