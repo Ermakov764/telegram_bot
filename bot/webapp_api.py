@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -558,6 +559,9 @@ def _order_item(
         "manager_telegram_id": o.manager_telegram_id,
         "executor_telegram_id": o.executor_telegram_id,
         "executor_unread": sum(1 for m in store.executor_conversation(o.id) if m.get("sender") == "executor" and not m.get("manager_read")),
+        "executor_last_message_at": (store.executor_conversation(o.id)[-1].get("at") if store.executor_conversation(o.id) else None),
+        "deadline_at": o.deadline_at,
+        "work_submissions_count": len(store.submissions_for_order(o.id)),
         "payment_receipt_name": None,
         "payment_receipt_file_id": None,
         "payment_receipt_kind": None,
@@ -888,6 +892,7 @@ async def list_orders(
             _order_item(o, manager_telegram_id=mid)
             for o in store.manager_in_progress_orders(mid)
         ]
+        items.sort(key=lambda item: bool(item.get("executor_unread")), reverse=True)
     return {
         "manager_telegram_id": mid,
         "scope": scope,
@@ -953,6 +958,10 @@ async def post_order_advance(
     ok_act, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
     if not ok_act:
         raise HTTPException(403, tip)
+    if order.executor_telegram_id and body.action.strip() == "submit_review":
+        raise HTTPException(409, "Исполнитель должен передать работу через бота")
+    if store.submissions_for_order(order.id) and body.action.strip() == "accept_quality":
+        raise HTTPException(409, "Используйте проверку переданной работы")
 
     async def run(bot: Bot) -> dict:
         ok, err = await action_advance_order(
@@ -1043,6 +1052,96 @@ def _executor_chat_order(order_id: str, user: WebAppUser, *, sending: bool = Fal
     if sending and order.status in store._TERMINAL_ORDER_STATUSES:
         raise HTTPException(409, "Заказ закрыт")
     return order
+
+
+class OrderDeadlineIn(BaseModel):
+    deadline_at: str | None = None
+
+
+class WorkReviewIn(BaseModel):
+    decision: str
+    comment: str = Field(default="", max_length=4000)
+
+
+@app.put("/api/manager/orders/{order_id}/deadline")
+async def set_order_deadline(order_id: str, body: OrderDeadlineIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order = _resolve_order(order_id)
+    if not order:
+        raise HTTPException(404, "Заказ не найден")
+    ok, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
+    if not ok:
+        raise HTTPException(403, tip)
+    if order.status in store._TERMINAL_ORDER_STATUSES:
+        raise HTTPException(409, "Заказ закрыт")
+    value = None
+    if body.deadline_at:
+        try:
+            parsed = datetime.fromisoformat(body.deadline_at.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                raise ValueError("timezone required")
+            value = parsed.astimezone(timezone.utc).isoformat()
+        except ValueError:
+            raise HTTPException(400, "Укажите дату и время с часовым поясом")
+    order.deadline_at = value
+    order.reminder_flags.pop("deadline_soon", None)
+    order.reminder_flags.pop("deadline_overdue", None)
+    store.save()
+    notified = False
+    if order.executor_telegram_id:
+        from zoneinfo import ZoneInfo
+        label = datetime.fromisoformat(value).astimezone(ZoneInfo("Europe/Moscow")).strftime("%d.%m.%Y %H:%M МСК") if value else "не установлен"
+        try:
+            async def notify(bot: Bot):
+                await bot.send_message(order.executor_telegram_id, f"📅 Срок заказа <code>{order.id[:8]}</code>: {label}.")
+            await _with_bot(notify)
+            notified = True
+        except Exception:
+            pass
+    return {"deadline_at": value, "executor_notified": notified}
+
+
+@app.get("/api/manager/orders/{order_id}/work-submissions")
+async def list_work_submissions(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order = _executor_chat_order(order_id, user)
+    return {"submissions": store.submissions_for_order(order.id), "status": order.status}
+
+
+@app.post("/api/manager/orders/{order_id}/work-submissions/review")
+async def review_work_submission(order_id: str, body: WorkReviewIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order = _executor_chat_order(order_id, user, sending=True)
+    row, err = store.review_executor_work(order.id, user.telegram_id, body.decision, body.comment)
+    if not row:
+        raise HTTPException(409, err or "Не удалось сохранить решение")
+    notified = False
+    from html import escape
+    text = "Работа принята менеджером." if body.decision == "accept" else "Работа возвращена на доработку."
+    if row.get("review_comment"):
+        text += "\n" + escape(row["review_comment"])
+    try:
+        async def notify(bot: Bot):
+            await bot.send_message(order.executor_telegram_id, f"📋 Заказ <code>{order.id[:8]}</code>: {text}")
+        await _with_bot(notify)
+        notified = True
+    except Exception:
+        pass
+    return {"submission": row, "executor_notified": notified}
+
+
+@app.get("/api/manager/orders/{order_id}/work-submissions/{submission_id}/files/{index}")
+async def download_work_file(order_id: str, submission_id: str, index: int, user: WebAppUser = Depends(get_webapp_user)) -> Response:
+    order = _executor_chat_order(order_id, user)
+    row = next((r for r in store.submissions_for_order(order.id) if r.get("id") == submission_id), None)
+    files = (row or {}).get("files") or []
+    if index < 0 or index >= len(files):
+        raise HTTPException(404, "Файл не найден")
+    item = files[index]
+    async def load(bot: Bot):
+        return await download_telegram_file(bot, item["file_id"])
+    try:
+        data, mime, filename = await _with_bot(load)
+    except Exception:
+        raise HTTPException(502, "Не удалось скачать файл")
+    return Response(content=data, media_type=mime, headers={"Content-Disposition": _content_disposition_filename(item.get("name") or filename, inline=False), "Cache-Control": "no-store"})
 
 
 @app.get("/api/manager/orders/{order_id}/executor-chat")

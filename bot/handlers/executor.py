@@ -1,5 +1,5 @@
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, Message, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import CallbackQuery, Message, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
@@ -16,6 +16,9 @@ from bot.keyboards import customer_chat_room_kb
 from bot.menu_kb import main_menu_for_user
 from bot.formatting import escape_html
 import logging
+import asyncio
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 router = Router(name="executor")
 log = logging.getLogger(__name__)
@@ -23,6 +26,29 @@ log = logging.getLogger(__name__)
 
 class ExecutorChat(StatesGroup):
     active = State()
+
+
+class WorkSubmission(StatesGroup):
+    collecting = State()
+
+
+_submission_locks: dict[int, asyncio.Lock] = {}
+
+
+def _deadline_label(value: str | None) -> str:
+    if not value:
+        return "не установлен"
+    try:
+        return datetime.fromisoformat(value).astimezone(ZoneInfo("Europe/Moscow")).strftime("%d.%m.%Y %H:%M МСК")
+    except ValueError:
+        return "не установлен"
+
+
+def _executor_order(uid: int, order_id: str):
+    order = store.orders.get(order_id)
+    if store.get_role(uid) != "executor" or not order or order.executor_telegram_id != uid or order.status in store._TERMINAL_ORDER_STATUSES:
+        return None
+    return order
 
 
 def _executor_id(message: Message) -> int | None:
@@ -113,13 +139,116 @@ async def my_orders(message: Message) -> None:
     if not rows:
         await message.answer("Пока нет заказов в работе — примите предложение.")
         return
-    lines = ["<b>Ваши заказы:</b>"]
-    for o in rows:
-        lines.append(
-            f"• <code>{o.id[:8]}</code> {o.work_type_name} — {o.topic[:40]} "
-            f"({order_status_label(o.status)})"
-        )
-    await message.answer("\n".join(lines))
+    buttons = [[InlineKeyboardButton(text=f"{o.work_type_name} — {o.topic[:35]} · {o.id[:8]}", callback_data=f"exec:order:{o.id}")] for o in rows]
+    await message.answer("<b>Ваши заказы:</b> выберите заказ, чтобы увидеть подробности.", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+
+@router.callback_query(F.data.startswith("exec:order:"))
+async def executor_order_card(callback: CallbackQuery) -> None:
+    order = _executor_order(callback.from_user.id, (callback.data or "").split(":", 2)[-1])
+    if not order:
+        await callback.answer("Заказ недоступен", show_alert=True)
+        return
+    app = store.applications.get(order.application_id)
+    files = len(app.draft_attachments or []) if app else 0
+    rows = store.submissions_for_order(order.id)
+    last = rows[-1] if rows else None
+    review = f"\nПоследнее замечание: {escape_html(last.get('review_comment', ''))}" if last and last.get("status") == "revision" else ""
+    text = (f"<b>Заказ {order.id[:8]}</b>\n{escape_html(order.work_type_name)} — {escape_html(order.topic)}\n"
+            f"Статус: {escape_html(order_status_label(order.status))}\nСрок: {_deadline_label(order.deadline_at)}\n"
+            f"Материалов: {files}\n\n{escape_html(order.description or 'Описание не указано')}{review}")
+    buttons = [[InlineKeyboardButton(text="💬 Написать менеджеру", callback_data=f"exec:chat:{order.id}")],
+               [InlineKeyboardButton(text="📎 Получить материалы", callback_data=f"exec:materials:{order.id}")]]
+    if order.status == "in_progress":
+        buttons.append([InlineKeyboardButton(text="📤 Сдать работу", callback_data=f"exec:submit:{order.id}")])
+    await callback.answer()
+    await callback.message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+
+@router.callback_query(F.data.startswith("exec:materials:"))
+async def executor_materials(callback: CallbackQuery) -> None:
+    order = _executor_order(callback.from_user.id, (callback.data or "").split(":", 2)[-1])
+    if not order:
+        await callback.answer("Заказ недоступен", show_alert=True)
+        return
+    await callback.answer()
+    await deliver_materials_to_executor(callback.bot, order_id=order.id, executor_id=callback.from_user.id)
+
+
+@router.callback_query(F.data.startswith("exec:submit:"))
+async def start_submission(callback: CallbackQuery, state: FSMContext) -> None:
+    order = _executor_order(callback.from_user.id, (callback.data or "").split(":", 2)[-1])
+    if not order or order.status != "in_progress":
+        await callback.answer("Сдача сейчас недоступна", show_alert=True)
+        return
+    await state.set_state(WorkSubmission.collecting)
+    await state.update_data(submission_order=order.id, submission_files=[], submission_comment="")
+    kb = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="✅ Передать на проверку")], [KeyboardButton(text="Отменить сдачу")]], resize_keyboard=True)
+    await callback.answer()
+    await callback.message.answer("Пришлите до 10 документов или фотографий и, при необходимости, комментарий текстом. Затем нажмите «Передать на проверку».", reply_markup=kb)
+
+
+@router.message(WorkSubmission.collecting, F.text == "Отменить сдачу")
+async def cancel_submission(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer("Сдача отменена.", reply_markup=main_menu_for_user(message.from_user.id))
+
+
+@router.message(WorkSubmission.collecting, F.text == "✅ Передать на проверку")
+async def finish_submission(message: Message, state: FSMContext) -> None:
+    uid = _executor_id(message)
+    if uid is None:
+        await state.clear()
+        return
+    async with _submission_locks.setdefault(uid, asyncio.Lock()):
+        data = await state.get_data()
+        row, err = store.submit_executor_work(data.get("submission_order", ""), uid, data.get("submission_files", []), data.get("submission_comment", ""))
+        if not row:
+            await message.answer(err or "Не удалось передать работу")
+            return
+        await state.clear()
+    await message.answer(f"✅ Версия {row['version']} передана на проверку.", reply_markup=main_menu_for_user(uid))
+    order = store.orders[row["order_id"]]
+    if order.manager_telegram_id:
+        try:
+            await message.bot.send_message(order.manager_telegram_id, f"📥 Исполнитель передал работу по заказу <code>{order.id[:8]}</code>. Откройте заказ в панели для проверки.")
+        except Exception:
+            log.exception("Work submission notification failed")
+
+
+@router.message(WorkSubmission.collecting)
+async def collect_submission(message: Message, state: FSMContext) -> None:
+    uid = _executor_id(message)
+    if uid is None:
+        await state.clear()
+        return
+    async with _submission_locks.setdefault(uid, asyncio.Lock()):
+        data = await state.get_data()
+        order = _executor_order(uid, data.get("submission_order", ""))
+        if not order or order.status != "in_progress":
+            await state.clear()
+            await message.answer("Сдача больше недоступна.", reply_markup=main_menu_for_user(uid))
+            return
+        files = data.get("submission_files", [])
+        item = None
+        if message.document:
+            item = {"file_id": message.document.file_id, "name": message.document.file_name or "файл", "kind": "document"}
+        elif message.photo:
+            item = {"file_id": message.photo[-1].file_id, "name": "Фото.jpg", "kind": "photo"}
+        if item and len(files) >= 10:
+            await message.answer("Можно приложить не более 10 файлов.")
+            return
+        if item:
+            files.append(item)
+        text = (message.text or message.caption or "").strip()
+        comment = data.get("submission_comment", "")
+        if text:
+            comment = (comment + "\n" + text).strip()[:4000]
+        if not item and not text:
+            await message.answer("Пришлите документ, фотографию или текст.")
+            return
+        await state.update_data(submission_files=files, submission_comment=comment)
+    await message.answer(f"Добавлено файлов: {len(files)}. Когда всё готово, нажмите «Передать на проверку».")
 
 
 @router.message(F.text == "Написать менеджеру", F.func(lambda m: _executor_id(m) is not None))

@@ -57,6 +57,8 @@ async def main() -> None:
 
     api_task = None
     server = None
+    from bot.order_reminders import reminder_loop
+    reminder_task = asyncio.create_task(reminder_loop(bot))
     if settings.webapp_listen:
         import uvicorn
 
@@ -91,6 +93,8 @@ async def main() -> None:
     try:
         await dp.start_polling(bot)
     finally:
+        reminder_task.cancel()
+        await asyncio.gather(reminder_task, return_exceptions=True)
         if server and api_task:
             server.should_exit = True
             await api_task

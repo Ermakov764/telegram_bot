@@ -1,0 +1,65 @@
+"""Напоминания для назначенных заказов; отметки сохраняются после доставки."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+
+from aiogram import Bot
+from bot.storage import MemoryStore, store
+
+log = logging.getLogger(__name__)
+
+
+def due_order_reminders(st: MemoryStore, now: datetime) -> list[tuple[str, int, str, str, str]]:
+    due = []
+    for order in st.orders.values():
+        if order.status in st._TERMINAL_ORDER_STATUSES:
+            continue
+        if order.deadline_at and order.status == "in_progress":
+            try:
+                deadline = datetime.fromisoformat(order.deadline_at)
+                if deadline.tzinfo is None:
+                    continue
+                if now >= deadline and order.manager_telegram_id:
+                    due.append((order.id, order.manager_telegram_id, "deadline_overdue", order.deadline_at,
+                                f"⚠️ Срок заказа <code>{order.id[:8]}</code> истёк. Проверьте выполнение в панели."))
+                elif now < deadline <= now + timedelta(hours=24) and order.executor_telegram_id:
+                    due.append((order.id, order.executor_telegram_id, "deadline_soon", order.deadline_at,
+                                f"⏰ До срока заказа <code>{order.id[:8]}</code> осталось не более 24 часов."))
+            except (ValueError, TypeError):
+                pass
+        if order.status == "quality_review" and order.manager_telegram_id:
+            rows = st.submissions_for_order(order.id)
+            row = rows[-1] if rows else None
+            if row and row.get("status") == "review":
+                try:
+                    submitted = datetime.fromisoformat(row["submitted_at"])
+                    if submitted.tzinfo is not None and now >= submitted + timedelta(hours=24):
+                        due.append((order.id, order.manager_telegram_id, "review_wait", row["id"],
+                                    f"⏰ Работа по заказу <code>{order.id[:8]}</code> ожидает проверки более суток."))
+                except (ValueError, TypeError, KeyError):
+                    pass
+    return [item for item in due if st.orders[item[0]].reminder_flags.get(item[2]) != item[3]]
+
+
+async def send_due_reminders(bot: Bot, st: MemoryStore = store, now: datetime | None = None) -> None:
+    for order_id, user_id, key, version, text in due_order_reminders(st, now or datetime.now(timezone.utc)):
+        try:
+            await bot.send_message(user_id, text)
+        except Exception:
+            log.exception("Reminder delivery failed for order %s", order_id[:8])
+            continue
+        order = st.orders.get(order_id)
+        if order:
+            order.reminder_flags[key] = version
+            st.save()
+
+
+async def reminder_loop(bot: Bot) -> None:
+    while True:
+        try:
+            await send_due_reminders(bot)
+        except Exception:
+            log.exception("Reminder loop failed")
+        await asyncio.sleep(300)
