@@ -244,6 +244,15 @@
         <footer id="fileLightboxFoot" class="file-lightbox__actions hidden"></footer>
       </div>
     </div>
+    <dialog id="executorChatDialog" class="dialog executor-chat-dialog">
+      <header class="executor-chat-head"><h2 id="executorChatTitle">Чат с исполнителем</h2><button type="button" id="executorChatClose" class="icon-btn" aria-label="Закрыть">×</button></header>
+      <p class="muted small">Отдельная переписка по заказу. Заказчик её не видит.</p>
+      <div id="executorChatThread" class="executor-chat-thread" aria-live="polite"></div>
+      <form id="executorChatForm" class="executor-chat-form">
+        <textarea id="executorChatInput" rows="2" maxlength="4000" placeholder="Сообщение исполнителю" aria-label="Сообщение исполнителю"></textarea>
+        <div class="executor-chat-actions"><label class="pill-btn">📎 Файл<input type="file" id="executorChatFile" hidden></label><button class="pill-btn pill-btn--accent" type="submit">Отправить</button></div>
+      </form>
+    </dialog>
     <dialog id="rejectDialog" class="dialog">
       <form method="dialog" id="rejectForm">
         <h2>Отклонить оплату</h2>

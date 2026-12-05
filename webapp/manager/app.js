@@ -3551,6 +3551,7 @@ function applySelectedAppUI() {
       isOrder && !!app.can_act && !app.is_archived;
     btnExecutorChat.classList.toggle("hidden", !showExecChat);
     btnExecutorChat.disabled = !showExecChat;
+    btnExecutorChat.textContent = app.executor_unread ? `Чат с исполнителем (${app.executor_unread})` : "Чат с исполнителем";
   }
   if (!locked && btnOrderStep) {
     const showStep = isOrder && app.order_next_action && app.can_act;
@@ -4560,11 +4561,84 @@ $("#btnRefuse")?.addEventListener("click", async () => {
     .catch(showActionError);
 });
 
-$("#btnExecutorChat")?.addEventListener("click", () => {
+let executorChatOrderId = null;
+let executorChatTimer = null;
+let executorChatSignature = "";
+async function refreshExecutorChat() {
+  const orderId = executorChatOrderId;
+  if (!orderId) return;
+  const data = await api(`/api/manager/orders/${orderId}/executor-chat`);
+  if (orderId !== executorChatOrderId) return;
+  const thread = $("#executorChatThread");
+  const signature = JSON.stringify(data.messages);
+  if (signature !== executorChatSignature) {
+    const nearBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+    thread.replaceChildren();
+    for (const msg of data.messages) {
+      const item = document.createElement("div");
+      item.className = `executor-chat-message ${msg.sender === "manager" ? "executor-chat-message--mine" : ""}`;
+      const heading = document.createElement("strong");
+      heading.textContent = `${msg.sender === "manager" ? "Менеджер" : "Исполнитель"} · ${formatTime(msg.at)}`;
+      item.append(heading);
+      if (msg.text) { const body = document.createElement("div"); body.textContent = msg.text; item.append(body); }
+      if (msg.attachment) {
+        const file = document.createElement("button");
+        file.type = "button"; file.className = "executor-chat-file";
+        file.textContent = `📎 ${msg.attachment.name || "Файл"}`;
+        file.addEventListener("click", async () => {
+          try {
+            const blob = await fetchFileBlob(`/api/manager/orders/${orderId}/executor-chat/files/${msg.id}`);
+            const url = URL.createObjectURL(blob); const a = document.createElement("a");
+            a.href = url; a.download = msg.attachment.name || "file"; a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
+          } catch (e) { showActionError(e); }
+        });
+        item.append(file);
+      }
+      thread.append(item);
+    }
+    if (!data.messages.length) thread.textContent = "Пока нет сообщений.";
+    if (nearBottom || !executorChatSignature) thread.scrollTop = thread.scrollHeight;
+    executorChatSignature = signature;
+  }
+  $("#executorChatInput").disabled = !!data.closed;
+  $("#executorChatFile").disabled = !!data.closed;
+  $("#executorChatForm button[type=submit]").disabled = !!data.closed;
+}
+$("#btnExecutorChat")?.addEventListener("click", async () => {
   if (!selectedId) return;
   const app = selectedApp();
   if (!app || !(isOrderPanel() || app.entity === "order")) return;
-  toast("Отдельный чат с исполнителем по заказу — следующий шаг разработки");
+  if (!app.executor_telegram_id) { toast("Чат откроется после принятия заказа исполнителем"); return; }
+  executorChatOrderId = selectedId; executorChatSignature = "";
+  $("#executorChatTitle").textContent = `Исполнитель · заказ ${selectedId.slice(0, 8)}`;
+  $("#executorChatThread").textContent = "Загрузка…";
+  $("#executorChatDialog").showModal();
+  try { await refreshExecutorChat(); } catch (e) { showActionError(e); }
+  executorChatTimer = setInterval(() => refreshExecutorChat().catch(() => {}), 5000);
+});
+$("#executorChatClose")?.addEventListener("click", () => $("#executorChatDialog").close());
+$("#executorChatDialog")?.addEventListener("close", () => {
+  executorChatOrderId = null; clearInterval(executorChatTimer); executorChatTimer = null;
+  $("#executorChatInput").value = ""; $("#executorChatFile").value = "";
+  loadApps();
+});
+$("#executorChatForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault(); const text = $("#executorChatInput").value.trim();
+  const orderId = executorChatOrderId; if (!orderId || !text) return;
+  const button = event.currentTarget.querySelector("button[type=submit]"); button.disabled = true;
+  try { await api(`/api/manager/orders/${orderId}/executor-chat`, {method: "POST", body: JSON.stringify({text})});
+    if (orderId === executorChatOrderId) { $("#executorChatInput").value = ""; await refreshExecutorChat(); $("#executorChatThread").scrollTop = $("#executorChatThread").scrollHeight; }
+  } catch (e) { showActionError(e); } finally { button.disabled = false; }
+});
+$("#executorChatFile")?.addEventListener("change", async (event) => {
+  const file = event.target.files[0], orderId = executorChatOrderId; if (!file || !orderId) return;
+  const fd = new FormData(); fd.append("file", file); event.target.disabled = true;
+  try {
+    const response = await fetch(apiUrl(`/api/manager/orders/${orderId}/executor-chat/file`), {method: "POST", headers: buildAuthHeaders(), body: fd});
+    if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(parseApiError(data, "Не удалось отправить файл")); }
+    if (orderId === executorChatOrderId) await refreshExecutorChat();
+  } catch (e) { showActionError(e); } finally { event.target.value = ""; event.target.disabled = false; }
 });
 
 $("#btnOrderStep")?.addEventListener("click", async () => {

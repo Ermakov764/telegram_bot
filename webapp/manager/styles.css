@@ -2199,3 +2199,13 @@ textarea {
     display: inline-block;
   }
 }
+.executor-chat-dialog { width: min(94vw, 650px); max-height: 90dvh; }
+.executor-chat-head, .executor-chat-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.executor-chat-thread { height: min(52dvh, 480px); overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px; background: var(--surface, #f3f5f8); border-radius: 12px; }
+.executor-chat-message { align-self: flex-start; max-width: 90%; border-radius: 12px; padding: 10px 12px; background: #e8edf5; color: #172333; white-space: pre-wrap; overflow-wrap: anywhere; }
+.executor-chat-message--mine { align-self: flex-end; background: #dceaff; }
+.executor-chat-message strong { display: block; font-size: 0.75rem; margin-bottom: 4px; }
+.executor-chat-file { display: block; border: 0; background: transparent; padding: 6px 0; color: #174e97; text-decoration: underline; cursor: pointer; }
+.executor-chat-form { display: grid; gap: 8px; margin-top: 12px; }
+.executor-chat-form textarea { width: 100%; resize: vertical; }
+.executor-chat-actions { justify-content: flex-end; }
