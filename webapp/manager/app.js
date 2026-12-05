@@ -2240,6 +2240,7 @@ function selectedApp() {
 function sortedApplications() {
   const list = [...applications];
   list.sort((a, b) => {
+    if (isOrderPanel() && !!a.executor_unread !== !!b.executor_unread) return a.executor_unread ? -1 : 1;
     const au = a.needs_payment_verify ? 1 : 0;
     const bu = b.needs_payment_verify ? 1 : 0;
     if (bu !== au) return bu - au;
@@ -2371,6 +2372,7 @@ function renderAppList() {
       : 0;
     const waitHot = waitMin >= 30 || !!a.needs_payment_verify;
     const foot = [];
+    if (a.entity === "order" && a.executor_unread) foot.push(`<span class="badge badge--unread">Исполнитель: ${Number(a.executor_unread)} новых</span>`);
     if (action) {
       foot.push(`<span class="badge badge--action">${escapeHtml(action)}</span>`);
     }
@@ -2433,6 +2435,8 @@ function renderOrderStrip(app) {
       <span class="order-strip__item"><b>Создана</b> ${escapeHtml(formatTime(app.created_at) || "—")}</span>
       ${wait ? `<span class="order-strip__item order-strip__item--wait"><b>Клиент</b> ${escapeHtml(wait)}</span>` : ""}
       ${parts}
+      ${app.entity === "order" ? `<span class="order-strip__item"><b>Срок</b> ${escapeHtml(app.deadline_at ? formatMoscowDeadline(app.deadline_at) : "не установлен")}</span>` : ""}
+      ${app.entity === "order" && app.executor_last_message_at ? `<span class="order-strip__item"><b>Чат исполнителя</b> ${escapeHtml(formatTime(app.executor_last_message_at))}</span>` : ""}
     </div>
     ${
       desc
@@ -3480,6 +3484,8 @@ function applySelectedAppUI() {
   const btnComplete = $("#btnComplete");
   const btnOrderStep = $("#btnOrderStep");
   const btnExecutorChat = $("#btnExecutorChat");
+  const btnWorkReview = $("#btnWorkReview");
+  const btnOrderDeadline = $("#btnOrderDeadline");
   const btnSend = $("#btnSend");
   const isOrder = isOrderPanel() || app?.entity === "order";
 
@@ -3519,7 +3525,7 @@ function applySelectedAppUI() {
   const locked = !!app.claimed_by_other;
   const receiptBarActions = $("#receiptBarActions");
   if (locked) {
-    [btnClaim, btnPrice, btnRefuse, btnComplete, btnExecutorChat, btnOrderStep, btnSend].forEach(
+    [btnClaim, btnPrice, btnRefuse, btnComplete, btnExecutorChat, btnOrderStep, btnWorkReview, btnOrderDeadline, btnSend].forEach(
       (b) => b?.classList.add("hidden")
     );
     receiptBarActions?.classList.add("hidden");
@@ -3552,6 +3558,10 @@ function applySelectedAppUI() {
     btnExecutorChat.classList.toggle("hidden", !showExecChat);
     btnExecutorChat.disabled = !showExecChat;
     btnExecutorChat.textContent = app.executor_unread ? `Чат с исполнителем (${app.executor_unread})` : "Чат с исполнителем";
+  }
+  if (!locked) {
+    btnWorkReview?.classList.toggle("hidden", !(isOrder && app.can_act && app.work_submissions_count));
+    btnOrderDeadline?.classList.toggle("hidden", !(isOrder && app.can_act && !app.is_archived));
   }
   if (!locked && btnOrderStep) {
     const showStep = isOrder && app.order_next_action && app.can_act;
@@ -4648,7 +4658,10 @@ $("#btnOrderStep")?.addEventListener("click", async () => {
   const app = selectedApp();
   if (!app?.order_next_action) return;
   const label = app.order_next_label || "шаг";
-  if (!(await confirmAction(`Выполнить: «${label}»?`))) return;
+  const prompt = app.order_next_action === "deliver_accepted"
+    ? "Подтвердите, что вы уже передали файлы заказчику. Эта кнопка только меняет статус заказа."
+    : `Выполнить: «${label}»?`;
+  if (!(await confirmAction(prompt))) return;
   postAction(`${apiEntityBase()}/${selectedId}/advance`, {
     action: app.order_next_action,
   })
@@ -5015,3 +5028,80 @@ initDialogPasteTextFirst();
 initComposerPaste();
 initChatFileDrop();
 boot();
+
+function formatMoscowDeadline(value) {
+  return new Intl.DateTimeFormat("ru-RU", {timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit"}).format(new Date(value)) + " МСК";
+}
+function moscowInputValue(value) {
+  if (!value) return "";
+  const parts = new Intl.DateTimeFormat("en-CA", {timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).formatToParts(new Date(value));
+  const p = Object.fromEntries(parts.map(x => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+let deadlineOrderId = null;
+$("#btnOrderDeadline")?.addEventListener("click", () => {
+  const order = selectedApp(); if (!order) return;
+  deadlineOrderId = order.id; $("#deadlineInput").value = moscowInputValue(order.deadline_at);
+  $("#deadlineDialog").showModal();
+});
+$("#deadlineCancel")?.addEventListener("click", () => $("#deadlineDialog").close());
+async function saveOrderDeadline(value) {
+  if (!deadlineOrderId) return;
+  try {
+    const result = await api(`/api/manager/orders/${deadlineOrderId}/deadline`, {method: "PUT", body: JSON.stringify({deadline_at: value})});
+    $("#deadlineDialog").close(); toast(result.executor_notified ? "Срок сохранён, исполнитель уведомлён" : "Срок сохранён");
+    await loadApps();
+  } catch (e) { showActionError(e); }
+}
+$("#deadlineForm")?.addEventListener("submit", (e) => {
+  e.preventDefault(); const value = $("#deadlineInput").value;
+  if (!value) { toast("Укажите срок или нажмите «Убрать срок»"); return; }
+  saveOrderDeadline(`${value}:00+03:00`);
+});
+$("#deadlineClear")?.addEventListener("click", () => saveOrderDeadline(null));
+
+let workReviewOrderId = null;
+async function loadWorkReview() {
+  const orderId = workReviewOrderId;
+  const data = await api(`/api/manager/orders/${orderId}/work-submissions`);
+  if (orderId !== workReviewOrderId) return;
+  const container = $("#workReviewVersions"); container.replaceChildren();
+  for (const row of [...data.submissions].reverse()) {
+    const section = document.createElement("section"); section.className = "work-review-version";
+    const title = document.createElement("strong");
+    const labels = {review: "на проверке", accepted: "принята", revision: "возвращена на доработку"};
+    title.textContent = `Версия ${row.version} · ${labels[row.status] || row.status} · ${formatTime(row.submitted_at)}`; section.append(title);
+    if (row.comment) { const p = document.createElement("p"); p.textContent = row.comment; section.append(p); }
+    (row.files || []).forEach((item, index) => {
+      const b = document.createElement("button"); b.type = "button"; b.className = "executor-chat-file"; b.textContent = `📎 ${item.name || "Файл"}`;
+      b.addEventListener("click", async () => { try {
+        const blob = await fetchFileBlob(`/api/manager/orders/${orderId}/work-submissions/${row.id}/files/${index}`);
+        const url = URL.createObjectURL(blob), a = document.createElement("a"); a.href = url; a.download = item.name || "file"; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } catch (e) { showActionError(e); } }); section.append(b);
+    });
+    if (row.review_comment) { const p = document.createElement("p"); p.textContent = `Комментарий менеджера: ${row.review_comment}`; section.append(p); }
+    container.append(section);
+  }
+  $("#workReviewForm").classList.toggle("hidden", data.status !== "quality_review" || data.submissions.at(-1)?.status !== "review");
+}
+$("#btnWorkReview")?.addEventListener("click", async () => {
+  workReviewOrderId = selectedId; $("#workReviewComment").value = "";
+  $("#workReviewVersions").textContent = "Загрузка…"; $("#workReviewDialog").showModal();
+  try { await loadWorkReview(); } catch (e) { showActionError(e); }
+});
+$("#workReviewClose")?.addEventListener("click", () => $("#workReviewDialog").close());
+$("#workReviewDialog")?.addEventListener("close", () => { workReviewOrderId = null; });
+async function reviewWork(decision) {
+  const orderId = workReviewOrderId, comment = $("#workReviewComment").value.trim();
+  if (!orderId) return;
+  if (decision === "revise" && !comment) { toast("Напишите, что нужно исправить"); return; }
+  const buttons = [$("#workReviewAccept"), $("#workReviewRevise")]; buttons.forEach(b => b.disabled = true);
+  try {
+    const result = await api(`/api/manager/orders/${orderId}/work-submissions/review`, {method: "POST", body: JSON.stringify({decision, comment})});
+    toast(result.executor_notified ? "Решение сохранено, исполнитель уведомлён" : "Решение сохранено; уведомление не доставлено");
+    if (orderId === workReviewOrderId) await loadWorkReview();
+    await loadApps();
+  } catch (e) { showActionError(e); } finally { buttons.forEach(b => b.disabled = false); }
+}
+$("#workReviewAccept")?.addEventListener("click", () => reviewWork("accept"));
+$("#workReviewRevise")?.addEventListener("click", () => reviewWork("revise"));

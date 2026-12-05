@@ -2209,3 +2209,8 @@ textarea {
 .executor-chat-form { display: grid; gap: 8px; margin-top: 12px; }
 .executor-chat-form textarea { width: 100%; resize: vertical; }
 .executor-chat-actions { justify-content: flex-end; }
+.work-review-versions { max-height: 45dvh; overflow-y: auto; }
+.work-review-version { padding: 12px 0; border-bottom: 1px solid #d5dbe4; overflow-wrap: anywhere; }
+.work-review-version p { white-space: pre-wrap; }
+#workReviewComment { width: 100%; margin: 8px 0; }
+#deadlineInput { width: 100%; }

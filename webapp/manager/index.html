@@ -80,6 +80,8 @@
               >
                 Чат с исполнителем
               </button>
+              <button type="button" class="pill-btn hidden" id="btnWorkReview">Работа исполнителя</button>
+              <button type="button" class="pill-btn hidden" id="btnOrderDeadline">Срок</button>
               <button type="button" class="pill-btn hidden" id="btnOrderStep" title="Следующий шаг по заказу">Шаг</button>
               <button type="button" class="pill-btn pill-btn--danger hidden" id="btnRefuse" title="Отказ до начала работы">Отказ</button>
               <button type="button" class="pill-btn pill-btn--ok hidden" id="btnComplete" title="Успешное завершение">Завершить</button>
@@ -244,6 +246,22 @@
         <footer id="fileLightboxFoot" class="file-lightbox__actions hidden"></footer>
       </div>
     </div>
+    <dialog id="workReviewDialog" class="dialog executor-chat-dialog">
+      <header class="executor-chat-head"><h2>Работа исполнителя</h2><button type="button" id="workReviewClose" class="icon-btn" aria-label="Закрыть">×</button></header>
+      <div id="workReviewVersions" class="work-review-versions"></div>
+      <form id="workReviewForm">
+        <p class="muted small">Принятие фиксирует проверку. Файлы заказчику менеджер передаёт отдельно.</p>
+        <textarea id="workReviewComment" rows="3" maxlength="4000" placeholder="Комментарий (обязателен при возврате на доработку)"></textarea>
+        <div class="executor-chat-actions"><button type="button" class="pill-btn" id="workReviewRevise">Вернуть на доработку</button><button type="button" class="pill-btn pill-btn--accent" id="workReviewAccept">Принять работу</button></div>
+      </form>
+    </dialog>
+    <dialog id="deadlineDialog" class="dialog">
+      <form id="deadlineForm">
+        <h2>Срок выполнения</h2><p class="muted small">Московское время. Исполнителю придёт уведомление.</p>
+        <input type="datetime-local" id="deadlineInput" aria-label="Срок выполнения по Москве">
+        <div class="dialog__actions"><button type="button" id="deadlineCancel" class="pill-btn">Отмена</button><button type="button" id="deadlineClear" class="pill-btn">Убрать срок</button><button type="submit" class="pill-btn pill-btn--accent">Сохранить</button></div>
+      </form>
+    </dialog>
     <dialog id="executorChatDialog" class="dialog executor-chat-dialog">
       <header class="executor-chat-head"><h2 id="executorChatTitle">Чат с исполнителем</h2><button type="button" id="executorChatClose" class="icon-btn" aria-label="Закрыть">×</button></header>
       <p class="muted small">Отдельная переписка по заказу. Заказчик её не видит.</p>

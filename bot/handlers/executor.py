@@ -153,10 +153,10 @@ async def executor_order_card(callback: CallbackQuery) -> None:
     files = len(app.draft_attachments or []) if app else 0
     rows = store.submissions_for_order(order.id)
     last = rows[-1] if rows else None
-    review = f"\nПоследнее замечание: {escape_html(last.get('review_comment', ''))}" if last and last.get("status") == "revision" else ""
+    review = f"\nПоследнее замечание: {escape_html(last.get('review_comment', '')[:1000])}" if last and last.get("status") == "revision" else ""
     text = (f"<b>Заказ {order.id[:8]}</b>\n{escape_html(order.work_type_name)} — {escape_html(order.topic)}\n"
             f"Статус: {escape_html(order_status_label(order.status))}\nСрок: {_deadline_label(order.deadline_at)}\n"
-            f"Материалов: {files}\n\n{escape_html(order.description or 'Описание не указано')}{review}")
+            f"Материалов: {files}\n\n{escape_html((order.description or 'Описание не указано')[:1500])}{review}")
     buttons = [[InlineKeyboardButton(text="💬 Написать менеджеру", callback_data=f"exec:chat:{order.id}")],
                [InlineKeyboardButton(text="📎 Получить материалы", callback_data=f"exec:materials:{order.id}")]]
     if order.status == "in_progress":
