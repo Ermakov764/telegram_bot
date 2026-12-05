@@ -100,6 +100,7 @@ class MemoryStore:
         self.manager_requisites_templates: dict[str, list[dict[str, Any]]] = {}
         self.manager_message_templates: dict[str, list[dict[str, Any]]] = {}
         self.executor_offers: list[dict[str, Any]] = []
+        self.executor_messages: list[dict[str, Any]] = []
         self._load()
 
     def _load(self) -> None:
@@ -164,6 +165,7 @@ class MemoryStore:
                 "manager_message_templates"
             ) or {}
             self.executor_offers = list(raw.get("executor_offers") or [])
+            self.executor_messages = list(raw.get("executor_messages") or [])
         except (json.JSONDecodeError, TypeError, KeyError):
             pass
         self._migrate_work_tasks()
@@ -299,6 +301,7 @@ class MemoryStore:
             "manager_requisites_templates": self.manager_requisites_templates,
             "manager_message_templates": self.manager_message_templates,
             "executor_offers": self.executor_offers,
+            "executor_messages": self.executor_messages,
         }
         DATA_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -963,6 +966,18 @@ class MemoryStore:
         if save:
             self.save()
         return order
+
+    def add_executor_message(self, order_id: str, sender: str, sender_id: int,
+                             text: str = "", attachment: dict | None = None) -> dict:
+        row = {"id": uuid4().hex, "order_id": order_id, "sender": sender,
+               "sender_id": sender_id, "text": text, "attachment": attachment,
+               "at": utc_now_iso(), "manager_read": sender == "manager"}
+        self.executor_messages.append(row)
+        self.save()
+        return row
+
+    def executor_conversation(self, order_id: str) -> list[dict]:
+        return [r for r in self.executor_messages if r.get("order_id") == order_id]
 
     def pending_offers_for_executor(self, executor_id: int) -> list[dict]:
         out: list[dict] = []

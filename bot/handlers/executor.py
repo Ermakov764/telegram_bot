@@ -1,5 +1,7 @@
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, Message, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 
 from bot.executor_offers import (
     deliver_materials_to_executor,
@@ -9,8 +11,18 @@ from bot.executor_offers import (
 )
 from bot.formatting import order_status_label
 from bot.storage import store
+from bot.config import settings
+from bot.keyboards import customer_chat_room_kb
+from bot.menu_kb import main_menu_for_user
+from bot.formatting import escape_html
+import logging
 
 router = Router(name="executor")
+log = logging.getLogger(__name__)
+
+
+class ExecutorChat(StatesGroup):
+    active = State()
 
 
 def _executor_id(message: Message) -> int | None:
@@ -108,3 +120,64 @@ async def my_orders(message: Message) -> None:
             f"({order_status_label(o.status)})"
         )
     await message.answer("\n".join(lines))
+
+
+@router.message(F.text == "Написать менеджеру", F.func(lambda m: _executor_id(m) is not None))
+async def choose_executor_chat(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    rows = store.executor_orders(_executor_id(message))
+    if not rows:
+        await message.answer("Чат появится после принятия заказа.")
+        return
+    buttons = [[InlineKeyboardButton(text=f"{o.work_type_name} — {o.topic[:35]} · {o.id[:8]}",
+                                     callback_data=f"exec:chat:{o.id}")] for o in rows]
+    await message.answer("Выберите заказ для связи с менеджером:",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+
+@router.callback_query(F.data.startswith("exec:chat:"))
+async def open_executor_chat(callback: CallbackQuery, state: FSMContext) -> None:
+    uid = callback.from_user.id
+    order = store.orders.get((callback.data or "").split(":", 2)[-1])
+    if store.get_role(uid) != "executor" or not order or order.executor_telegram_id != uid or order.status in store._TERMINAL_ORDER_STATUSES:
+        await callback.answer("Чат недоступен", show_alert=True)
+        return
+    await state.set_state(ExecutorChat.active)
+    await state.update_data(executor_order_id=order.id)
+    await callback.answer()
+    await callback.message.answer(f"Чат с менеджером по заказу {order.id[:8]}. Отправьте сообщение или файл.",
+                                  reply_markup=customer_chat_room_kb())
+
+
+@router.message(ExecutorChat.active, F.text == "🏁 Выйти из диалога")
+async def exit_executor_chat(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer("Диалог завершён.", reply_markup=main_menu_for_user(message.from_user.id))
+
+
+@router.message(ExecutorChat.active)
+async def executor_chat_message(message: Message, state: FSMContext) -> None:
+    uid = _executor_id(message)
+    data = await state.get_data()
+    order = store.orders.get(data.get("executor_order_id", ""))
+    if uid is None or not order or order.executor_telegram_id != uid or order.status in store._TERMINAL_ORDER_STATUSES:
+        await state.clear()
+        await message.answer("Чат недоступен.", reply_markup=main_menu_for_user(message.from_user.id))
+        return
+    attachment = None
+    if message.document:
+        attachment = {"file_id": message.document.file_id, "name": message.document.file_name or "файл", "kind": "document"}
+    elif message.photo:
+        attachment = {"file_id": message.photo[-1].file_id, "name": "Фото.jpg", "kind": "photo"}
+    text = (message.text or message.caption or "").strip()
+    if not text and not attachment:
+        await message.answer("Отправьте текст, документ или фотографию.")
+        return
+    store.add_executor_message(order.id, "executor", uid, text, attachment)
+    await message.answer("✓ Сообщение сохранено для менеджера.")
+    recipients = {order.manager_telegram_id} if order.manager_telegram_id else settings.manager_ids()
+    for manager_id in recipients:
+        try:
+            await message.bot.send_message(manager_id, f"💬 Новое сообщение исполнителя по заказу <code>{order.id[:8]}</code>. Откройте чат исполнителя в панели.")
+        except Exception:
+            log.exception("Executor chat notification failed")

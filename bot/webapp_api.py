@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from aiogram import Bot
+from aiogram.types import BufferedInputFile
 
 from bot.bot_client import make_bot
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -555,6 +556,8 @@ def _order_item(
         "created_at": o.created_at or "",
         "customer_telegram_id": o.customer_telegram_id,
         "manager_telegram_id": o.manager_telegram_id,
+        "executor_telegram_id": o.executor_telegram_id,
+        "executor_unread": sum(1 for m in store.executor_conversation(o.id) if m.get("sender") == "executor" and not m.get("manager_read")),
         "payment_receipt_name": None,
         "payment_receipt_file_id": None,
         "payment_receipt_kind": None,
@@ -1026,6 +1029,84 @@ async def get_order_messages(
         "id_short": order.id[:8],
         "messages": [_message_item(r, application_id=app.id) for r in rows],
     }
+
+
+def _executor_chat_order(order_id: str, user: WebAppUser, *, sending: bool = False):
+    order = _resolve_order(order_id)
+    if not order:
+        raise HTTPException(404, "Заказ не найден")
+    ok, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
+    if not ok:
+        raise HTTPException(403, tip)
+    if not order.executor_telegram_id:
+        raise HTTPException(409, "Чат доступен после принятия заказа исполнителем")
+    if sending and order.status in store._TERMINAL_ORDER_STATUSES:
+        raise HTTPException(409, "Заказ закрыт")
+    return order
+
+
+@app.get("/api/manager/orders/{order_id}/executor-chat")
+async def executor_chat_history(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order = _executor_chat_order(order_id, user)
+    rows = store.executor_conversation(order.id)
+    changed = False
+    for row in rows:
+        if row.get("sender") == "executor" and not row.get("manager_read"):
+            row["manager_read"] = True
+            changed = True
+    if changed:
+        store.save()
+    return {"messages": rows, "closed": order.status in store._TERMINAL_ORDER_STATUSES}
+
+
+@app.post("/api/manager/orders/{order_id}/executor-chat")
+async def executor_chat_send(order_id: str, body: SendMessageIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order = _executor_chat_order(order_id, user, sending=True)
+    message = body.text.strip()
+    if not message or len(message) > 4000:
+        raise HTTPException(400, "Введите сообщение длиной до 4000 символов")
+    async def send(bot: Bot):
+        from html import escape
+        await bot.send_message(order.executor_telegram_id, f"💬 Менеджер, заказ <code>{order.id[:8]}</code>:\n{escape(message)}\n\nОтветить: «Написать менеджеру».")
+    try:
+        await _with_bot(send)
+    except Exception:
+        raise HTTPException(502, "Не удалось доставить сообщение исполнителю")
+    store.add_executor_message(order.id, "manager", user.telegram_id, message)
+    return {"delivered": True}
+
+
+@app.post("/api/manager/orders/{order_id}/executor-chat/file")
+async def executor_chat_upload(order_id: str, file: UploadFile = File(...), user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order = _executor_chat_order(order_id, user, sending=True)
+    raw = await file.read(20 * 1024 * 1024 + 1)
+    if not raw or len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(400, "Файл пуст или больше 20 МБ")
+    name = (file.filename or "file.bin")[:200]
+    async def send(bot: Bot):
+        return await bot.send_document(order.executor_telegram_id, BufferedInputFile(raw, filename=name), caption=f"Файл от менеджера по заказу {order.id[:8]}")
+    try:
+        sent = await _with_bot(send)
+    except Exception:
+        raise HTTPException(502, "Не удалось доставить файл исполнителю")
+    store.add_executor_message(order.id, "manager", user.telegram_id, attachment={"file_id": sent.document.file_id, "name": name, "kind": "document"})
+    return {"delivered": True}
+
+
+@app.get("/api/manager/orders/{order_id}/executor-chat/files/{message_id}")
+async def executor_chat_file(order_id: str, message_id: str, user: WebAppUser = Depends(get_webapp_user)) -> Response:
+    order = _executor_chat_order(order_id, user)
+    row = next((r for r in store.executor_conversation(order.id) if r.get("id") == message_id), None)
+    attachment = (row or {}).get("attachment") or {}
+    if not attachment.get("file_id"):
+        raise HTTPException(404, "Файл не найден")
+    async def load(bot: Bot):
+        return await download_telegram_file(bot, attachment["file_id"])
+    try:
+        data, mime, filename = await _with_bot(load)
+    except Exception:
+        raise HTTPException(502, "Не удалось скачать файл")
+    return Response(content=data, media_type=mime, headers={"Content-Disposition": _content_disposition_filename(attachment.get("name") or filename, inline=False), "Cache-Control": "no-store"})
 
 
 @app.get("/api/manager/applications/{app_id}")
