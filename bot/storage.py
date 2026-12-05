@@ -995,6 +995,9 @@ class MemoryStore:
         row = {"id": uuid4().hex, "order_id": order_id, "sender": sender,
                "sender_id": sender_id, "text": text, "attachment": attachment,
                "at": utc_now_iso(), "manager_read": sender == "manager"}
+        if sender == "manager":
+            row["executor_read"] = False
+            row["executor_notified"] = False
         if reply_to_msg_id:
             row["reply_to_msg_id"] = reply_to_msg_id
         self.executor_messages.append(row)
@@ -1003,6 +1006,33 @@ class MemoryStore:
 
     def executor_conversation(self, order_id: str) -> list[dict]:
         return [r for r in self.executor_messages if r.get("order_id") == order_id]
+
+    def executor_unread_messages(self, executor_id: int, order_id: str | None = None) -> list[dict]:
+        return [r for r in self.executor_messages if r.get("sender") == "manager" and not r.get("executor_read")
+                and (order := self.orders.get(r.get("order_id", ""))) is not None
+                and order.executor_telegram_id == executor_id
+                and order.status not in self._TERMINAL_ORDER_STATUSES
+                and (order_id is None or order.id == order_id)]
+
+    def mark_executor_messages_read(self, executor_id: int, order_id: str, message_ids: set[str] | None = None) -> None:
+        rows = self.executor_unread_messages(executor_id, order_id)
+        if message_ids is not None:
+            rows = [r for r in rows if r.get("id") in message_ids]
+        for row in rows:
+            row["executor_read"] = True
+        if rows:
+            self.save()
+
+    def executor_unseen_offers(self, executor_id: int) -> list[dict]:
+        return [row for row in self.pending_offers_for_executor(executor_id) if not row.get("seen_at")]
+
+    def mark_executor_offers_seen(self, executor_id: int, offer_ids: set[str]) -> None:
+        allowed = {r["id"] for r in self.pending_offers_for_executor(executor_id)} & offer_ids
+        for row in self.executor_offers:
+            if row.get("id") in allowed:
+                row["seen_at"] = utc_now_iso()
+        if allowed:
+            self.save()
 
     def submissions_for_order(self, order_id: str) -> list[dict]:
         return [r for r in self.work_submissions if r.get("order_id") == order_id]

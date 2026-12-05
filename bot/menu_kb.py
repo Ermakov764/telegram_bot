@@ -9,4 +9,6 @@ from bot.storage import store
 def main_menu_for_user(user_id: int):
     role = store.get_role(user_id) or "customer"
     unread = store.customer_unread_total(user_id) if role == "customer" else 0
-    return main_menu_kb(role, customer_unread=unread)
+    offers = len(store.executor_unseen_offers(user_id)) if role == "executor" else 0
+    messages = len(store.executor_unread_messages(user_id)) if role == "executor" else 0
+    return main_menu_kb(role, customer_unread=unread, executor_offers=offers, executor_unread=messages)
