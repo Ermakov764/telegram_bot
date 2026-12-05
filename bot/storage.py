@@ -61,6 +61,8 @@ class OrderDraft:
     manager_telegram_id: int | None = None
     executor_telegram_id: int | None = None
     created_at: str = field(default_factory=utc_now_iso)
+    deadline_at: str | None = None
+    reminder_flags: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -101,6 +103,7 @@ class MemoryStore:
         self.manager_message_templates: dict[str, list[dict[str, Any]]] = {}
         self.executor_offers: list[dict[str, Any]] = []
         self.executor_messages: list[dict[str, Any]] = []
+        self.work_submissions: list[dict[str, Any]] = []
         self._load()
 
     def _load(self) -> None:
@@ -166,6 +169,7 @@ class MemoryStore:
             ) or {}
             self.executor_offers = list(raw.get("executor_offers") or [])
             self.executor_messages = list(raw.get("executor_messages") or [])
+            self.work_submissions = list(raw.get("work_submissions") or [])
         except (json.JSONDecodeError, TypeError, KeyError):
             pass
         self._migrate_work_tasks()
@@ -302,6 +306,7 @@ class MemoryStore:
             "manager_message_templates": self.manager_message_templates,
             "executor_offers": self.executor_offers,
             "executor_messages": self.executor_messages,
+            "work_submissions": self.work_submissions,
         }
         DATA_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -979,6 +984,53 @@ class MemoryStore:
     def executor_conversation(self, order_id: str) -> list[dict]:
         return [r for r in self.executor_messages if r.get("order_id") == order_id]
 
+    def submissions_for_order(self, order_id: str) -> list[dict]:
+        return [r for r in self.work_submissions if r.get("order_id") == order_id]
+
+    def submit_executor_work(self, order_id: str, executor_id: int, files: list[dict], comment: str) -> tuple[dict | None, str | None]:
+        order = self.orders.get(order_id)
+        if not order or order.executor_telegram_id != executor_id:
+            return None, "Заказ недоступен"
+        if order.status != "in_progress":
+            return None, "Работу можно отправить только по заказу в работе"
+        if not files or len(files) > 10 or any(not f.get("file_id") for f in files):
+            return None, "Добавьте от 1 до 10 файлов"
+        row = {"id": uuid4().hex, "order_id": order_id, "executor_id": executor_id,
+               "version": len(self.submissions_for_order(order_id)) + 1,
+               "files": files, "comment": comment[:4000], "submitted_at": utc_now_iso(),
+               "status": "review", "review_comment": ""}
+        self.work_submissions.append(row)
+        updated, err = self.advance_order(order_id, action="submit_review")
+        if not updated:
+            self.work_submissions.remove(row)
+            return None, err
+        return row, None
+
+    def review_executor_work(self, order_id: str, manager_id: int, decision: str, comment: str) -> tuple[dict | None, str | None]:
+        order = self.orders.get(order_id)
+        allowed, tip = self.manager_may_act_on_order(order_id, manager_id)
+        if not order or not allowed:
+            return None, tip or "Заказ не найден"
+        rows = self.submissions_for_order(order_id)
+        row = rows[-1] if rows else None
+        if order.status != "quality_review" or not row or row.get("status") != "review":
+            return None, "Нет работы, ожидающей проверки"
+        if decision not in ("accept", "revise"):
+            return None, "Неизвестное решение"
+        if decision == "revise" and not comment.strip():
+            return None, "Укажите, что нужно исправить"
+        row.update(status="accepted" if decision == "accept" else "revision",
+                   review_comment=comment.strip()[:4000], reviewed_at=utc_now_iso(), manager_id=manager_id)
+        if decision == "accept":
+            order.status = "quality_accepted"
+            self.complete_tasks(order_id, task_types={"quality"})
+            self.save()
+        else:
+            order.status = "in_progress"
+            self.complete_tasks(order_id, task_types={"quality"})
+            self.save()
+        return row, None
+
     def pending_offers_for_executor(self, executor_id: int) -> list[dict]:
         out: list[dict] = []
         for o in self.executor_offers:
@@ -1167,6 +1219,7 @@ class MemoryStore:
         transitions = {
             "submit_review": ("in_progress", "quality_review"),
             "accept_quality": ("quality_review", "delivered"),
+            "deliver_accepted": ("quality_accepted", "delivered"),
         }
         pair = transitions.get(action)
         if not pair:

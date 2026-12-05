@@ -7,6 +7,7 @@ from bot.storage import OrderDraft, store
 ORDER_ATTENTION_LABEL = {
     "quality": "Проверить работу",
     "in_progress": "Контроль выполнения",
+    "executor_message": "Сообщение исполнителя",
 }
 
 
@@ -16,9 +17,11 @@ def order_action_hint(
     if order.status == "quality_review" and can_act:
         return ORDER_ATTENTION_LABEL["quality"]
     if order.status == "in_progress" and can_act:
-        return "Отправить на проверку"
+        return "Ожидается работа исполнителя" if order.executor_telegram_id else "Отправить на проверку"
     if order.status == "delivered" and can_act:
         return "Закрыть заказ"
+    if order.status == "quality_accepted" and can_act:
+        return "Передать работу клиенту"
     if can_act and store.client_messages_for_app(order.application_id):
         return "Ответить клиенту"
     owner = store.order_claimed_by(order.id)
@@ -30,6 +33,10 @@ def order_action_hint(
 def order_next_action(order: OrderDraft, *, can_act: bool) -> tuple[str | None, str | None]:
     """(action_code, button_label) — только ручные шаги менеджера после автоподбора."""
     if not can_act:
+        return None, None
+    if order.status == "quality_accepted":
+        return "deliver_accepted", "Отметить выданной"
+    if order.executor_telegram_id and (order.status == "in_progress" or store.submissions_for_order(order.id)):
         return None, None
     if order.status == "in_progress":
         return "submit_review", "На проверку"
@@ -51,11 +58,13 @@ def manager_order_attention_entries(
         out.append((priority, order, kind))
 
     for order in store.manager_in_progress_orders(manager_telegram_id):
-        if order.status == "quality_review":
+        if any(m.get("sender") == "executor" and not m.get("manager_read") for m in store.executor_conversation(order.id)):
+            add(order, 110, "executor_message")
+        elif order.status == "quality_review":
             add(order, 95, "quality")
         elif order.status == "in_progress":
             add(order, 60, "in_progress")
-        elif order.status == "delivered":
+        elif order.status in ("delivered", "quality_accepted"):
             add(order, 50, "in_progress")
 
     out.sort(key=lambda x: (-x[0], x[1].created_at))

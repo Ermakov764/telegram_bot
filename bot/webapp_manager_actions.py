@@ -67,7 +67,7 @@ async def advance_order_step(
     if not updated:
         return False, err
     app = store.applications.get(updated.application_id)
-    if app and action == "accept_quality" and updated.status == "delivered":
+    if app and action in ("accept_quality", "deliver_accepted") and updated.status == "delivered":
         try:
             await notify_customer_manager_reply(
                 bot,

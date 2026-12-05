@@ -18,6 +18,7 @@ ORDER_STATUS_RU = {
     "awaiting_executor": "ждёт исполнителя",
     "in_progress": "в работе",
     "quality_review": "на проверке",
+    "quality_accepted": "работа принята менеджером",
     "delivered": "выдан",
     "closed": "закрыт",
     "cancelled": "отменён",
