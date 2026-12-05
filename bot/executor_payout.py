@@ -51,6 +51,17 @@ async def notify_payout_started(bot, order):
 
 
 
+async def notify_requisites_change(bot, order, payout):
+    if not payout.get('manager_change_notice_pending'):
+        return
+    try:
+        await bot.send_message(order.manager_telegram_id, f'⚠️ Исполнитель изменил реквизиты по заказу <code>{order.id[:8]}</code>. Не переводите по прежним реквизитам. Если перевод уже сделан, свяжитесь с исполнителем.')
+        payout['manager_change_notice_pending'] = False
+        store.save()
+    except Exception:
+        log.exception('Requisites change notice failed')
+
+
 async def notify_requisites_confirmed(bot, order, payout):
     if payout.get('status') != 'requisites_confirmed' or payout.get('manager_confirmed_notified'):
         return
@@ -104,13 +115,10 @@ async def payout_callback(callback: CallbackQuery, state: FSMContext):
             if action != 'reset':
                 await callback.answer()
                 return await callback.message.answer('Реквизиты подтверждены. Если менеджер уже выполнил перевод, сначала свяжитесь с ним.', reply_markup=button('✏️ Изменить реквизиты', f'payexec:reset:{order.id[:8]}'))
-            payout.update(status='pending', requisites_version=uuid4().hex[:8], manager_confirmed_notified=False)
+            payout.update(status='pending', requisites_version=uuid4().hex[:8], manager_confirmed_notified=False, manager_change_notice_pending=True)
             payout.pop('receipt_draft', None)
             store.save()
-            try:
-                await callback.bot.send_message(order.manager_telegram_id, f'⚠️ Исполнитель изменяет реквизиты по заказу <code>{order.id[:8]}</code>. Не переводите по прежним реквизитам. Если перевод уже сделан, свяжитесь с исполнителем.')
-            except Exception:
-                log.exception('Requisites change notice failed')
+            await notify_requisites_change(callback.bot, order, payout)
         await state.set_state(PayoutFlow.requisites)
         await state.update_data(payout_order=order.id)
         await callback.answer()
@@ -150,6 +158,12 @@ async def payout_callback(callback: CallbackQuery, state: FSMContext):
             return
         if action == 'status':
             if payout.get('status') == 'requisites_confirmed':
+                draft = payout.get('receipt_draft') or {}
+                if draft.get('version'):
+                    await callback.answer()
+                    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='✅ Подтвердить перевод', callback_data=f'payexec:commit:{order.id[:8]}:{draft["version"]}')], [InlineKeyboardButton(text='🗑 Удалить чек', callback_data=f'payexec:discard:{order.id[:8]}')]])
+                    amount = format_compensation(payout['amount_kopecks']) if payout.get('amount_kopecks') is not None else 'не указана'
+                    return await callback.message.answer(f'Чек сохранён как черновик. Сумма: {amount}\nРеквизиты: {escape_html(payout["requisites"])}\nПроверьте чек в панели и подтвердите перевод.', reply_markup=kb)
                 await callback.answer()
                 return await callback.message.answer(f'Подтверждённые реквизиты:\n{escape_html(payout["requisites"])}', reply_markup=button('📎 Приложить чек', f'payexec:receipt:{order.id[:8]}'))
             return await callback.answer('Ожидаем подтверждённые реквизиты исполнителя', show_alert=True)
