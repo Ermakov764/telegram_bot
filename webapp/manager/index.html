@@ -16,6 +16,7 @@
         <header class="sidebar__head">
           <h1 id="sidebarTitle">Заявки</h1>
           <div class="sidebar__toolbar">
+            <button type="button" class="pill-btn pill-btn--compact" id="btnExecutorSection">Работа с исполнителями</button>
             <button type="button" class="pill-btn pill-btn--compact" id="btnEntitySwitch">
               Заказы
             </button>
@@ -260,15 +261,6 @@
         <h2>Срок выполнения</h2><p class="muted small">Московское время. Исполнителю придёт уведомление.</p>
         <input type="datetime-local" id="deadlineInput" aria-label="Срок выполнения по Москве">
         <div class="dialog__actions"><button type="button" id="deadlineCancel" class="pill-btn">Отмена</button><button type="button" id="deadlineClear" class="pill-btn">Убрать срок</button><button type="submit" class="pill-btn pill-btn--accent">Сохранить</button></div>
-      </form>
-    </dialog>
-    <dialog id="executorChatDialog" class="dialog executor-chat-dialog">
-      <header class="executor-chat-head"><h2 id="executorChatTitle">Чат с исполнителем</h2><button type="button" id="executorChatClose" class="icon-btn" aria-label="Закрыть">×</button></header>
-      <p class="muted small">Отдельная переписка по заказу. Заказчик её не видит.</p>
-      <div id="executorChatThread" class="executor-chat-thread" aria-live="polite"></div>
-      <form id="executorChatForm" class="executor-chat-form">
-        <textarea id="executorChatInput" rows="2" maxlength="4000" placeholder="Сообщение исполнителю" aria-label="Сообщение исполнителю"></textarea>
-        <div class="executor-chat-actions"><label class="pill-btn">📎 Файл<input type="file" id="executorChatFile" hidden></label><button class="pill-btn pill-btn--accent" type="submit">Отправить</button></div>
       </form>
     </dialog>
     <dialog id="rejectDialog" class="dialog">

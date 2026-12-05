@@ -1204,9 +1204,11 @@ async def executor_chat_upload(order_id: str, file: UploadFile = File(...), capt
     if len(caption) > 900:
         raise HTTPException(400, "Подпись к файлу должна быть не длиннее 900 символов")
     reply_id = reply_to_msg_id if any(r.get("id") == reply_to_msg_id for r in store.executor_conversation(order.id)) else None
+    replied = next((r for r in store.executor_conversation(order.id) if r.get("id") == reply_id), None)
     async def send(bot: Bot):
         from html import escape
-        return await bot.send_document(order.executor_telegram_id, BufferedInputFile(raw, filename=name), caption=f"Файл от менеджера по заказу {order.id[:8]}" + ("\n" + escape(caption) if caption else ""))
+        quote = ("\n↪ " + escape((replied.get("text") or "📎 Вложение")[:80])) if replied else ""
+        return await bot.send_document(order.executor_telegram_id, BufferedInputFile(raw, filename=name), caption=f"Файл от менеджера по заказу {order.id[:8]}" + quote + ("\n" + escape(caption) if caption else ""))
     try:
         sent = await _with_bot(send)
     except Exception:

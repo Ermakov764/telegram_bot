@@ -158,10 +158,11 @@ function saveComposerDrafts() {
 function persistComposerDraft() {
   if (!selectedId || !input) return;
   const text = input.value;
+  const key = isExecutorPanel() ? `executor:${selectedId}` : selectedId;
   if (!text.trim()) {
-    delete composerDrafts[selectedId];
+    delete composerDrafts[key];
   } else {
-    composerDrafts[selectedId] = text;
+    composerDrafts[key] = text;
   }
   saveComposerDrafts();
 }
@@ -176,14 +177,14 @@ function scheduleComposerDraftSave() {
 
 function restoreComposerDraft(appId) {
   if (!input) return;
-  const draft = appId ? composerDrafts[appId] : "";
+  const draft = appId ? composerDrafts[isExecutorPanel() ? `executor:${appId}` : appId] : "";
   input.value = typeof draft === "string" ? draft : "";
   syncComposer();
 }
 
 function clearComposerDraft(appId) {
   if (!appId) return;
-  delete composerDrafts[appId];
+  delete composerDrafts[isExecutorPanel() ? `executor:${appId}` : appId];
   saveComposerDrafts();
 }
 
@@ -294,12 +295,14 @@ const SCOPE_EMPTY_ORDERS = {
 };
 
 function apiEntityBase() {
-  return panelEntity === "order" ? "/api/manager/orders" : "/api/manager/applications";
+  return isOrderPanel() ? "/api/manager/orders" : "/api/manager/applications";
 }
 
 function isOrderPanel() {
-  return panelEntity === "order";
+  return panelEntity === "order" || panelEntity === "executor";
 }
+
+function isExecutorPanel() { return panelEntity === "executor"; }
 
 function chatAppId(app) {
   if (!app) return selectedId;
@@ -310,13 +313,14 @@ function syncEntityChrome() {
   const title = $("#sidebarTitle");
   const sw = $("#btnEntitySwitch");
   const empty = $("#chatEmpty");
-  if (title) title.textContent = isOrderPanel() ? "Заказы" : "Заявки";
+  if (title) title.textContent = isExecutorPanel() ? "Работа с исполнителями" : isOrderPanel() ? "Заказы" : "Заявки";
   if (sw) sw.textContent = isOrderPanel() ? "Заявки" : "Заказы";
+  $("#btnExecutorSection")?.classList.toggle("active", isExecutorPanel());
   if (empty) {
     const ps = empty.querySelectorAll("p");
     if (ps[0]) ps[0].textContent = isOrderPanel() ? "Выберите заказ слева" : "Выберите заявку слева";
     if (ps[1]) {
-      ps[1].textContent = isOrderPanel()
+      ps[1].textContent = isExecutorPanel() ? "Переписка с назначенным исполнителем" : isOrderPanel()
         ? "Переписка привязана к заявке клиента"
         : "Переписка только по выбранной заявке";
     }
@@ -356,11 +360,11 @@ function loadPrefs() {
     if (p.scope && ["new", "mine", "attention", "archive"].includes(p.scope)) {
       listScope = p.scope;
     }
-    if (p.entity !== "order" && listScope === "archive") listScope = "new";
+    if (!["order", "executor"].includes(p.entity) && listScope === "archive") listScope = "new";
     if (typeof p.query === "string") listQuery = p.query;
     if (p.filter) listFilter = p.filter;
-    if (p.entity === "order" || p.entity === "application") panelEntity = p.entity;
-    if (panelEntity === "order" && listScope === "new") listScope = "mine";
+    if (["order", "application", "executor"].includes(p.entity)) panelEntity = p.entity;
+    if (isOrderPanel() && listScope === "new") listScope = "mine";
     const searchEl = $("#appSearch");
     if (searchEl && listQuery) searchEl.value = listQuery;
     document.querySelectorAll(".chip[data-filter]").forEach((c) => {
@@ -405,6 +409,7 @@ function saveReadMap() {
 }
 
 function markAppRead(app) {
+  if (isExecutorPanel()) return;
   if (!app?.id) return;
   readMap[app.id] = {
     count: app.client_message_count || 0,
@@ -414,6 +419,7 @@ function markAppRead(app) {
 }
 
 function isAppUnread(app) {
+  if (isExecutorPanel()) return !!app?.executor_unread;
   if (!app) return false;
   const st = readMap[app.id];
   if (!st) return (app.client_message_count || 0) > 0;
@@ -822,6 +828,10 @@ function interceptLocalPathPaste(e) {
 async function downloadFileMeta(fileMeta) {
   if (!fileMeta?.content_url) return;
   const filename = safeDownloadFilename(fileMeta.name, "file");
+  if (fileMeta.content_url.includes("/executor-chat/files/")) {
+    try { await downloadFileMetaBlob(fileMeta, filename); } catch (e) { toast(e.message || "Не удалось скачать файл"); }
+    return;
+  }
 
   if (tg && hostIsNgrok()) {
     try {
@@ -973,7 +983,7 @@ function renderReplyBar() {
 function replyQuoteHtml(m) {
   const ref = m?.reply_to;
   if (!ref) return "";
-  const who = ref.who === "client" ? "Клиент" : "Менеджер";
+  const who = ref.who === "client" ? (isExecutorPanel() ? "Исполнитель" : "Клиент") : "Менеджер";
   let text = (ref.text || "").trim();
   if (ref.file_id && !text) text = "📎 вложение";
   if (text.length > 160) text = `${text.slice(0, 157)}…`;
@@ -1439,6 +1449,7 @@ function mediaCaptionOnly(text) {
 }
 
 function isSystemMessage(m) {
+  if (isExecutorPanel()) return false;
   return (
     m.is_system ||
     m.content_kind === "payment_reject" ||
@@ -2187,7 +2198,7 @@ function addPendingFiles(fileList) {
 
 function syncComposer() {
   const app = selectedApp();
-  const canChat = !!(selectedId && app?.can_act);
+  const canChat = !!(selectedId && app?.can_act && !(isExecutorPanel() && app?.is_archived));
   const hasText = !!(input?.value.trim());
   const hasFile = pendingAttachments.length > 0;
   if (btnSend) btnSend.disabled = !canChat || (!hasText && !hasFile);
@@ -2367,9 +2378,10 @@ function renderAppList() {
     if (a.claimed_by_other) cls += " app-card--locked";
     btn.className = cls;
     const action = cardNextAction(a);
-    const wait = clientWaitLabel(a.last_client_at);
-    const waitMin = a.last_client_at
-      ? Math.floor((Date.now() - new Date(a.last_client_at).getTime()) / 60000)
+    const waitAt = isExecutorPanel() ? a.executor_last_message_at : a.last_client_at;
+    const wait = clientWaitLabel(waitAt);
+    const waitMin = waitAt
+      ? Math.floor((Date.now() - new Date(waitAt).getTime()) / 60000)
       : 0;
     const waitHot = waitMin >= 30 || !!a.needs_payment_verify;
     const foot = [];
@@ -2436,7 +2448,7 @@ function renderOrderStrip(app) {
       ${price}
       ${filesLine}
       <span class="order-strip__item"><b>Создана</b> ${escapeHtml(formatTime(app.created_at) || "—")}</span>
-      ${wait ? `<span class="order-strip__item order-strip__item--wait"><b>Клиент</b> ${escapeHtml(wait)}</span>` : ""}
+      ${wait && !isExecutorPanel() ? `<span class="order-strip__item order-strip__item--wait"><b>Клиент</b> ${escapeHtml(wait)}</span>` : ""}
       ${parts}
       ${app.entity === "order" ? `<span class="order-strip__item"><b>Срок</b> ${escapeHtml(app.deadline_at ? formatMoscowDeadline(app.deadline_at) : "не установлен")}</span>` : ""}
       ${app.entity === "order" && app.executor_last_message_at ? `<span class="order-strip__item"><b>Чат исполнителя</b> ${escapeHtml(formatTime(app.executor_last_message_at))}</span>` : ""}
@@ -3424,7 +3436,7 @@ function renderMessages(messages, { scrollToEnd = true } = {}) {
   threadMessagesCache = messages || [];
   thread.innerHTML = "";
   if (!messages.length) {
-    thread.innerHTML = '<p class="muted">Диалог пуст. Напишите клиенту.</p>';
+    thread.innerHTML = isExecutorPanel() ? '<p class="muted">Диалог пуст. Напишите исполнителю.</p>' : '<p class="muted">Диалог пуст. Напишите клиенту.</p>';
     applyThreadSearchFilter();
     return;
   }
@@ -3460,7 +3472,7 @@ function renderMessages(messages, { scrollToEnd = true } = {}) {
     const el = document.createElement("div");
     const isClient = m.who === "client";
     el.className = "msg " + (isClient ? "msg--client" : "msg--manager");
-    const who = isClient ? "Клиент" : m.label === "цена" ? "Цена" : "Менеджер";
+    const who = isClient ? (isExecutorPanel() ? "Исполнитель" : "Клиент") : m.label === "цена" ? "Цена" : "Менеджер";
     const rawText = (m.text || "").trim();
     let bodyHtml =
       rawText && !(m.file_id && mediaCaptionOnly(rawText))
@@ -3504,7 +3516,7 @@ function applySelectedAppUI() {
   }
 
   chatTitle.textContent = `${app.work_type} — ${app.topic}`;
-  let sub = `${app.customer_label || "Заказчик"} · ${app.status_label}`;
+  let sub = `${isExecutorPanel() ? "Исполнитель" : (app.customer_label || "Заказчик")} · ${app.status_label}`;
   if (app.claimed_by_other) {
     sub += ` · менеджер tg:${app.claimed_by}`;
   }
@@ -3563,7 +3575,7 @@ function applySelectedAppUI() {
   if (btnPayNo) btnPayNo.disabled = !showPayActions;
   if (!locked && btnExecutorChat) {
     const showExecChat =
-      isOrder && !!app.can_act && !app.is_archived;
+      isOrder && !isExecutorPanel() && !!app.can_act && !app.is_archived;
     btnExecutorChat.classList.toggle("hidden", !showExecChat);
     btnExecutorChat.disabled = !showExecChat;
     btnExecutorChat.textContent = app.executor_unread ? `Чат с исполнителем (${app.executor_unread})` : "Чат с исполнителем";
@@ -3713,6 +3725,7 @@ async function loadAppsInternal() {
     applications = data.applications || [];
     counts = data.counts || counts;
   }
+  if (isExecutorPanel()) applications = applications.filter(a => a.executor_telegram_id && a.can_act);
   syncEntityChrome();
   updateScopeTabs();
   renderAppList();
@@ -3786,11 +3799,16 @@ async function loadMessages(appId, { scrollToEnd = true, force = false } = {}) {
     return;
   }
   const run = (async () => {
+    const executorMode = isExecutorPanel();
     lastMessagesFetchAt = Date.now();
     const msgBase = isOrderPanel() ? "/api/manager/orders" : "/api/manager/applications";
-    const data = await api(`${msgBase}/${appId}/messages`);
-    if (selectedId !== appId) return;
-    const msgs = data.messages || [];
+    const data = await api(executorMode ? `${msgBase}/${appId}/executor-chat` : `${msgBase}/${appId}/messages`);
+    if (selectedId !== appId || executorMode !== isExecutorPanel()) return;
+    const msgs = executorMode ? (data.messages || []).map(m => ({who: m.sender === "executor" ? "client" : "manager", text: m.text || "", at: m.at, msg_id: m.id, reply_to_msg_id: m.reply_to_msg_id, file_id: m.attachment?.file_id, file_name: m.attachment?.name, content_kind: m.attachment?.kind === "photo" ? "photo" : m.attachment ? "file" : "text", content_url: m.attachment ? `/api/manager/orders/${appId}/executor-chat/files/${m.id}` : null})) : (data.messages || []);
+    if (executorMode) {
+      const byId = new Map(msgs.map(m => [m.msg_id, m]));
+      msgs.forEach(m => { if (m.reply_to_msg_id) m.reply_to = byId.get(m.reply_to_msg_id); });
+    }
     const last = msgs[msgs.length - 1];
     const key = `${msgs.length}:${last?.at || ""}:${last?.text?.length || 0}`;
     if (!scrollToEnd && key === lastMessagesKey) return;
@@ -3799,7 +3817,7 @@ async function loadMessages(appId, { scrollToEnd = true, force = false } = {}) {
     const initial =
       !clientMsgStats[appId] ||
       (clientMsgStats[appId].count === 0 && !clientMsgStats[appId].lastAt);
-    onIncomingClientMessages(appId, stats, { isInitial: initial });
+    if (!executorMode) onIncomingClientMessages(appId, stats, { isInitial: initial });
     renderMessages(msgs, { scrollToEnd });
   })();
   if (messagesInFlight) await messagesInFlight.catch(() => {});
@@ -3888,6 +3906,26 @@ async function sendAttachments(files, caption) {
     return;
   }
   const cap = (caption ?? input?.value?.trim() ?? "") || "";
+  if (isExecutorPanel()) {
+    const orderId = selectedId;
+    if (cap.length > 900) { toast("Подпись к файлу — не более 900 символов"); return; }
+    if (btnSend) btnSend.disabled = true;
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const form = new FormData();
+        form.append("file", files[i], files[i].name || "file.bin");
+        if (i === 0 && cap) form.append("caption", cap);
+        if (i === 0 && pendingReply?.msg_id) form.append("reply_to_msg_id", pendingReply.msg_id);
+        await apiForm(`/api/manager/orders/${orderId}/executor-chat/file`, form, {timeoutMs: 120000});
+      }
+      if (isExecutorPanel() && selectedId === orderId) {
+        input.value = ""; clearPendingAttachment(); clearPendingReply(); clearComposerDraft(orderId);
+        lastMessagesKey = ""; await loadMessages(orderId, {force: true});
+      }
+      toast("Файлы отправлены исполнителю");
+    } catch (err) { showActionError(err); } finally { syncComposer(); }
+    return;
+  }
   const appId = chatAppId(app);
   const groupEl = $("#attachGroup");
   const group =
@@ -3956,21 +3994,28 @@ async function sendMessage() {
     return;
   }
   if (!text) return;
+  const orderId = selectedId;
+  const executorMode = isExecutorPanel();
   input.value = "";
-  clearComposerDraft(selectedId);
+  clearComposerDraft(orderId);
   syncComposer();
   setBusy(true);
   try {
     const body = { text };
     if (pendingReply?.msg_id) body.reply_to_msg_id = pendingReply.msg_id;
-    await api(`/api/manager/applications/${chatAppId(app)}/messages`, {
+    await api(executorMode ? `/api/manager/orders/${orderId}/executor-chat` : `/api/manager/applications/${chatAppId(app)}/messages`, {
       method: "POST",
       body: JSON.stringify(body),
     });
-    clearPendingReply();
-    await loadMessages(selectedId);
-    await loadApps();
+    if (selectedId === orderId && executorMode === isExecutorPanel()) {
+      clearPendingReply();
+      await loadMessages(orderId, {force: true});
+      await loadApps();
+    }
     if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+  } catch (err) {
+    if (selectedId === orderId && executorMode === isExecutorPanel()) { input.value = text; syncComposer(); }
+    throw err;
   } finally {
     setBusy(false);
   }
@@ -4580,88 +4625,6 @@ $("#btnRefuse")?.addEventListener("click", async () => {
     .catch(showActionError);
 });
 
-let executorChatOrderId = null;
-let executorChatTimer = null;
-let executorChatSignature = "";
-async function refreshExecutorChat() {
-  const orderId = executorChatOrderId;
-  if (!orderId) return;
-  const data = await api(`/api/manager/orders/${orderId}/executor-chat`);
-  if (orderId !== executorChatOrderId) return;
-  const thread = $("#executorChatThread");
-  const signature = JSON.stringify(data.messages);
-  if (signature !== executorChatSignature) {
-    const nearBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
-    thread.replaceChildren();
-    for (const msg of data.messages) {
-      const item = document.createElement("div");
-      item.className = `executor-chat-message ${msg.sender === "manager" ? "executor-chat-message--mine" : ""}`;
-      const heading = document.createElement("strong");
-      heading.textContent = `${msg.sender === "manager" ? "Менеджер" : "Исполнитель"} · ${formatTime(msg.at)}`;
-      item.append(heading);
-      if (msg.text) { const body = document.createElement("div"); body.textContent = msg.text; item.append(body); }
-      if (msg.attachment) {
-        const file = document.createElement("button");
-        file.type = "button"; file.className = "executor-chat-file";
-        file.textContent = `📎 ${msg.attachment.name || "Файл"}`;
-        file.addEventListener("click", async () => {
-          try {
-            const blob = await fetchFileBlob(`/api/manager/orders/${orderId}/executor-chat/files/${msg.id}`);
-            const url = URL.createObjectURL(blob); const a = document.createElement("a");
-            a.href = url; a.download = msg.attachment.name || "file"; a.click();
-            setTimeout(() => URL.revokeObjectURL(url), 60000);
-          } catch (e) { showActionError(e); }
-        });
-        item.append(file);
-      }
-      thread.append(item);
-    }
-    if (!data.messages.length) thread.textContent = "Пока нет сообщений.";
-    if (nearBottom || !executorChatSignature) thread.scrollTop = thread.scrollHeight;
-    executorChatSignature = signature;
-  }
-  $("#executorChatInput").disabled = !!data.closed;
-  $("#executorChatFile").disabled = !!data.closed;
-  $("#executorChatForm button[type=submit]").disabled = !!data.closed;
-}
-$("#btnExecutorChat")?.addEventListener("click", async () => {
-  if (!selectedId) return;
-  const app = selectedApp();
-  if (!app || !(isOrderPanel() || app.entity === "order")) return;
-  if (!app.executor_telegram_id) { toast("Чат откроется после принятия заказа исполнителем"); return; }
-  executorChatOrderId = selectedId; executorChatSignature = "";
-  $("#executorChatTitle").textContent = `Исполнитель · заказ ${selectedId.slice(0, 8)}`;
-  $("#executorChatThread").textContent = "Загрузка…";
-  $("#executorChatDialog").showModal();
-  try { await refreshExecutorChat(); } catch (e) { showActionError(e); }
-  if (executorChatOrderId === app.id && $("#executorChatDialog").open) {
-    executorChatTimer = setInterval(() => refreshExecutorChat().catch(() => {}), 5000);
-  }
-});
-$("#executorChatClose")?.addEventListener("click", () => $("#executorChatDialog").close());
-$("#executorChatDialog")?.addEventListener("close", () => {
-  executorChatOrderId = null; clearInterval(executorChatTimer); executorChatTimer = null;
-  $("#executorChatInput").value = ""; $("#executorChatFile").value = "";
-  loadApps();
-});
-$("#executorChatForm")?.addEventListener("submit", async (event) => {
-  event.preventDefault(); const text = $("#executorChatInput").value.trim();
-  const orderId = executorChatOrderId; if (!orderId || !text) return;
-  const button = event.currentTarget.querySelector("button[type=submit]"); button.disabled = true;
-  try { await api(`/api/manager/orders/${orderId}/executor-chat`, {method: "POST", body: JSON.stringify({text})});
-    if (orderId === executorChatOrderId) { $("#executorChatInput").value = ""; await refreshExecutorChat(); $("#executorChatThread").scrollTop = $("#executorChatThread").scrollHeight; }
-  } catch (e) { showActionError(e); } finally { button.disabled = false; }
-});
-$("#executorChatFile")?.addEventListener("change", async (event) => {
-  const file = event.target.files[0], orderId = executorChatOrderId; if (!file || !orderId) return;
-  const fd = new FormData(); fd.append("file", file); event.target.disabled = true;
-  try {
-    const response = await fetch(apiUrl(`/api/manager/orders/${orderId}/executor-chat/file`), {method: "POST", headers: buildAuthHeaders(), body: fd});
-    if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(parseApiError(data, "Не удалось отправить файл")); }
-    if (orderId === executorChatOrderId) await refreshExecutorChat();
-  } catch (e) { showActionError(e); } finally { event.target.value = ""; event.target.disabled = false; }
-});
-
 $("#btnOrderStep")?.addEventListener("click", async () => {
   if (!selectedId) return;
   const app = selectedApp();
@@ -4678,17 +4641,35 @@ $("#btnOrderStep")?.addEventListener("click", async () => {
     .catch(showActionError);
 });
 
-$("#btnEntitySwitch")?.addEventListener("click", () => {
-  panelEntity = isOrderPanel() ? "application" : "order";
-  if (panelEntity === "application" && listScope === "archive") listScope = "new";
-  if (panelEntity === "order" && listScope === "new") listScope = "mine";
-  selectedId = null;
-  crossScopeSearch = false;
+async function switchPanel(next, orderId = null) {
   goBackToAppList();
+  if (loadAppsInFlight) await loadAppsInFlight.catch(() => {});
+  panelEntity = next;
+  if (panelEntity === "application" && listScope === "archive") listScope = "new";
+  if (isOrderPanel() && listScope === "new") listScope = "mine";
+  crossScopeSearch = false;
+  listFilter = "all";
+  document.querySelectorAll(".chip[data-filter]").forEach(c => c.classList.toggle("active", c.dataset.filter === "all"));
   savePrefs();
   syncEntityChrome();
   updateScopeTabs();
-  loadApps().catch(showActionError);
+  try {
+    await loadApps({force: true});
+    if (panelEntity !== next || !orderId) return;
+    if (!applications.some(a => a.id === orderId)) {
+      const order = await api(`/api/manager/orders/${orderId}`);
+      if (panelEntity !== next || !order.executor_telegram_id || !order.can_act) return;
+      applications.push(order);
+    }
+    selectApp(orderId);
+  } catch (e) { showActionError(e); }
+}
+$("#btnEntitySwitch")?.addEventListener("click", () => switchPanel(isOrderPanel() ? "application" : "order"));
+$("#btnExecutorSection")?.addEventListener("click", () => switchPanel("executor"));
+$("#btnExecutorChat")?.addEventListener("click", () => {
+  const app = selectedApp();
+  if (!app?.executor_telegram_id) { toast("Чат откроется после принятия заказа исполнителем"); return; }
+  switchPanel("executor", app.id);
 });
 
 $("#btnComplete")?.addEventListener("click", async () => {
