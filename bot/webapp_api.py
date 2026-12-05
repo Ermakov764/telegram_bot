@@ -405,10 +405,14 @@ def _app_item(
     can_act, act_tip = store.manager_may_act_on_application(a.id, manager_telegram_id)
     open_tasks = store.open_tasks_for_entity(a.id)
     receipt = a.payment_receipt if isinstance(a.payment_receipt, dict) else None
+    order = store.order_for_application(a.id)
+    order_allowed = bool(order and store.manager_may_act_on_order(order.id, manager_telegram_id)[0])
     return {
         "entity": "application",
         "id": a.id,
         "application_id": a.id,
+        "order_id": order.id if order_allowed else None,
+        "executor_telegram_id": order.executor_telegram_id if order_allowed else None,
         "id_short": a.id[:8],
         "work_type": a.work_type_name,
         "topic": a.topic,

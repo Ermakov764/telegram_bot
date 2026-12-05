@@ -3505,6 +3505,7 @@ function applySelectedAppUI() {
   const btnComplete = $("#btnComplete");
   const btnOrderStep = $("#btnOrderStep");
   const btnExecutorChat = $("#btnExecutorChat");
+  const btnCustomerChat = $("#btnCustomerChat");
   const btnWorkReview = $("#btnWorkReview");
   const btnOrderDeadline = $("#btnOrderDeadline");
   const btnSend = $("#btnSend");
@@ -3546,7 +3547,7 @@ function applySelectedAppUI() {
   const locked = !!app.claimed_by_other;
   const receiptBarActions = $("#receiptBarActions");
   if (locked) {
-    [btnClaim, btnPrice, btnRefuse, btnComplete, btnExecutorChat, btnOrderStep, btnWorkReview, btnOrderDeadline, btnSend].forEach(
+    [btnClaim, btnPrice, btnRefuse, btnComplete, btnExecutorChat, btnCustomerChat, btnOrderStep, btnWorkReview, btnOrderDeadline, btnSend].forEach(
       (b) => b?.classList.add("hidden")
     );
     receiptBarActions?.classList.add("hidden");
@@ -3575,10 +3576,15 @@ function applySelectedAppUI() {
   if (btnPayNo) btnPayNo.disabled = !showPayActions;
   if (!locked && btnExecutorChat) {
     const showExecChat =
-      isOrder && !isExecutorPanel() && !!app.can_act && !app.is_archived;
+      !isExecutorPanel() && ((isOrder && !!app.can_act) || (!!app.order_id && !!app.executor_telegram_id)) && !app.is_archived;
     btnExecutorChat.classList.toggle("hidden", !showExecChat);
     btnExecutorChat.disabled = !showExecChat;
     btnExecutorChat.textContent = app.executor_unread ? `Чат с исполнителем (${app.executor_unread})` : "Чат с исполнителем";
+  }
+  if (!locked && btnCustomerChat) {
+    const showCustomerChat = isExecutorPanel() && !!app.application_id && !!app.can_act;
+    btnCustomerChat.classList.toggle("hidden", !showCustomerChat);
+    btnCustomerChat.disabled = !showCustomerChat;
   }
   if (!locked) {
     btnWorkReview?.classList.toggle("hidden", !(isOrder && app.can_act && app.work_submissions_count));
@@ -4669,7 +4675,12 @@ $("#btnExecutorSection")?.addEventListener("click", () => switchPanel("executor"
 $("#btnExecutorChat")?.addEventListener("click", () => {
   const app = selectedApp();
   if (!app?.executor_telegram_id) { toast("Чат откроется после принятия заказа исполнителем"); return; }
-  switchPanel("executor", app.id);
+  switchPanel("executor", app.order_id || app.id);
+});
+$("#btnCustomerChat")?.addEventListener("click", () => {
+  const app = selectedApp();
+  if (!isExecutorPanel() || !app?.application_id) return;
+  switchPanel("order", app.id);
 });
 
 $("#btnComplete")?.addEventListener("click", async () => {
