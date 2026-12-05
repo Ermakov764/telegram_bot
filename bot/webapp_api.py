@@ -356,6 +356,7 @@ def _order_counts(manager_telegram_id: int) -> dict[str, int]:
     return {
         "new": len(store.manager_new_pool_orders()),
         "mine": len(store.manager_in_progress_orders(manager_telegram_id)),
+        "payout": sum(1 for o in store.manager_in_progress_orders(manager_telegram_id) if o.status == "payout_pending"),
         "attention": len(manager_attention_orders(manager_telegram_id)),
         "archive": len(arch),
         "archive_closed": sum(1 for o in arch if o.status == "closed"),
@@ -533,6 +534,7 @@ def _order_item(
         if t.entity_type == "order"
     ]
     next_action, next_label = order_next_action(o, can_act=can_act)
+    payout = next((p for p in store.executor_payouts if p.get("order_id") == o.id), None) if can_act else None
     return {
         "entity": "order",
         "id": o.id,
@@ -562,6 +564,7 @@ def _order_item(
         "customer_telegram_id": o.customer_telegram_id,
         "manager_telegram_id": o.manager_telegram_id,
         "executor_telegram_id": o.executor_telegram_id,
+        "payout": ({"status": payout.get("status"), "amount_kopecks": payout.get("amount_kopecks"), "requisites": payout.get("requisites") if payout.get("status") in ("requisites_confirmed", "paid") else None, "has_receipt": bool(payout.get("receipt")), "receipt_pending": bool(payout.get("receipt_pending")), "paid_at": payout.get("paid_at"), "draft_version": (payout.get("receipt_draft") or {}).get("version"), "has_draft": bool(payout.get("receipt_draft"))} if payout else None),
         "executor_accepted_at": o.executor_accepted_at,
         "executor_acceptance_unread": bool(o.executor_accepted_at and not o.executor_acceptance_seen),
         "executor_unread": sum(1 for m in store.executor_conversation(o.id) if m.get("sender") == "executor" and not m.get("manager_read")),
@@ -1191,6 +1194,92 @@ async def download_work_file(order_id: str, submission_id: str, index: int, user
     except Exception:
         raise HTTPException(502, "Не удалось скачать файл")
     return Response(content=data, media_type=mime, headers={"Content-Disposition": _content_disposition_filename(item.get("name") or filename, inline=False), "Cache-Control": "no-store"})
+
+
+def _payout_for_manager(order_id: str, user: WebAppUser):
+    order = _executor_chat_order(order_id, user)
+    payout = next((p for p in store.executor_payouts if p.get("order_id") == order.id), None)
+    if not payout:
+        raise HTTPException(404, "Выплата не найдена")
+    return order, payout
+
+
+@app.post("/api/manager/orders/{order_id}/payout/receipt")
+async def upload_payout_receipt(order_id: str, file: UploadFile = File(...), user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    from uuid import uuid4
+    order, payout = _payout_for_manager(order_id, user)
+    if order.status != "payout_pending" or payout.get("status") != "requisites_confirmed" or payout.get("amount_kopecks") is None:
+        raise HTTPException(409, "Нужны подтверждённые реквизиты и сумма")
+    version = payout.get("requisites_version")
+    raw = await file.read()
+    if not raw or len(raw) > _MAX_MANAGER_UPLOAD:
+        raise HTTPException(400, "Нужен файл размером до 20 МБ")
+    filename = (file.filename or "receipt").strip()[:200]
+    async def upload(bot: Bot):
+        sent = await bot.send_document(user.telegram_id, BufferedInputFile(raw, filename=filename), caption=f"Черновик чека по заказу {order.id[:8]}")
+        return sent.document.file_id
+    try:
+        file_id = await _with_bot(upload)
+    except Exception:
+        raise HTTPException(502, "Не удалось сохранить файл в Telegram")
+    if order.status != "payout_pending" or payout.get("status") != "requisites_confirmed" or payout.get("requisites_version") != version:
+        raise HTTPException(409, "Реквизиты изменились; проверьте их и приложите чек заново")
+    draft_version = uuid4().hex[:8]
+    payout["receipt_draft"] = {"receipt": {"kind": "document", "file_id": file_id, "name": filename}, "version": draft_version, "requisites_version": version, "manager_id": user.telegram_id}
+    store.save()
+    return {"version": draft_version, "filename": filename}
+
+
+class PayoutConfirmIn(BaseModel):
+    version: str = Field(min_length=1, max_length=50)
+
+
+@app.post("/api/manager/orders/{order_id}/payout/confirm")
+async def confirm_executor_payout(order_id: str, body: PayoutConfirmIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order, payout = _payout_for_manager(order_id, user)
+    draft = payout.get("receipt_draft") or {}
+    if not draft or draft.get("version") != body.version or draft.get("requisites_version") != payout.get("requisites_version"):
+        raise HTTPException(409, "Черновик устарел, проверьте реквизиты и чек")
+    payout["receipt"] = draft["receipt"]
+    updated, error = store.complete_executor_payout(order.id, user.telegram_id)
+    if not updated:
+        payout.pop("receipt", None)
+        raise HTTPException(409, error or "Выплата недоступна")
+    payout.pop("receipt_draft", None)
+    store.save()
+    try:
+        from bot.executor_payout import send_receipt
+        async def send(bot: Bot):
+            await send_receipt(bot, order, payout)
+        await _with_bot(send)
+    except Exception:
+        pass
+    return {"ok": True, "receipt_pending": bool(payout.get("receipt_pending"))}
+
+
+@app.post("/api/manager/orders/{order_id}/payout/discard")
+async def discard_payout_receipt(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order, payout = _payout_for_manager(order_id, user)
+    if order.status != "payout_pending":
+        raise HTTPException(409, "Выплата завершена")
+    payout.pop("receipt_draft", None)
+    store.save()
+    return {"ok": True}
+
+
+@app.get("/api/manager/orders/{order_id}/payout/receipt/{kind}")
+async def download_payout_receipt(order_id: str, kind: str, user: WebAppUser = Depends(get_webapp_user)) -> Response:
+    order, payout = _payout_for_manager(order_id, user)
+    receipt = (payout.get("receipt_draft") or {}).get("receipt") if kind == "draft" else payout.get("receipt") if kind == "paid" else None
+    if not receipt or not receipt.get("file_id"):
+        raise HTTPException(404, "Чек не найден")
+    try:
+        async def load(bot: Bot):
+            return await download_telegram_file(bot, receipt["file_id"])
+        data, mime, filename = await _with_bot(load)
+    except Exception:
+        raise HTTPException(502, "Не удалось скачать чек")
+    return Response(content=data, media_type=mime, headers={"Content-Disposition": _content_disposition_filename(receipt.get("name") or filename, inline=False), "Cache-Control": "no-store"})
 
 
 @app.get("/api/manager/orders/{order_id}/executor-chat")

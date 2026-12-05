@@ -249,8 +249,16 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
     closed = order.status in store._TERMINAL_ORDER_STATUSES
     buttons = [[InlineKeyboardButton(text="📜 История переписки" if closed else "💬 Переписка с менеджером", callback_data=f"exec:hist:{order.id}:0" if closed else f"exec:chat:{order.id}")],
                [InlineKeyboardButton(text="📎 Материалы и файлы", callback_data=f"exec:materials:{order.id}")]]
-    if order.status == "payout_pending":
-        buttons.append([InlineKeyboardButton(text="💳 Реквизиты для выплаты", callback_data=f"payexec:requisites:{order.id[:8]}")])
+    payout = next((p for p in store.executor_payouts if p.get("order_id") == order.id), None)
+    if payout:
+        labels = {"pending": "Укажите реквизиты", "amount_pending": "Сумма требует уточнения", "requisites_review": "Подтвердите реквизиты", "requisites_confirmed": "Ожидается перевод", "paid": "Перевод отмечен менеджером"}
+        text += "\n\n💳 Выплата: " + labels.get(payout.get("status"), "Ожидается")
+        if order.status == "payout_pending":
+            action = "review" if payout.get("status") == "requisites_review" else "requisites"
+            button_text = "💳 Проверить реквизиты" if action == "review" else "💳 Реквизиты для выплаты"
+            buttons.append([InlineKeyboardButton(text=button_text, callback_data=f"payexec:{action}:{order.id[:8]}")])
+        elif payout.get("status") == "paid" and payout.get("receipt"):
+            buttons.append([InlineKeyboardButton(text="📎 Чек выплаты", callback_data=f"payexec:view:{order.id[:8]}")])
     if order.status == "in_progress":
         buttons.append([InlineKeyboardButton(text="📤 Сдать работу", callback_data=f"exec:submit:{order.id}")])
     await callback.answer()

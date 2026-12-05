@@ -336,6 +336,8 @@ function syncEntityChrome() {
       c.classList.remove("hidden");
     }
   });
+  const payoutChip = document.querySelector('.chip[data-filter="payout"]');
+  if (payoutChip) payoutChip.classList.toggle("hidden", !isOrderPanel() || arch);
   const tabArch = $("#tabArchive");
   if (tabArch) tabArch.classList.toggle("hidden", !isOrderPanel());
   const tabNew = $("#tabNew");
@@ -2273,6 +2275,7 @@ function appMatchesFilter(a) {
     if (listFilter === "pay_setup") return a.archive_outcome === "refused";
     return true;
   }
+  if (listFilter === "payout") return a.status === "payout_pending";
   if (listFilter === "pay_verify") return a.needs_payment_verify;
   if (listFilter === "pay_wait") return a.needs_awaiting_transfer;
   if (listFilter === "pay_setup") return a.needs_payment_setup;
@@ -2341,6 +2344,8 @@ function goBackToAppList() {
 }
 
 function updateScopeTabs() {
+  const payoutChip = document.querySelector('.chip[data-filter="payout"]');
+  if (payoutChip) payoutChip.textContent = `Выплаты${counts.payout ? ` (${counts.payout})` : ""}`;
   const map = {
     attention: "#countAttention",
     new: "#countNew",
@@ -2444,7 +2449,12 @@ function renderOrderStrip(app) {
   const reqBlock = reqShort
     ? `<p class="order-strip__desc muted">${escapeHtml(reqShort.length > 120 ? `${reqShort.slice(0, 120)}…` : reqShort)}</p>`
     : "";
+  const payout = app.can_act && app.entity === "order" ? app.payout : null;
+  const payoutLabels = {pending: "Ожидаем реквизиты", amount_pending: "Нужно уточнить сумму", requisites_review: "Исполнитель проверяет реквизиты", requisites_confirmed: "Можно переводить", paid: "Выплата отмечена"};
+  const payoutAmount = payout?.amount_kopecks != null ? `${(payout.amount_kopecks / 100).toLocaleString("ru-RU")} ₽` : "не указана";
+  const payoutBlock = payout ? `<div class="executor-accepted-banner"><div><b>💳 Выплата исполнителю: ${escapeHtml(payoutAmount)}</b><br>${escapeHtml(payoutLabels[payout.status] || payout.status)}${payout.paid_at ? ` · ${escapeHtml(formatTime(payout.paid_at))}` : ""}${payout.receipt_pending ? " · чек ожидает отправки" : ""}${payout.requisites ? `<br>Реквизиты: ${escapeHtml(payout.requisites)}` : ""}</div><div>${payout.status === "requisites_confirmed" ? `<label class="pill-btn">📎 ${payout.has_draft ? "Заменить чек" : "Приложить чек"}<input id="payoutReceiptInput" type="file" accept="image/*,.pdf" hidden></label>` : ""}${payout.has_draft ? `<button type="button" class="pill-btn" id="payoutViewDraft">Просмотреть чек</button><button type="button" class="pill-btn" id="payoutConfirm">Подтвердить перевод</button><button type="button" class="pill-btn" id="payoutDiscard">Удалить черновик</button>` : ""}${payout.has_receipt ? `<button type="button" class="pill-btn" id="payoutViewPaid">Чек выплаты</button>` : ""}</div></div>` : "";
   strip.innerHTML = `
+    ${payoutBlock}
     ${app.entity === "order" && app.executor_acceptance_unread && app.can_act ? `<div class="executor-accepted-banner"><span>✅ Исполнитель принял заказ${app.executor_accepted_at ? ` · ${escapeHtml(formatTime(app.executor_accepted_at))}` : ""}. Работа началась.</span><button type="button" class="pill-btn" id="ackExecutorAcceptance">Понятно</button></div>` : ""}
     <div class="order-strip__grid">
       <span class="order-strip__item"><b>Статус</b> ${escapeHtml(app.status_label)}</span>
@@ -2463,6 +2473,17 @@ function renderOrderStrip(app) {
     }
     ${reqBlock}
   `;
+  const payoutBase = `/api/manager/orders/${app.id}/payout`;
+  const refreshPayout = async () => { const updated = await api(`/api/manager/orders/${app.id}`); Object.assign(app, updated); renderOrderStrip(app); renderAppList(); };
+  $("#payoutReceiptInput")?.addEventListener("change", async (event) => {
+    const file = event.target.files?.[0]; if (!file) return;
+    try { const form = new FormData(); form.append("file", file); await apiForm(`${payoutBase}/receipt`, form); await refreshPayout(); toast("Чек сохранён как черновик. Проверьте и подтвердите перевод."); } catch (e) { showActionError(e); }
+  });
+  const openPayoutReceipt = async (kind) => { try { const blob = await fetchFileBlob(`${payoutBase}/receipt/${kind}`); const url = URL.createObjectURL(blob), a = document.createElement("a"); a.href = url; a.download = "receipt"; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000); } catch (e) { showActionError(e); } };
+  $("#payoutViewDraft")?.addEventListener("click", () => openPayoutReceipt("draft"));
+  $("#payoutViewPaid")?.addEventListener("click", () => openPayoutReceipt("paid"));
+  $("#payoutDiscard")?.addEventListener("click", async () => { try { await api(`${payoutBase}/discard`, {method: "POST", body: "{}"}); await refreshPayout(); } catch (e) { showActionError(e); } });
+  $("#payoutConfirm")?.addEventListener("click", async () => { if (!(await confirmAction(`Подтвердить, что перевод ${payoutAmount} уже выполнен по указанным реквизитам? Заказ уйдёт в архив.`))) return; try { const result = await api(`${payoutBase}/confirm`, {method: "POST", body: JSON.stringify({version: payout.draft_version})}); toast(result.receipt_pending ? "Выплата сохранена, чек будет отправлен повторно" : "Выплата сохранена, чек отправлен"); await loadApps({force: true}); } catch (e) { showActionError(e); } });
   $("#ackExecutorAcceptance")?.addEventListener("click", async () => {
     const btn = $("#ackExecutorAcceptance"); btn.disabled = true;
     try { await api(`/api/manager/orders/${app.id}/executor-acceptance/seen`, {method: "POST", body: "{}"});
@@ -3726,6 +3747,7 @@ async function loadAppsInternal() {
       mine: dataMine.counts?.mine ?? counts.mine,
       attention: dataAtt.counts?.attention ?? counts.attention,
       archive: dataArch?.counts?.archive ?? counts.archive ?? 0,
+      payout: dataMine.counts?.payout ?? counts.payout ?? 0,
     };
   } else {
     const data = await api(
