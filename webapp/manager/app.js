@@ -259,6 +259,7 @@ const fileObjectUrls = new Map();
 const MAX_ATTACH_FILES = 10;
 const MAX_ATTACH_BYTES = 20 * 1024 * 1024;
 let pendingAttachments = [];
+let executorBatchAttempt = null;
 
 function stopChatPoll() {
   if (pollTimer) {
@@ -1730,13 +1731,13 @@ function buildChatBlocks(messages) {
       i += 1;
       continue;
     }
-    if (m.file_id && m.content_url && isImageMedia(m) && mediaCaptionOnly(m.text)) {
+    if (m.file_id && m.content_url && isImageMedia(m) && (m.media_group_id || mediaCaptionOnly(m.text))) {
       const group = [m];
       let j = i + 1;
       while (j < messages.length) {
         const nxt = messages[j];
         if (isSystemMessage(nxt) || nxt.who !== m.who) break;
-        if (!nxt.file_id || !nxt.content_url || !isImageMedia(nxt) || !mediaCaptionOnly(nxt.text)) {
+        if (!nxt.file_id || !nxt.content_url || !isImageMedia(nxt) || (m.media_group_id ? nxt.media_group_id !== m.media_group_id : (nxt.media_group_id || !mediaCaptionOnly(nxt.text)))) {
           break;
         }
         const t0 = new Date(m.at).getTime();
@@ -1815,7 +1816,7 @@ function renderAlbumBlock(block) {
   const el = document.createElement("div");
   const isClient = block.who === "client";
   el.className = `msg-album ${isClient ? "msg-album--client" : "msg-album--manager"}`;
-  const who = isClient ? "Клиент" : "Менеджер";
+  const who = isClient ? (isExecutorPanel() ? "Исполнитель" : "Клиент") : "Менеджер";
   const items = block.items;
   const gridCls =
     items.length === 2
@@ -1831,6 +1832,8 @@ function renderAlbumBlock(block) {
   metaEl.className = "msg__meta";
   metaEl.textContent = `${who} · ${formatTime(block.at)}`;
   el.appendChild(metaEl);
+  const caption = items.map(m => (m.text || "").trim()).filter(t => t && !mediaCaptionOnly(t)).join("\n");
+  if (caption) { const body = document.createElement("div"); body.className = "msg__body-text"; body.textContent = caption; el.appendChild(body); }
   const grid = document.createElement("div");
   grid.className = gridCls;
   show.forEach((m, idx) => {
@@ -3810,7 +3813,7 @@ async function loadMessages(appId, { scrollToEnd = true, force = false } = {}) {
     const msgBase = isOrderPanel() ? "/api/manager/orders" : "/api/manager/applications";
     const data = await api(executorMode ? `${msgBase}/${appId}/executor-chat` : `${msgBase}/${appId}/messages`);
     if (selectedId !== appId || executorMode !== isExecutorPanel()) return;
-    const msgs = executorMode ? (data.messages || []).map(m => ({who: m.sender === "executor" ? "client" : "manager", text: m.text || "", at: m.at, msg_id: m.id, reply_to_msg_id: m.reply_to_msg_id, file_id: m.attachment?.file_id, file_name: m.attachment?.name, content_kind: m.attachment?.kind === "photo" ? "photo" : m.attachment ? "file" : "text", content_url: m.attachment ? `/api/manager/orders/${appId}/executor-chat/files/${m.id}` : null})) : (data.messages || []);
+    const msgs = executorMode ? (data.messages || []).map(m => ({who: m.sender === "executor" ? "client" : "manager", text: m.text || "", at: m.at, msg_id: m.id, reply_to_msg_id: m.reply_to_msg_id, media_group_id: m.media_group_id, file_id: m.attachment?.file_id, file_name: m.attachment?.name, content_kind: m.attachment?.kind === "photo" ? "photo" : m.attachment ? "file" : "text", content_url: m.attachment ? `/api/manager/orders/${appId}/executor-chat/files/${m.id}` : null})) : (data.messages || []);
     if (executorMode) {
       const byId = new Map(msgs.map(m => [m.msg_id, m]));
       msgs.forEach(m => { if (m.reply_to_msg_id) m.reply_to = byId.get(m.reply_to_msg_id); });
@@ -3915,21 +3918,41 @@ async function sendAttachments(files, caption) {
   if (isExecutorPanel()) {
     const orderId = selectedId;
     if (cap.length > 900) { toast("Подпись к файлу — не более 900 символов"); return; }
+    const group = files.length > 1 && $("#attachGroup")?.checked;
+    let sentCount = 0;
     if (btnSend) btnSend.disabled = true;
     try {
+      if (group) {
+        const signature = `${orderId}:${files.map(attachmentFileKey).join("|")}:${cap}`;
+        if (!executorBatchAttempt || executorBatchAttempt.signature !== signature) executorBatchAttempt = {signature, key: `${Date.now()}-${Math.random().toString(36).slice(2)}`};
+        const form = new FormData();
+        files.forEach(file => form.append("files", file, file.name || "file.bin"));
+        form.append("idempotency_key", executorBatchAttempt.key);
+        if (cap) form.append("caption", cap);
+        if (pendingReply?.msg_id) form.append("reply_to_msg_id", pendingReply.msg_id);
+        await apiForm(`/api/manager/orders/${orderId}/executor-chat/files`, form, {timeoutMs: 180000});
+        sentCount = files.length; executorBatchAttempt = null;
+      } else {
       for (let i = 0; i < files.length; i++) {
         const form = new FormData();
         form.append("file", files[i], files[i].name || "file.bin");
         if (i === 0 && cap) form.append("caption", cap);
         if (i === 0 && pendingReply?.msg_id) form.append("reply_to_msg_id", pendingReply.msg_id);
         await apiForm(`/api/manager/orders/${orderId}/executor-chat/file`, form, {timeoutMs: 120000});
+        sentCount++;
+        if (isExecutorPanel() && selectedId === orderId) {
+          pendingAttachments = pendingAttachments.filter(item => item.file !== files[i]);
+          if (i === 0) { input.value = ""; clearPendingReply(); clearComposerDraft(orderId); }
+          renderAttachTray();
+        }
+      }
       }
       if (isExecutorPanel() && selectedId === orderId) {
         input.value = ""; clearPendingAttachment(); clearPendingReply(); clearComposerDraft(orderId);
         lastMessagesKey = ""; await loadMessages(orderId, {force: true});
       }
       toast("Файлы отправлены исполнителю");
-    } catch (err) { showActionError(err); } finally { syncComposer(); }
+    } catch (err) { if (sentCount) toast(`Отправлено: ${sentCount}. Остальные файлы сохранены для повторной отправки.`, 5000); else showActionError(err); } finally { syncComposer(); }
     return;
   }
   const appId = chatAppId(app);
@@ -4246,11 +4269,16 @@ $("#filterChips")?.addEventListener("click", (e) => {
   renderAppList();
 });
 
+function messageTemplatesBase() { return isExecutorPanel() ? "/api/manager/executor-message-templates" : "/api/manager/message-templates"; }
+
 async function loadMessageTemplates() {
+  const executorMode = isExecutorPanel();
   try {
-    const data = await api("/api/manager/message-templates");
+    const data = await api(messageTemplatesBase());
+    if (executorMode !== isExecutorPanel()) return;
     messageTemplates = data.templates || [];
   } catch {
+    if (executorMode !== isExecutorPanel()) return;
     messageTemplates = [];
   }
   renderComposerTemplates();
@@ -4308,7 +4336,7 @@ async function saveMessageTemplatesOrder() {
   const ids = messageTemplates.map((t) => t.id).filter(Boolean);
   if (ids.length < 2) return;
   try {
-    const data = await api("/api/manager/message-templates/order", {
+    const data = await api(`${messageTemplatesBase()}/order`, {
       method: "PUT",
       body: JSON.stringify({ ids }),
     });
@@ -4401,7 +4429,7 @@ $("#msgTplDelete")?.addEventListener("click", async () => {
   if (!confirm("Удалить эту фразу?")) return;
   try {
     await api(
-      `/api/manager/message-templates/${encodeURIComponent(editingMessageTemplateId)}`,
+      `${messageTemplatesBase()}/${encodeURIComponent(editingMessageTemplateId)}`,
       { method: "DELETE" }
     );
     if (lastMessageTemplateId === editingMessageTemplateId) lastMessageTemplateId = null;
@@ -4423,11 +4451,11 @@ $("#msgTplSave")?.addEventListener("click", async () => {
   try {
     if (editingMessageTemplateId) {
       await api(
-        `/api/manager/message-templates/${encodeURIComponent(editingMessageTemplateId)}`,
+        `${messageTemplatesBase()}/${encodeURIComponent(editingMessageTemplateId)}`,
         { method: "PUT", body: JSON.stringify({ title, body }) }
       );
     } else {
-      await api("/api/manager/message-templates", {
+      await api(messageTemplatesBase(), {
         method: "POST",
         body: JSON.stringify({ title, body }),
       });
@@ -4651,6 +4679,9 @@ async function switchPanel(next, orderId = null) {
   goBackToAppList();
   if (loadAppsInFlight) await loadAppsInFlight.catch(() => {});
   panelEntity = next;
+  messageTemplates = [];
+  await loadMessageTemplates();
+  if (panelEntity !== next) return;
   if (panelEntity === "application" && listScope === "archive") listScope = "new";
   if (isOrderPanel() && listScope === "new") listScope = "mine";
   crossScopeSearch = false;

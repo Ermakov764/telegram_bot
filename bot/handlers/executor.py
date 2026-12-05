@@ -58,6 +58,19 @@ def _executor_id(message: Message) -> int | None:
     return uid
 
 
+def _reply_target(message: Message, order_id: str | None = None):
+    uid = _executor_id(message)
+    reply = message.reply_to_message
+    if uid is None or not reply:
+        return None
+    for row in reversed(store.executor_messages):
+        order = _executor_order(uid, row.get("order_id", ""))
+        if (order and (not order_id or order.id == order_id) and row.get("sender") == "manager"
+                and reply.message_id in (row.get("telegram_message_id"), row.get("notification_message_id"))):
+            return row
+    return None
+
+
 @router.message(F.text.regexp(r"^(?:🔴 )?Предложения(?: \(\d+\))?$"))
 async def offers_list(message: Message) -> None:
     eid = _executor_id(message)
@@ -153,6 +166,7 @@ async def my_orders(message: Message) -> None:
     if not rows:
         await message.answer("Пока нет заказов в работе — примите предложение.")
         return
+    rows.sort(key=lambda o: (not bool(store.executor_unread_messages(eid, o.id)), o.deadline_at or "9999", o.created_at))
     buttons = [[InlineKeyboardButton(text=f"{'🔴 ' if store.executor_unread_messages(eid, o.id) else ''}{o.work_type_name} — {o.topic[:35]} · {o.id[:8]}", callback_data=f"exec:order:{o.id}")] for o in rows]
     await message.answer("<b>Ваши заказы:</b> выберите заказ, чтобы увидеть подробности.", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
@@ -168,9 +182,16 @@ async def executor_order_card(callback: CallbackQuery) -> None:
     rows = store.submissions_for_order(order.id)
     last = rows[-1] if rows else None
     review = f"\nПоследнее замечание: {escape_html(last.get('review_comment', '')[:1000])}" if last and last.get("status") == "revision" else ""
+    unread = store.executor_unread_messages(callback.from_user.id, order.id)
+    messages = store.executor_conversation(order.id)
+    latest = next((r for r in reversed(messages) if r.get("sender") == "manager"), None)
+    preview = ((latest.get("text") or "📎 Вложение")[:120] if latest else "")
+    message_summary = f"\n🔴 Новых сообщений: {len(unread)}" if unread else ""
+    if preview:
+        message_summary += f"\nПоследнее от менеджера: {escape_html(preview)}"
     text = (f"<b>Заказ {order.id[:8]}</b>\n{escape_html(order.work_type_name)} — {escape_html(order.topic)}\n"
             f"Статус: {escape_html(order_status_label(order.status))}\nСрок: {_deadline_label(order.deadline_at)}\n"
-            f"Материалов: {files}\n\n{escape_html((order.description or 'Описание не указано')[:1500])}{review}")
+            f"Материалов: {files}{message_summary}\n\n{escape_html((order.description or 'Описание не указано')[:1500])}{review}")
     buttons = [[InlineKeyboardButton(text="💬 Переписка с менеджером", callback_data=f"exec:chat:{order.id}")],
                [InlineKeyboardButton(text="📎 Получить материалы", callback_data=f"exec:materials:{order.id}")]]
     if order.status == "in_progress":
@@ -300,23 +321,75 @@ async def open_executor_chat(callback: CallbackQuery, state: FSMContext) -> None
     await callback.answer()
     await callback.message.answer(f"Чат с менеджером по заказу {order.id[:8]}. Отправьте сообщение или файл.",
                                   reply_markup=customer_chat_room_kb())
-    rows = store.executor_conversation(order.id)
-    shown: set[str] = set()
-    for row in rows:
-        who = "Менеджер" if row.get("sender") == "manager" else "Вы"
-        text = (row.get("text") or "").strip()
-        attachment = row.get("attachment") or {}
-        if text:
-            await callback.message.answer(f"<b>{who}:</b> {escape_html(text)}")
-        if attachment.get("file_id"):
-            caption = f"{who}: {attachment.get('name') or 'вложение'}"[:900]
-            if attachment.get("kind") == "photo":
-                await callback.bot.send_photo(uid, attachment["file_id"], caption=escape_html(caption))
-            else:
-                await callback.bot.send_document(uid, attachment["file_id"], caption=escape_html(caption))
-        if row.get("sender") == "manager" and row.get("id"):
-            shown.add(row["id"])
+    await _show_executor_history(callback, order, 0)
+
+
+async def _show_executor_history(callback: CallbackQuery, order, page: int, *, edit: bool = False) -> None:
+    from bot.executor_dialogue import history_page
+    from bot.executor_notify import notify_executor_messages
+
+    uid = callback.from_user.id
+    text, keyboard, rows = history_page(order, store.executor_conversation(order.id), page)
+    is_notice = bool(order.executor_notice_message_id and getattr(callback.message, "message_id", None) == order.executor_notice_message_id)
+    if edit and not is_notice:
+        await callback.message.edit_text(text, reply_markup=keyboard)
+    else:
+        await callback.message.answer(text, reply_markup=keyboard)
+    shown = {r["id"] for r in rows if r.get("sender") == "manager" and r.get("id")}
     store.mark_executor_messages_read(uid, order.id, shown)
+    remaining = store.executor_unread_messages(uid, order.id)
+    if not remaining and order.executor_notice_message_id:
+        try:
+            await callback.bot.delete_message(uid, order.executor_notice_message_id)
+        except Exception:
+            log.debug("Executor notice could not be removed", exc_info=True)
+        order.executor_notice_message_id = None
+        store.save()
+    elif remaining:
+        remaining[-1]["executor_notified"] = False
+        store.save()
+        await notify_executor_messages(callback.bot, uid)
+
+
+@router.callback_query(F.data.startswith("exec:hist:"))
+async def executor_history_page(callback: CallbackQuery) -> None:
+    parts = (callback.data or "").split(":")
+    if len(parts) != 4 or not parts[3].isdigit():
+        await callback.answer("Страница недоступна", show_alert=True)
+        return
+    order = _executor_order(callback.from_user.id, parts[2])
+    if not order:
+        await callback.answer("Заказ недоступен", show_alert=True)
+        return
+    await callback.answer()
+    await _show_executor_history(callback, order, int(parts[3]), edit=True)
+
+
+@router.callback_query(F.data.startswith("exec:file:"))
+async def executor_history_file(callback: CallbackQuery) -> None:
+    row_id = (callback.data or "").split(":", 2)[-1]
+    row = next((r for r in store.executor_messages if r.get("id") == row_id), None)
+    order = _executor_order(callback.from_user.id, (row or {}).get("order_id", ""))
+    attachment = (row or {}).get("attachment") or {}
+    if not order or not attachment.get("file_id"):
+        await callback.answer("Файл недоступен", show_alert=True)
+        return
+    await callback.answer()
+    if attachment.get("kind") == "photo":
+        await callback.bot.send_photo(callback.from_user.id, attachment["file_id"])
+    else:
+        await callback.bot.send_document(callback.from_user.id, attachment["file_id"])
+
+
+@router.callback_query(F.data.startswith("exec:full:"))
+async def executor_full_message(callback: CallbackQuery) -> None:
+    row_id = (callback.data or "").split(":", 2)[-1]
+    row = next((r for r in store.executor_messages if r.get("id") == row_id), None)
+    if not row or not _executor_order(callback.from_user.id, row.get("order_id", "")):
+        await callback.answer("Сообщение недоступно", show_alert=True)
+        return
+    await callback.answer()
+    await callback.message.answer(escape_html((row.get("text") or "")[:4000]) or "Вложение")
 
 
 @router.message(ExecutorChat.active, F.text == "🏁 Выйти из диалога")
@@ -325,6 +398,41 @@ async def exit_executor_chat(message: Message, state: FSMContext) -> None:
     from bot.executor_notify import active_executor_sessions
     active_executor_sessions.discard(message.from_user.id)
     await message.answer("Диалог завершён.", reply_markup=main_menu_for_user(message.from_user.id))
+
+
+@router.message(ExecutorChat.active, F.media_group_id)
+async def executor_album(message: Message, state: FSMContext) -> None:
+    from bot.media_group_buffer import schedule_media_group
+    uid = _executor_id(message)
+    data = await state.get_data()
+    order_id = data.get("executor_order_id", "")
+
+    async def deliver(batch: list[Message]) -> None:
+        order = _executor_order(uid, order_id) if uid is not None else None
+        if not order:
+            await batch[-1].answer("Заказ недоступен. Альбом не отправлен.")
+            return
+        count = 0
+        for item in batch[:10]:
+            attachment = None
+            if item.document:
+                attachment = {"file_id": item.document.file_id, "name": item.document.file_name or "файл", "kind": "document"}
+            elif item.photo:
+                attachment = {"file_id": item.photo[-1].file_id, "name": "Фото.jpg", "kind": "photo"}
+            if not attachment:
+                continue
+            row = store.add_executor_message(order.id, "executor", uid, (item.caption or "").strip(), attachment)
+            row["telegram_message_id"] = item.message_id
+            row["media_group_id"] = item.media_group_id
+            count += 1
+        store.save()
+        await batch[-1].answer(f"✓ Менеджеру передано файлов: {count}.")
+        if count and order.manager_telegram_id:
+            try:
+                await batch[-1].bot.send_message(order.manager_telegram_id, f"📎 Исполнитель прислал {count} файлов по заказу <code>{order.id[:8]}</code>. Откройте переписку в панели.")
+            except Exception:
+                log.exception("Executor album notification failed")
+    schedule_media_group(message, deliver)
 
 
 @router.message(ExecutorChat.active)
@@ -347,7 +455,10 @@ async def executor_chat_message(message: Message, state: FSMContext) -> None:
     if not text and not attachment:
         await message.answer("Отправьте текст, документ или фотографию.")
         return
-    store.add_executor_message(order.id, "executor", uid, text, attachment)
+    replied = _reply_target(message, order.id)
+    row = store.add_executor_message(order.id, "executor", uid, text, attachment, reply_to_msg_id=replied.get("id") if replied else None)
+    row["telegram_message_id"] = message.message_id
+    store.save()
     await message.answer("✓ Сообщение сохранено для менеджера.")
     recipients = {order.manager_telegram_id} if order.manager_telegram_id else settings.manager_ids()
     for manager_id in recipients:
@@ -355,3 +466,16 @@ async def executor_chat_message(message: Message, state: FSMContext) -> None:
             await message.bot.send_message(manager_id, f"💬 Новое сообщение исполнителя по заказу <code>{order.id[:8]}</code>. Откройте чат исполнителя в панели.")
         except Exception:
             log.exception("Executor chat notification failed")
+
+
+@router.message(F.reply_to_message, F.func(lambda m: _reply_target(m) is not None))
+async def executor_reply_from_message(message: Message, state: FSMContext) -> None:
+    target = _reply_target(message)
+    if not target:
+        return
+    await state.set_state(ExecutorChat.active)
+    await state.update_data(executor_order_id=target["order_id"])
+    from bot.executor_notify import active_executor_sessions
+    active_executor_sessions.add(message.from_user.id)
+    await message.answer("Диалог открыт. Для выхода нажмите кнопку ниже.", reply_markup=customer_chat_room_kb())
+    await executor_chat_message(message, state)

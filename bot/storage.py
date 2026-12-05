@@ -65,6 +65,7 @@ class OrderDraft:
     reminder_flags: dict[str, str] = field(default_factory=dict)
     executor_accepted_at: str | None = None
     executor_acceptance_seen: bool = True
+    executor_notice_message_id: int | None = None
 
 
 @dataclass

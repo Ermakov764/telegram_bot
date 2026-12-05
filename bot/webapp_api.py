@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from aiogram import Bot
-from aiogram.types import BufferedInputFile
+from aiogram.types import BufferedInputFile, InputMediaDocument, InputMediaPhoto
 
 from bot.bot_client import make_bot
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -776,6 +776,36 @@ async def get_message_templates(
     return {"templates": rows}
 
 
+@app.get("/api/manager/executor-message-templates")
+async def executor_message_templates(user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    return {"templates": list_message_templates(store, f"{user.telegram_id}:executor")}
+
+
+@app.post("/api/manager/executor-message-templates")
+async def create_executor_message_template(body: MessageTemplateIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    return {"template": upsert_message_template(store, f"{user.telegram_id}:executor", template_id=None, title=body.title, body=body.body)}
+
+
+@app.put("/api/manager/executor-message-templates/order")
+async def order_executor_message_templates(body: TemplateOrderIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    return {"templates": reorder_message_templates(store, f"{user.telegram_id}:executor", body.ids)}
+
+
+@app.put("/api/manager/executor-message-templates/{template_id}")
+async def update_executor_message_template(template_id: str, body: MessageTemplateIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    row = upsert_message_template(store, f"{user.telegram_id}:executor", template_id=template_id, title=body.title, body=body.body)
+    if not row:
+        raise HTTPException(404, "Шаблон не найден")
+    return {"template": row}
+
+
+@app.delete("/api/manager/executor-message-templates/{template_id}")
+async def delete_executor_message_template(template_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    if not delete_message_template(store, f"{user.telegram_id}:executor", template_id):
+        raise HTTPException(404, "Шаблон не найден")
+    return {"ok": True}
+
+
 @app.post("/api/manager/message-templates")
 async def post_message_template(
     body: MessageTemplateIn,
@@ -1184,16 +1214,7 @@ async def executor_chat_send(order_id: str, body: SendMessageIn, user: WebAppUse
     if not message or len(message) > 4000:
         raise HTTPException(400, "Введите сообщение длиной до 4000 символов")
     reply_id = body.reply_to_msg_id if any(r.get("id") == body.reply_to_msg_id for r in store.executor_conversation(order.id)) else None
-    replied = next((r for r in store.executor_conversation(order.id) if r.get("id") == reply_id), None)
-    async def send(bot: Bot):
-        from html import escape
-        quote = ("↪ " + escape((replied.get("text") or "📎 Вложение")[:200]) + "\n\n") if replied else ""
-        await bot.send_message(order.executor_telegram_id, f"💬 Менеджер, заказ <code>{order.id[:8]}</code>:\n{quote}{escape(message)}\n\nОтветить: «Написать менеджеру».")
-    try:
-        await _with_bot(send)
-    except Exception:
-        raise HTTPException(502, "Не удалось доставить сообщение исполнителю")
-    store.add_executor_message(order.id, "manager", user.telegram_id, message, reply_to_msg_id=reply_id)
+    row = store.add_executor_message(order.id, "manager", user.telegram_id, message, reply_to_msg_id=reply_id)
     from bot.executor_notify import notify_executor_messages
     try:
         async def notify(bot: Bot):
@@ -1201,7 +1222,7 @@ async def executor_chat_send(order_id: str, body: SendMessageIn, user: WebAppUse
         await _with_bot(notify)
     except Exception:
         pass
-    return {"delivered": True}
+    return {"delivered": True, "notified": bool(row.get("executor_notified"))}
 
 
 @app.post("/api/manager/orders/{order_id}/executor-chat/file")
@@ -1224,7 +1245,10 @@ async def executor_chat_upload(order_id: str, file: UploadFile = File(...), capt
         sent = await _with_bot(send)
     except Exception:
         raise HTTPException(502, "Не удалось доставить файл исполнителю")
-    store.add_executor_message(order.id, "manager", user.telegram_id, text=caption, attachment={"file_id": sent.document.file_id, "name": name, "kind": "document"}, reply_to_msg_id=reply_id)
+    row = store.add_executor_message(order.id, "manager", user.telegram_id, text=caption, attachment={"file_id": sent.document.file_id, "name": name, "kind": "document"}, reply_to_msg_id=reply_id)
+    if getattr(sent, "message_id", None):
+        row["telegram_message_id"] = sent.message_id
+        store.save()
     from bot.executor_notify import notify_executor_messages
     try:
         async def notify(bot: Bot):
@@ -1233,6 +1257,51 @@ async def executor_chat_upload(order_id: str, file: UploadFile = File(...), capt
     except Exception:
         pass
     return {"delivered": True}
+
+
+@app.post("/api/manager/orders/{order_id}/executor-chat/files")
+async def executor_chat_upload_group(order_id: str, files: list[UploadFile] = File(...), caption: str = Form(""), reply_to_msg_id: str = Form(""), idempotency_key: str = Form(""), user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order = _executor_chat_order(order_id, user, sending=True)
+    key = idempotency_key.strip()
+    if not key or len(key) > 80:
+        raise HTTPException(400, "Не указан идентификатор отправки")
+    previous = [r for r in store.executor_conversation(order.id) if r.get("batch_key") == key and r.get("sender_id") == user.telegram_id]
+    if previous:
+        return {"delivered": True, "count": len(previous)}
+    if len(files) < 2 or len(files) > 10 or len(caption.strip()) > 900:
+        raise HTTPException(400, "Нужно от 2 до 10 файлов и подпись до 900 символов")
+    items = []
+    for file in files:
+        raw = await file.read(20 * 1024 * 1024 + 1)
+        if not raw or len(raw) > 20 * 1024 * 1024:
+            raise HTTPException(400, "Файл пуст или больше 20 МБ")
+        name = (file.filename or "file.bin")[:200]
+        mime = resolve_content_mime(raw, (file.content_type or "").split(";", 1)[0], name)
+        items.append((raw, name, mime))
+    reply_id = reply_to_msg_id if any(r.get("id") == reply_to_msg_id for r in store.executor_conversation(order.id)) else None
+    all_photos = all(mime.startswith("image/") for _, _, mime in items)
+    from html import escape
+    cap = f"Файлы от менеджера по заказу {order.id[:8]}" + ("\n" + escape(caption.strip()) if caption.strip() else "")
+    media = [(InputMediaPhoto if all_photos else InputMediaDocument)(media=BufferedInputFile(raw, filename=name), caption=cap if i == 0 else None) for i, (raw, name, _) in enumerate(items)]
+    async def send(bot: Bot):
+        return await bot.send_media_group(order.executor_telegram_id, media=media)
+    try:
+        sent = await _with_bot(send)
+    except Exception:
+        raise HTTPException(502, "Не удалось подтвердить отправку группы. Проверьте переписку перед повтором.")
+    for i, (message, (_, name, _)) in enumerate(zip(sent, items)):
+        file_id = message.photo[-1].file_id if all_photos and message.photo else message.document.file_id
+        row = store.add_executor_message(order.id, "manager", user.telegram_id, text=caption.strip() if i == 0 else "", attachment={"file_id": file_id, "name": name, "kind": "photo" if all_photos else "document"}, reply_to_msg_id=reply_id if i == 0 else None)
+        row.update(batch_key=key, media_group_id=getattr(message, "media_group_id", None), telegram_message_id=getattr(message, "message_id", None))
+    store.save()
+    from bot.executor_notify import notify_executor_messages
+    try:
+        async def notify(bot: Bot):
+            await notify_executor_messages(bot, order.executor_telegram_id)
+        await _with_bot(notify)
+    except Exception:
+        pass
+    return {"delivered": True, "count": len(sent)}
 
 
 @app.get("/api/manager/orders/{order_id}/executor-chat/files/{message_id}")

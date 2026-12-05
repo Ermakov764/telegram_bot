@@ -25,6 +25,13 @@ _BUILTIN_MESSAGE_TEMPLATES = [
     },
 ]
 
+_EXECUTOR_MESSAGE_TEMPLATES = [
+    {"title": "Подтвердить срок", "body": "Подтвердите, пожалуйста, срок выполнения заказа."},
+    {"title": "Как продвигается?", "body": "Здравствуйте! Подскажите, как продвигается работа?"},
+    {"title": "Промежуточная версия", "body": "Пришлите, пожалуйста, промежуточную версию работы."},
+    {"title": "Нужна доработка", "body": "Пожалуйста, внесите изменения по замечаниям и пришлите новую версию."},
+]
+
 
 def ensure_manager_message_templates(store: MemoryStore, manager_id: int) -> list[dict]:
     key = str(manager_id)
@@ -33,7 +40,8 @@ def ensure_manager_message_templates(store: MemoryStore, manager_id: int) -> lis
         return list(rows)
     seeded: list[dict] = []
     now = utc_now_iso()
-    for item in _BUILTIN_MESSAGE_TEMPLATES:
+    defaults = _EXECUTOR_MESSAGE_TEMPLATES if key.endswith(":executor") else _BUILTIN_MESSAGE_TEMPLATES
+    for item in defaults:
         seeded.append(
             {
                 "id": uuid4().hex[:12],

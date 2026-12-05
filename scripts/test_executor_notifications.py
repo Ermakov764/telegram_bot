@@ -30,8 +30,12 @@ async def main():
         first = st.add_executor_message("order", "manager", 2, "Важное уточнение")
         second = st.add_executor_message("other", "manager", 2, "Другой заказ")
         class Bot:
-            def __init__(self): self.sent=[]
-            async def send_message(self, user_id, text, **kwargs): self.sent.append((user_id, text, kwargs))
+            def __init__(self): self.sent=[]; self.edited=[]
+            async def send_message(self, user_id, text, **kwargs):
+                self.sent.append((user_id, text, kwargs))
+                return SimpleNamespace(message_id=len(self.sent))
+            async def edit_message_text(self, text, **kwargs): self.edited.append((text, kwargs))
+            async def delete_message(self, *args): pass
         bot=Bot()
         await notify.notify_executor_messages(bot, 3)
         assert not bot.sent and not first["executor_notified"]
@@ -45,6 +49,23 @@ async def main():
         count=len(bot.sent)
         await notify.notify_executor_messages(bot, 3)
         assert len(bot.sent)==count
+        third = st.add_executor_message("order", "manager", 2, "Ещё вопрос")
+        await notify.notify_executor_messages(bot, 3)
+        assert len(bot.edited) == 1 and "2 новых" in bot.edited[0][0]
+        class ReplyMessage:
+            from_user = SimpleNamespace(id=3)
+            reply_to_message = SimpleNamespace(message_id=order.executor_notice_message_id)
+            message_id = 700
+            text = "Ответ исполнителя"
+            caption = None
+            document = None
+            photo = None
+            async def answer(self, *args, **kwargs): pass
+        reply_message = ReplyMessage(); reply_message.bot = bot
+        class ReplyState:
+            async def get_data(self): return {"executor_order_id": "order"}
+        await executor.executor_chat_message(reply_message, ReplyState())
+        assert st.executor_conversation("order")[-1]["reply_to_msg_id"] == third["id"]
         st.mark_executor_offers_seen(3, {"offer"})
         assert menu.main_menu_for_user(3).keyboard[0][0].text == "Предложения"
         class State:
@@ -61,7 +82,7 @@ async def main():
         cb=Callback(); cb.bot=bot
         await executor.open_executor_chat(cb, State())
         assert any("Важное уточнение" in x for x in cb.message.sent)
-        assert first["executor_read"] and not second["executor_read"]
+        assert first["executor_read"] and third["executor_read"] and not second["executor_read"]
         assert menu.main_menu_for_user(3).keyboard[0][1].text == "🔴 Мои заказы (1)"
         st = storage.MemoryStore()
         assert st.executor_unread_messages(3)[0]["order_id"] == "other"
