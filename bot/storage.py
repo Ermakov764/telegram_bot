@@ -170,7 +170,7 @@ class MemoryStore:
         self._migrate_payment_verify_receipts()
         self._migrate_orders_from_applications()
         self._migrate_order_managers()
-        self._migrate_orders_auto_matching()
+        # Ожидающие ответа предложения должны переживать перезапуск.
         self._migrate_quote_payment_fields()
 
     def _migrate_quote_payment_fields(self) -> None:
