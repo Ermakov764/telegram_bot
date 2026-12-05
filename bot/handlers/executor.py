@@ -11,6 +11,7 @@ from bot.executor_offers import (
 )
 from bot.formatting import order_status_label
 from bot.storage import store
+from bot.executor_limits import check_executor_send_quota, consume_executor_send_quota, attachment_too_large
 from bot.config import settings
 from bot.keyboards import customer_chat_room_kb
 from bot.menu_kb import main_menu_for_user
@@ -44,9 +45,9 @@ def _deadline_label(value: str | None) -> str:
         return "не установлен"
 
 
-def _executor_order(uid: int, order_id: str):
+def _executor_order(uid: int, order_id: str, *, include_closed: bool = False):
     order = store.orders.get(order_id)
-    if store.get_role(uid) != "executor" or not order or order.executor_telegram_id != uid or order.status in store._TERMINAL_ORDER_STATUSES:
+    if store.get_role(uid) != "executor" or not order or order.executor_telegram_id != uid or (not include_closed and order.status in store._TERMINAL_ORDER_STATUSES):
         return None
     return order
 
@@ -69,6 +70,26 @@ def _reply_target(message: Message, order_id: str | None = None):
                 and reply.message_id in (row.get("telegram_message_id"), row.get("notification_message_id"))):
             return row
     return None
+
+
+def _file_size(message: Message) -> int | None:
+    if message.document:
+        return getattr(message.document, "file_size", None)
+    if message.photo:
+        return getattr(message.photo[-1], "file_size", None)
+    return None
+
+
+async def _check_send(message: Message, uid: int, cost: int = 1) -> bool:
+    if attachment_too_large(_file_size(message)):
+        await message.answer(f"Файл слишком большой. Максимум: {settings.customer_max_file_mb} МБ.")
+        return False
+    allowed, reason = check_executor_send_quota(uid, cost)
+    if not allowed:
+        await message.answer(reason)
+        return False
+    consume_executor_send_quota(uid, cost)
+    return True
 
 
 @router.message(F.text.regexp(r"^(?:🔴 )?Предложения(?: \(\d+\))?$"))
@@ -166,22 +187,21 @@ async def my_orders(message: Message) -> None:
     await message.answer(text, reply_markup=kb)
 
 
-def _executor_orders_page(eid: int, page: int):
-    rows = store.executor_orders(eid)
-    if not rows:
-        return "Пока нет заказов в работе — примите предложение.", None
+def _executor_orders_page(eid: int, page: int, mode: str = "active"):
+    rows = ([o for o in store.orders.values() if o.executor_telegram_id == eid and o.status in store._TERMINAL_ORDER_STATUSES] if mode == "archive" else store.executor_orders(eid))
     rows.sort(key=lambda o: (not bool(store.executor_unread_messages(eid, o.id)), o.deadline_at or "9999", o.created_at))
     pages = max(1, (len(rows) + 7) // 8)
     page = max(0, min(page, pages - 1))
     buttons = [[InlineKeyboardButton(text=f"{'🔴 ' if store.executor_unread_messages(eid, o.id) else ''}{o.work_type_name} — {o.topic[:35]} · {o.id[:8]}", callback_data=f"exec:order:{o.id}")] for o in rows[page * 8:(page + 1) * 8]]
     nav = []
     if page > 0:
-        nav.append(InlineKeyboardButton(text="◀️ Назад", callback_data=f"exec:orders:{page - 1}"))
+        nav.append(InlineKeyboardButton(text="◀️ Назад", callback_data=f"exec:orders:{mode}:{page - 1}"))
     if page + 1 < pages:
-        nav.append(InlineKeyboardButton(text="Далее ▶️", callback_data=f"exec:orders:{page + 1}"))
+        nav.append(InlineKeyboardButton(text="Далее ▶️", callback_data=f"exec:orders:{mode}:{page + 1}"))
     if nav:
         buttons.append(nav)
-    return f"<b>Ваши заказы</b> · страница {page + 1}/{pages}\nВыберите заказ, чтобы увидеть подробности.", InlineKeyboardMarkup(inline_keyboard=buttons)
+    buttons.append([InlineKeyboardButton(text="📦 Архив" if mode == "active" else "📂 Активные", callback_data=f"exec:orders:{'archive' if mode == 'active' else 'active'}:0")])
+    return f"<b>{'Архив заказов' if mode == 'archive' else 'Ваши заказы'}</b> · страница {page + 1}/{pages}\nВыберите заказ, чтобы увидеть подробности.", InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 @router.callback_query(F.data.startswith("exec:orders:"))
@@ -191,14 +211,16 @@ async def executor_orders_page(callback: CallbackQuery) -> None:
     if store.get_role(uid) != "executor" or not raw.isdigit():
         await callback.answer("Список недоступен", show_alert=True)
         return
-    text, kb = _executor_orders_page(uid, int(raw))
+    parts = (callback.data or "").split(":")
+    mode = parts[2] if len(parts) == 4 and parts[2] in {"active", "archive"} else "active"
+    text, kb = _executor_orders_page(uid, int(raw), mode)
     await callback.answer()
     await callback.message.edit_text(text, reply_markup=kb)
 
 
 @router.callback_query(F.data.startswith("exec:order:"))
 async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> None:
-    order = _executor_order(callback.from_user.id, (callback.data or "").split(":", 2)[-1])
+    order = _executor_order(callback.from_user.id, (callback.data or "").split(":", 2)[-1], include_closed=True)
     if not order:
         await callback.answer("Заказ недоступен", show_alert=True)
         return
@@ -222,8 +244,9 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
     text = (f"<b>Заказ {order.id[:8]}</b>\n{escape_html(order.work_type_name)} — {escape_html(order.topic)}\n"
             f"Статус: {escape_html(order_status_label(order.status))}\nСрок: {_deadline_label(order.deadline_at)}\n"
             f"Материалов: {files}{message_summary}\n\n{escape_html((order.description or 'Описание не указано')[:1500])}{review}")
-    buttons = [[InlineKeyboardButton(text="💬 Переписка с менеджером", callback_data=f"exec:chat:{order.id}")],
-               [InlineKeyboardButton(text="📎 Получить материалы", callback_data=f"exec:materials:{order.id}")]]
+    closed = order.status in store._TERMINAL_ORDER_STATUSES
+    buttons = [[InlineKeyboardButton(text="📜 История переписки" if closed else "💬 Переписка с менеджером", callback_data=f"exec:hist:{order.id}:0" if closed else f"exec:chat:{order.id}")],
+               [InlineKeyboardButton(text="📎 Материалы и файлы", callback_data=f"exec:materials:{order.id}")]]
     if order.status == "in_progress":
         buttons.append([InlineKeyboardButton(text="📤 Сдать работу", callback_data=f"exec:submit:{order.id}")])
     await callback.answer()
@@ -232,12 +255,31 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
 
 @router.callback_query(F.data.startswith("exec:materials:"))
 async def executor_materials(callback: CallbackQuery) -> None:
-    order = _executor_order(callback.from_user.id, (callback.data or "").split(":", 2)[-1])
+    order = _executor_order(callback.from_user.id, (callback.data or "").split(":", 2)[-1], include_closed=True)
     if not order:
         await callback.answer("Заказ недоступен", show_alert=True)
         return
     await callback.answer()
     await deliver_materials_to_executor(callback.bot, order_id=order.id, executor_id=callback.from_user.id)
+    for row in store.executor_conversation(order.id):
+        attachment = row.get("attachment") or {}
+        if attachment.get("file_id"):
+            sender = "Менеджер" if row.get("sender") == "manager" else "Вы"
+            await _send_executor_file(callback.bot, callback.from_user.id, attachment, f"Переписка · {sender}")
+    for submission in store.submissions_for_order(order.id):
+        for attachment in submission.get("files", []):
+            await _send_executor_file(callback.bot, callback.from_user.id, attachment, f"Сданная работа · версия {submission.get('version', '?')}")
+
+
+async def _send_executor_file(bot, uid: int, attachment: dict, caption: str) -> None:
+    try:
+        if attachment.get("kind") == "photo":
+            await bot.send_photo(uid, attachment["file_id"], caption=caption)
+        else:
+            await bot.send_document(uid, attachment["file_id"], caption=caption)
+    except Exception:
+        log.exception("Executor file delivery failed")
+        await bot.send_message(uid, "Не удалось отправить один из файлов. Попробуйте позже.")
 
 
 @router.callback_query(F.data.startswith("exec:submit:"))
@@ -314,6 +356,8 @@ async def collect_submission_album(message: Message, state: FSMContext) -> None:
             comment = current.get("submission_comment", "")
             added = 0
             for item in batch:
+                if not await _check_send(item, uid):
+                    continue
                 if len(files) >= 10:
                     break
                 if item.document:
@@ -356,6 +400,8 @@ async def collect_submission(message: Message, state: FSMContext) -> None:
             item = {"file_id": message.document.file_id, "name": message.document.file_name or "файл", "kind": "document"}
         elif message.photo:
             item = {"file_id": message.photo[-1].file_id, "name": "Фото.jpg", "kind": "photo"}
+        if item and not await _check_send(message, uid):
+            return
         if item and len(files) >= 10:
             await message.answer("Можно приложить не более 10 файлов.")
             return
@@ -401,7 +447,9 @@ async def open_executor_chat(callback: CallbackQuery, state: FSMContext) -> None
     await callback.answer()
     await callback.message.answer(f"Чат с менеджером по заказу {order.id[:8]}. Отправьте сообщение или файл.",
                                   reply_markup=customer_chat_room_kb())
-    await _show_executor_history(callback, order, 0)
+    panel = await _show_executor_history(callback, order, 0)
+    if panel:
+        await state.update_data(executor_panel_id=panel.message_id)
 
 
 async def _show_executor_history(callback: CallbackQuery, order, page: int, *, edit: bool = False) -> None:
@@ -412,9 +460,9 @@ async def _show_executor_history(callback: CallbackQuery, order, page: int, *, e
     text, keyboard, rows = history_page(order, store.executor_conversation(order.id), page)
     is_notice = bool(order.executor_notice_message_id and getattr(callback.message, "message_id", None) == order.executor_notice_message_id)
     if edit and not is_notice:
-        await callback.message.edit_text(text, reply_markup=keyboard)
+        panel = await callback.message.edit_text(text, reply_markup=keyboard)
     else:
-        await callback.message.answer(text, reply_markup=keyboard)
+        panel = await callback.message.answer(text, reply_markup=keyboard)
     shown = {r["id"] for r in rows if r.get("sender") == "manager" and r.get("id")}
     store.mark_executor_messages_read(uid, order.id, shown)
     remaining = store.executor_unread_messages(uid, order.id)
@@ -429,6 +477,7 @@ async def _show_executor_history(callback: CallbackQuery, order, page: int, *, e
         remaining[-1]["executor_notified"] = False
         store.save()
         await notify_executor_messages(callback.bot, uid)
+    return panel
 
 
 @router.callback_query(F.data.startswith("exec:hist:"))
@@ -437,7 +486,7 @@ async def executor_history_page(callback: CallbackQuery) -> None:
     if len(parts) != 4 or not parts[3].isdigit():
         await callback.answer("Страница недоступна", show_alert=True)
         return
-    order = _executor_order(callback.from_user.id, parts[2])
+    order = _executor_order(callback.from_user.id, parts[2], include_closed=True)
     if not order:
         await callback.answer("Заказ недоступен", show_alert=True)
         return
@@ -449,7 +498,7 @@ async def executor_history_page(callback: CallbackQuery) -> None:
 async def executor_history_file(callback: CallbackQuery) -> None:
     row_id = (callback.data or "").split(":", 2)[-1]
     row = next((r for r in store.executor_messages if r.get("id") == row_id), None)
-    order = _executor_order(callback.from_user.id, (row or {}).get("order_id", ""))
+    order = _executor_order(callback.from_user.id, (row or {}).get("order_id", ""), include_closed=True)
     attachment = (row or {}).get("attachment") or {}
     if not order or not attachment.get("file_id"):
         await callback.answer("Файл недоступен", show_alert=True)
@@ -465,7 +514,7 @@ async def executor_history_file(callback: CallbackQuery) -> None:
 async def executor_full_message(callback: CallbackQuery) -> None:
     row_id = (callback.data or "").split(":", 2)[-1]
     row = next((r for r in store.executor_messages if r.get("id") == row_id), None)
-    if not row or not _executor_order(callback.from_user.id, row.get("order_id", "")):
+    if not row or not _executor_order(callback.from_user.id, row.get("order_id", ""), include_closed=True):
         await callback.answer("Сообщение недоступно", show_alert=True)
         return
     await callback.answer()
@@ -494,6 +543,8 @@ async def executor_album(message: Message, state: FSMContext) -> None:
             return
         count = 0
         for item in batch[:10]:
+            if not await _check_send(item, uid):
+                continue
             attachment = None
             if item.document:
                 attachment = {"file_id": item.document.file_id, "name": item.document.file_name or "файл", "kind": "document"}
@@ -509,7 +560,7 @@ async def executor_album(message: Message, state: FSMContext) -> None:
         await batch[-1].answer(f"✓ Менеджеру передано файлов: {count}.")
         if count:
             from bot.executor_notify import retry_manager_notifications
-            await retry_manager_notifications(batch[-1].bot)
+            await retry_manager_notifications(batch[-1].bot, data_store=store)
     schedule_media_group(message, deliver)
 
 
@@ -533,13 +584,24 @@ async def executor_chat_message(message: Message, state: FSMContext) -> None:
     if not text and not attachment:
         await message.answer("Отправьте текст, документ или фотографию.")
         return
+    if not await _check_send(message, uid):
+        return
     replied = _reply_target(message, order.id)
     row = store.add_executor_message(order.id, "executor", uid, text, attachment, reply_to_msg_id=replied.get("id") if replied else None)
     row["telegram_message_id"] = message.message_id
     store.save()
-    await message.answer("✓ Сообщение сохранено для менеджера.")
+    panel_id = data.get("executor_panel_id")
+    if panel_id:
+        from bot.executor_dialogue import history_page
+        text, keyboard, _ = history_page(order, store.executor_conversation(order.id), 0)
+        try:
+            await message.bot.edit_message_text(text, chat_id=uid, message_id=panel_id, reply_markup=keyboard)
+        except Exception:
+            log.debug("Executor panel could not be updated", exc_info=True)
+    else:
+        await message.answer("✓ Сообщение сохранено для менеджера.")
     from bot.executor_notify import retry_manager_notifications
-    await retry_manager_notifications(message.bot)
+    await retry_manager_notifications(message.bot, data_store=store)
 
 
 @router.message(F.reply_to_message, F.func(lambda m: _reply_target(m) is not None))

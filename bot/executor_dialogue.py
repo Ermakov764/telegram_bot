@@ -38,5 +38,10 @@ def history_page(order, rows: list[dict], page: int):
     keyboard += [[InlineKeyboardButton(text="📄 Полное сообщение", callback_data=f"exec:full:{r['id']}")] for r in chunk if len((r.get("text") or "").strip()) > 400 and r.get("id")]
     if nav:
         keyboard.append(nav)
-    keyboard.append([InlineKeyboardButton(text="💬 Диалог", callback_data=f"exec:chat:{order.id}"), InlineKeyboardButton(text="← К заказу", callback_data=f"exec:order:{order.id}")])
+    from bot.storage import store
+    navigation = []
+    if order.status not in store._TERMINAL_ORDER_STATUSES:
+        navigation.append(InlineKeyboardButton(text="💬 Диалог", callback_data=f"exec:chat:{order.id}"))
+    navigation.append(InlineKeyboardButton(text="← К заказу", callback_data=f"exec:order:{order.id}"))
+    keyboard.append(navigation)
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=keyboard), chunk
