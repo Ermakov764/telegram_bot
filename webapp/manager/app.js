@@ -4615,7 +4615,9 @@ $("#btnExecutorChat")?.addEventListener("click", async () => {
   $("#executorChatThread").textContent = "Загрузка…";
   $("#executorChatDialog").showModal();
   try { await refreshExecutorChat(); } catch (e) { showActionError(e); }
-  executorChatTimer = setInterval(() => refreshExecutorChat().catch(() => {}), 5000);
+  if (executorChatOrderId === app.id && $("#executorChatDialog").open) {
+    executorChatTimer = setInterval(() => refreshExecutorChat().catch(() => {}), 5000);
+  }
 });
 $("#executorChatClose")?.addEventListener("click", () => $("#executorChatDialog").close());
 $("#executorChatDialog")?.addEventListener("close", () => {
