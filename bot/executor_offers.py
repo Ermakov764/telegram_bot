@@ -16,9 +16,11 @@ log = logging.getLogger(__name__)
 
 
 def offer_format(order, app, offer: dict) -> str:
-    price = ""
-    if app and app.price_rub:
-        price = f"\nСумма: <b>{int(app.price_rub):,} ₽</b>".replace(",", " ")
+    from bot.executor_compensation import compensation_kopecks, format_compensation
+    amount = order.executor_payout_kopecks
+    if amount is None:
+        amount = compensation_kopecks(app.price_rub if app else None)
+    price = f"\nВознаграждение: <b>{format_compensation(amount)}</b>" if amount is not None else "\nВознаграждение: уточните у менеджера"
     desc = (order.description or (app.description if app else "") or "").strip()
     if len(desc) > 400:
         desc = desc[:397] + "…"

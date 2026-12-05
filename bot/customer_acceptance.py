@@ -41,8 +41,11 @@ async def send_acceptance_notice(bot, order, st=store):
 
 
 async def notify_close(bot, order):
-    for uid, text in [(order.manager_telegram_id, f'✅ Заказ {order.id[:8]} закрыт. Начисление исполнителю ожидает определения суммы.'),
-                      (order.executor_telegram_id, f'✅ Заказ {order.id[:8]} закрыт. Начисление зарегистрировано, сумму уточнит менеджер.')]:
+    from bot.executor_compensation import format_compensation
+    amount = order.executor_payout_kopecks
+    detail = f"Начислено: {format_compensation(amount)}." if amount is not None else "Сумма начисления требует уточнения."
+    for uid, text in [(order.manager_telegram_id, f'✅ Заказ {order.id[:8]} закрыт. {detail}'),
+                      (order.executor_telegram_id, f'✅ Заказ {order.id[:8]} закрыт. {detail} Перевод выполняется отдельно.')]:
         if uid:
             try:
                 await bot.send_message(uid, text)

@@ -70,6 +70,7 @@ class OrderDraft:
     review_notice_pending: bool = False
     customer_accepted_at: str | None = None
     review_requested_at: str | None = None
+    executor_payout_kopecks: int | None = None
 
 
 @dataclass
@@ -961,10 +962,12 @@ class MemoryStore:
             return existing
         if manager_id is None:
             manager_id = self.application_claimed_by(app.id)
+        from bot.executor_compensation import compensation_kopecks
         order = OrderDraft(
             id=str(uuid4()),
             application_id=app.id,
             customer_telegram_id=app.customer_telegram_id,
+            executor_payout_kopecks=compensation_kopecks(app.price_rub),
             work_type_code=app.work_type_code,
             work_type_name=app.work_type_name,
             topic=app.topic,
@@ -1141,6 +1144,10 @@ class MemoryStore:
         from bot.config import settings
         if not settings.allow_self_assignment and int(executor_id) in {order.customer_telegram_id, order.manager_telegram_id}:
             return None, "Нельзя принять собственный заказ"
+        if order.executor_payout_kopecks is None:
+            from bot.executor_compensation import compensation_kopecks
+            app = self.applications.get(order.application_id)
+            order.executor_payout_kopecks = compensation_kopecks(app.price_rub if app else None)
         now = utc_now_iso()
         offer["status"] = "accepted"
         offer["responded_at"] = now
@@ -1352,7 +1359,13 @@ class MemoryStore:
             )
         order.status = status
         if status == "closed" and order.executor_telegram_id and not any(p.get("order_id") == order.id for p in self.executor_payouts):
-            self.executor_payouts.append({"id": uuid4().hex, "order_id": order.id, "executor_id": order.executor_telegram_id, "amount_kopecks": None, "status": "amount_pending", "created_at": utc_now_iso()})
+            from bot.executor_compensation import compensation_kopecks
+            app = self.applications.get(order.application_id)
+            amount = order.executor_payout_kopecks
+            if amount is None:
+                amount = compensation_kopecks(app.price_rub if app else None)
+                order.executor_payout_kopecks = amount
+            self.executor_payouts.append({"id": uuid4().hex, "order_id": order.id, "executor_id": order.executor_telegram_id, "amount_kopecks": amount, "status": "pending" if amount is not None else "amount_pending", "created_at": utc_now_iso()})
         self.cancel_tasks_for_entity(order_id)
         app = self.applications.get(order.application_id)
         if app and app.status not in self._TERMINAL_APP_STATUSES:

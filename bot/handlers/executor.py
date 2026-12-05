@@ -241,9 +241,11 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
     message_summary = f"\n🔴 Новых сообщений: {len(unread)}" if unread else ""
     if preview:
         message_summary += f"\nПоследнее от менеджера: {escape_html(preview)}"
+    from bot.executor_compensation import format_compensation
+    payout_line = f"\nВознаграждение: {format_compensation(order.executor_payout_kopecks)}" if order.executor_payout_kopecks is not None else ""
     text = (f"<b>Заказ {order.id[:8]}</b>\n{escape_html(order.work_type_name)} — {escape_html(order.topic)}\n"
             f"Статус: {escape_html(order_status_label(order.status))}\nСрок: {_deadline_label(order.deadline_at)}\n"
-            f"Материалов: {files}{message_summary}\n\n{escape_html((order.description or 'Описание не указано')[:1500])}{review}")
+            f"Материалов: {files}{payout_line}{message_summary}\n\n{escape_html((order.description or 'Описание не указано')[:1500])}{review}")
     closed = order.status in store._TERMINAL_ORDER_STATUSES
     buttons = [[InlineKeyboardButton(text="📜 История переписки" if closed else "💬 Переписка с менеджером", callback_data=f"exec:hist:{order.id}:0" if closed else f"exec:chat:{order.id}")],
                [InlineKeyboardButton(text="📎 Материалы и файлы", callback_data=f"exec:materials:{order.id}")]]
