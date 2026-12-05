@@ -1994,7 +1994,7 @@ async def customer_accept_work(callback: CallbackQuery) -> None:
         await callback.answer(error or "Не удалось закрыть заказ", show_alert=True)
         return
     await callback.answer("Работа принята")
-    await callback.message.answer("✅ Работа принята, заказ закрыт. Спасибо!")
+    await callback.message.answer("✅ Работа принята. Спасибо! Заказ будет завершён после расчёта с исполнителем.")
     from bot.customer_acceptance import notify_close
     await notify_close(callback.bot, updated)
 

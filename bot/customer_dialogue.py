@@ -331,6 +331,7 @@ def customer_order_screen(order_id: str) -> str:
         "in_progress": "Заказ выполняется.",
         "quality_review": "Работа на проверке у менеджера.",
         "delivered": "Работа выдана. Ожидается закрытие заказа.",
+        "payout_pending": "Работа принята, завершаем расчёт с исполнителем.",
         "closed": "Заказ выполнен и закрыт.",
         "cancelled": "Заказ отменён.",
     }.get(order.status, "")

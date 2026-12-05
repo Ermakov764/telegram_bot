@@ -249,6 +249,8 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
     closed = order.status in store._TERMINAL_ORDER_STATUSES
     buttons = [[InlineKeyboardButton(text="📜 История переписки" if closed else "💬 Переписка с менеджером", callback_data=f"exec:hist:{order.id}:0" if closed else f"exec:chat:{order.id}")],
                [InlineKeyboardButton(text="📎 Материалы и файлы", callback_data=f"exec:materials:{order.id}")]]
+    if order.status == "payout_pending":
+        buttons.append([InlineKeyboardButton(text="💳 Реквизиты для выплаты", callback_data=f"payexec:requisites:{order.id[:8]}")])
     if order.status == "in_progress":
         buttons.append([InlineKeyboardButton(text="📤 Сдать работу", callback_data=f"exec:submit:{order.id}")])
     await callback.answer()

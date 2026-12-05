@@ -27,7 +27,7 @@ async def send_acceptance_notice(bot, order, st=store):
     text = (f'📦 Работа по заказу <code>{order.id[:8]}</code> выдана. '
             f'Проверьте её в течение {days} дн. и выберите действие ниже. '
             'Если нужны правки, нажмите кнопку и сообщите менеджеру подробности. '
-            'Если ответа не будет, заказ закроется после окончания срока.')
+            'Если ответа не будет, после окончания срока начнётся расчёт с исполнителем.')
     try:
         await bot.send_message(order.customer_telegram_id, text, reply_markup=acceptance_keyboard(order))
     except Exception:
@@ -41,16 +41,14 @@ async def send_acceptance_notice(bot, order, st=store):
 
 
 async def notify_close(bot, order):
-    from bot.executor_compensation import format_compensation
-    amount = order.executor_payout_kopecks
-    detail = f"Начислено: {format_compensation(amount)}." if amount is not None else "Сумма начисления требует уточнения."
-    for uid, text in [(order.manager_telegram_id, f'✅ Заказ {order.id[:8]} закрыт. {detail}'),
-                      (order.executor_telegram_id, f'✅ Заказ {order.id[:8]} закрыт. {detail} Перевод выполняется отдельно.')]:
-        if uid:
-            try:
-                await bot.send_message(uid, text)
-            except Exception:
-                log.exception('Order close notice failed')
+    if order.status == 'payout_pending':
+        from bot.executor_payout import notify_payout_started
+        await notify_payout_started(bot, order)
+    else:
+        try:
+            await bot.send_message(order.customer_telegram_id, f'✅ Заказ {order.id[:8]} завершён.')
+        except Exception:
+            log.exception('Order close notice failed')
 
 
 async def process_acceptances(bot, st=store, now=None):

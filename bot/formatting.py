@@ -20,6 +20,7 @@ ORDER_STATUS_RU = {
     "quality_review": "на проверке",
     "quality_accepted": "работа принята менеджером",
     "delivered": "выдан",
+    "payout_pending": "совершить оплату исполнителю",
     "closed": "закрыт",
     "cancelled": "отменён",
 }

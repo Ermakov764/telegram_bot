@@ -25,6 +25,8 @@ def order_action_hint(
         return "Ожидается работа исполнителя" if order.executor_telegram_id else "Отправить на проверку"
     if order.status == "delivered" and can_act:
         return "Ожидается приёмка заказчика или окончание срока правок"
+    if order.status == "payout_pending" and can_act:
+        return "Совершить оплату исполнителю — откройте уведомление бота"
     if order.status == "quality_accepted" and can_act:
         return "Передать работу клиенту"
     if can_act and store.client_messages_for_app(order.application_id):

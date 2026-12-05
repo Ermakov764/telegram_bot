@@ -89,6 +89,10 @@ async def complete_order(
     updated, err = store.terminalize_order(order.id, status="closed")
     if not updated:
         return False, err
+    if updated.status == "payout_pending":
+        from bot.executor_payout import notify_payout_started
+        await notify_payout_started(bot, updated)
+        return True, None
     app = store.applications.get(updated.application_id)
     if app:
         try:

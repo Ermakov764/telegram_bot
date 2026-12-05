@@ -34,7 +34,7 @@ async def main():
         order.review_deadline_at = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
         st.save()
         await process_acceptances(bot, st)
-        assert order.status == 'closed' and len(st.executor_payouts) == 1
+        assert order.status == 'payout_pending' and len(st.executor_payouts) == 1
         assert st.executor_payouts[0]['amount_kopecks'] is None
         await process_acceptances(bot, st)
         assert len(storage.MemoryStore().executor_payouts) == 1

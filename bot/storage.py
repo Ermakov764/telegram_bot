@@ -1357,7 +1357,10 @@ class MemoryStore:
                 None,
                 "Отмена заказа доступна только до старта работ (ждёт исполнителя).",
             )
-        order.status = status
+        if status == "closed" and order.executor_telegram_id:
+            order.status = "payout_pending"
+        else:
+            order.status = status
         if status == "closed" and order.executor_telegram_id and not any(p.get("order_id") == order.id for p in self.executor_payouts):
             from bot.executor_compensation import compensation_kopecks
             app = self.applications.get(order.application_id)
@@ -1366,6 +1369,9 @@ class MemoryStore:
                 amount = compensation_kopecks(app.price_rub if app else None)
                 order.executor_payout_kopecks = amount
             self.executor_payouts.append({"id": uuid4().hex, "order_id": order.id, "executor_id": order.executor_telegram_id, "amount_kopecks": amount, "status": "pending" if amount is not None else "amount_pending", "created_at": utc_now_iso()})
+        if order.status == "payout_pending":
+            self.save()
+            return order, None
         self.cancel_tasks_for_entity(order_id)
         app = self.applications.get(order.application_id)
         if app and app.status not in self._TERMINAL_APP_STATUSES:
@@ -1375,6 +1381,24 @@ class MemoryStore:
             elif status == "cancelled":
                 app.status = "cancelled"
                 self.cancel_tasks_for_entity(app.id)
+        self.save()
+        return order, None
+
+    def complete_executor_payout(self, order_id: str, manager_id: int) -> tuple[OrderDraft | None, str | None]:
+        order = self.orders.get(order_id)
+        payout = next((p for p in self.executor_payouts if p.get("order_id") == order_id), None)
+        allowed, _ = self.manager_may_act_on_order(order_id, manager_id)
+        if not order or order.status != "payout_pending" or not allowed or not payout:
+            return None, "Выплата недоступна"
+        if payout.get("status") != "requisites_confirmed" or not payout.get("receipt"):
+            return None, "Нужны подтверждённые реквизиты и чек перевода"
+        payout.update(status="paid", paid_at=utc_now_iso(), paid_by=manager_id, receipt_pending=True)
+        order.status = "closed"
+        self.cancel_tasks_for_entity(order_id)
+        app = self.applications.get(order.application_id)
+        if app and app.status not in self._TERMINAL_APP_STATUSES:
+            app.status = "closed"
+            self.cancel_tasks_for_entity(app.id)
         self.save()
         return order, None
 
