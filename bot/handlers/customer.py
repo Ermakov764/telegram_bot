@@ -1976,3 +1976,50 @@ async def customer_private_attachment_hint(message: Message) -> None:
         message,
         reason="Вы <b>вне диалога</b> (меню, список заявок или карточка).",
     )
+
+
+@router.callback_query(F.data.startswith("cust:acceptwork:"))
+async def customer_accept_work(callback: CallbackQuery) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    order = store.find_order_by_id_prefix((callback.data or "").split(":")[-1])
+    if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered":
+        await callback.answer("Приёмка недоступна.", show_alert=True)
+        return
+    from bot.storage import utc_now_iso
+    order.customer_accepted_at = utc_now_iso()
+    updated, error = store.terminalize_order(order.id, status="closed")
+    if not updated:
+        order.customer_accepted_at = None
+        await callback.answer(error or "Не удалось закрыть заказ", show_alert=True)
+        return
+    await callback.answer("Работа принята")
+    await callback.message.answer("✅ Работа принята, заказ закрыт. Спасибо!")
+    from bot.customer_acceptance import notify_close
+    await notify_close(callback.bot, updated)
+
+
+@router.callback_query(F.data.startswith("cust:revwork:"))
+async def customer_request_revision(callback: CallbackQuery) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    order = store.find_order_by_id_prefix((callback.data or "").split(":")[-1])
+    if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered":
+        await callback.answer("Запрос правок недоступен.", show_alert=True)
+        return
+    from bot.storage import utc_now_iso
+    order.review_requested_at = utc_now_iso()
+    order.review_deadline_at = None
+    order.review_notice_pending = False
+    order.status = "in_progress"
+    store.save()
+    await callback.answer("Запрос правок зарегистрирован")
+    from bot.keyboards import customer_chat_room_kb
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💬 Написать менеджеру", callback_data=f"cust:chat:{order.application_id[:8]}")]])
+    await callback.message.answer("✏️ Запрос правок зарегистрирован. Опишите менеджеру, что нужно исправить. Заказ не будет закрыт автоматически.", reply_markup=kb)
+    if order.manager_telegram_id:
+        try:
+            await callback.bot.send_message(order.manager_telegram_id, f"✏️ Заказчик запросил правки по заказу <code>{order.id[:8]}</code>. Свяжитесь с заказчиком и исполнителем.")
+        except Exception:
+            log.exception("Customer revision notice failed")

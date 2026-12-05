@@ -66,6 +66,10 @@ class OrderDraft:
     executor_accepted_at: str | None = None
     executor_acceptance_seen: bool = True
     executor_notice_message_id: int | None = None
+    review_deadline_at: str | None = None
+    review_notice_pending: bool = False
+    customer_accepted_at: str | None = None
+    review_requested_at: str | None = None
 
 
 @dataclass
@@ -106,6 +110,7 @@ class MemoryStore:
         self.manager_message_templates: dict[str, list[dict[str, Any]]] = {}
         self.executor_offers: list[dict[str, Any]] = []
         self.executor_messages: list[dict[str, Any]] = []
+        self.executor_payouts: list[dict[str, Any]] = []
         self.work_submissions: list[dict[str, Any]] = []
         self.executor_submission_drafts: dict[str, dict[str, Any]] = {}
         self._load()
@@ -173,6 +178,7 @@ class MemoryStore:
             ) or {}
             self.executor_offers = list(raw.get("executor_offers") or [])
             self.executor_messages = list(raw.get("executor_messages") or [])
+            self.executor_payouts = list(raw.get("executor_payouts") or [])
             self.work_submissions = list(raw.get("work_submissions") or [])
             self.executor_submission_drafts = dict(raw.get("executor_submission_drafts") or {})
         except (json.JSONDecodeError, TypeError, KeyError):
@@ -326,6 +332,7 @@ class MemoryStore:
             "manager_message_templates": self.manager_message_templates,
             "executor_offers": self.executor_offers,
             "executor_messages": self.executor_messages,
+            "executor_payouts": self.executor_payouts,
             "work_submissions": self.work_submissions,
             "executor_submission_drafts": self.executor_submission_drafts,
         }
@@ -1296,6 +1303,10 @@ class MemoryStore:
         if order.status != need:
             return None, f"Нельзя сейчас: статус «{order.status}»"
         order.status = target
+        if target == "delivered":
+            order.review_deadline_at = None
+            order.review_requested_at = None
+            order.review_notice_pending = True
         if action == "submit_review":
             qtask = self._create_work_task(
                 "quality",
@@ -1326,12 +1337,22 @@ class MemoryStore:
             return None, "Заказ уже завершён"
         if status == "closed" and order.status not in self._ORDER_MAY_CLOSE_STATUSES:
             return None, "Закрыть можно только выданный заказ."
+        if status == "closed":
+            deadline = order.review_deadline_at
+            try:
+                expired = bool(deadline and datetime.fromisoformat(deadline) <= datetime.now(timezone.utc))
+            except (ValueError, TypeError):
+                expired = False
+            if not order.customer_accepted_at and not expired:
+                return None, "Ожидается приёмка заказчика или окончание срока правок."
         if status == "cancelled" and order.status not in self._ORDER_MAY_REFUSE_STATUSES:
             return (
                 None,
                 "Отмена заказа доступна только до старта работ (ждёт исполнителя).",
             )
         order.status = status
+        if status == "closed" and order.executor_telegram_id and not any(p.get("order_id") == order.id for p in self.executor_payouts):
+            self.executor_payouts.append({"id": uuid4().hex, "order_id": order.id, "executor_id": order.executor_telegram_id, "amount_kopecks": None, "status": "amount_pending", "created_at": utc_now_iso()})
         self.cancel_tasks_for_entity(order_id)
         app = self.applications.get(order.application_id)
         if app and app.status not in self._TERMINAL_APP_STATUSES:

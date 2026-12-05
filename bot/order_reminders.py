@@ -60,6 +60,8 @@ async def reminder_loop(bot: Bot) -> None:
     while True:
         try:
             await send_due_reminders(bot)
+            from bot.customer_acceptance import process_acceptances
+            await process_acceptances(bot)
         except Exception:
             log.exception("Reminder loop failed")
         await asyncio.sleep(300)
