@@ -91,6 +91,7 @@ def create_offers_for_order(st: MemoryStore, order_id: str) -> list[dict]:
 
 
 async def notify_pending_offers(bot: Bot, offers: list[dict]) -> None:
+    notified_ids: set[int] = set()
     for offer in offers:
         order = store.orders.get(offer.get("order_id", ""))
         if not order or order.status != "awaiting_executor" or offer.get("status") != "pending":
@@ -110,8 +111,13 @@ async def notify_pending_offers(bot: Bot, offers: list[dict]) -> None:
             if saved is not None:
                 saved["notified_at"] = utc_now_iso()
             store.save()
+            notified_ids.add(eid)
         except Exception:
             log.exception("notify executor offer %s", offer.get("id"))
+    if notified_ids:
+        from bot.executor_notify import refresh_executor_menu
+        for eid in notified_ids:
+            await refresh_executor_menu(bot, eid)
 
 
 async def sync_executor_offers(bot: Bot, executor_id: int) -> None:

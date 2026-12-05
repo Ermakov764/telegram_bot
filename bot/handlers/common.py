@@ -27,6 +27,8 @@ ROLE_NAMES = {
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
+    from bot.executor_notify import active_executor_sessions
+    active_executor_sessions.discard(message.from_user.id)
     role = store.get_role(message.from_user.id)  # type: ignore[union-attr]
     if role:
         extra = ""
@@ -45,7 +47,9 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
             remember_menu_anchor(uid, sent.message_id)
         elif role == "executor" and message.bot:
             from bot.executor_offers import sync_executor_offers
+            from bot.executor_notify import notify_executor_messages
             await sync_executor_offers(message.bot, uid)
+            await notify_executor_messages(message.bot, uid)
         return
     await message.answer(
         "Биржа интеллектуального труда (тестовый бот).\n"
@@ -57,6 +61,8 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
 @router.callback_query(F.data.startswith("role:"))
 async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
+    from bot.executor_notify import active_executor_sessions
+    active_executor_sessions.discard(callback.from_user.id)
     role = callback.data.split(":", 1)[1]
     uid = callback.from_user.id
     store.set_role(uid, role)
@@ -90,7 +96,9 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     if role == "executor" and callback.bot:
         from bot.executor_offers import sync_executor_offers
+        from bot.executor_notify import notify_executor_messages
         await sync_executor_offers(callback.bot, uid)
+        await notify_executor_messages(callback.bot, uid)
 
 
 @router.message(Command("menu"))
@@ -113,6 +121,8 @@ async def cmd_menu(message: Message, state: FSMContext) -> None:
 
 @router.message(F.text == "Сменить роль")
 async def change_role(message: Message, state: FSMContext) -> None:
+    from bot.executor_notify import active_executor_sessions
+    active_executor_sessions.discard(message.from_user.id)
     data = await state.get_data()
     st = await state.get_state()
     app_id = data.get("app_id")
@@ -133,6 +143,8 @@ async def change_role(message: Message, state: FSMContext) -> None:
 
 @router.message(Command("cancel"))
 async def cmd_cancel(message: Message, state: FSMContext) -> None:
+    from bot.executor_notify import active_executor_sessions
+    active_executor_sessions.discard(message.from_user.id)
     data = await state.get_data()
     app_id = data.get("app_id")
     st = await state.get_state()
@@ -165,6 +177,8 @@ async def cmd_cancel(message: Message, state: FSMContext) -> None:
 
 @router.message(Command("exit"))
 async def cmd_exit_chat(message: Message, state: FSMContext) -> None:
+    from bot.executor_notify import active_executor_sessions
+    active_executor_sessions.discard(message.from_user.id)
     store.clear_customer_active_dialog(message.from_user.id)  # type: ignore[arg-type]
     await state.clear()
     role = store.get_role(message.from_user.id) or "customer"

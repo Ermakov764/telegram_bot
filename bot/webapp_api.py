@@ -1190,6 +1190,13 @@ async def executor_chat_send(order_id: str, body: SendMessageIn, user: WebAppUse
     except Exception:
         raise HTTPException(502, "Не удалось доставить сообщение исполнителю")
     store.add_executor_message(order.id, "manager", user.telegram_id, message, reply_to_msg_id=reply_id)
+    from bot.executor_notify import notify_executor_messages
+    try:
+        async def notify(bot: Bot):
+            await notify_executor_messages(bot, order.executor_telegram_id)
+        await _with_bot(notify)
+    except Exception:
+        pass
     return {"delivered": True}
 
 
@@ -1214,6 +1221,13 @@ async def executor_chat_upload(order_id: str, file: UploadFile = File(...), capt
     except Exception:
         raise HTTPException(502, "Не удалось доставить файл исполнителю")
     store.add_executor_message(order.id, "manager", user.telegram_id, text=caption, attachment={"file_id": sent.document.file_id, "name": name, "kind": "document"}, reply_to_msg_id=reply_id)
+    from bot.executor_notify import notify_executor_messages
+    try:
+        async def notify(bot: Bot):
+            await notify_executor_messages(bot, order.executor_telegram_id)
+        await _with_bot(notify)
+    except Exception:
+        pass
     return {"delivered": True}
 
 
