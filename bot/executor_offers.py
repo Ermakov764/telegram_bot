@@ -73,7 +73,6 @@ def create_offers_for_order(st: MemoryStore, order_id: str) -> list[dict]:
         if any(
             o.get("order_id") == order_id
             and o.get("executor_telegram_id") == eid
-            and o.get("status") == "pending"
             for o in st.executor_offers
         ):
             continue
@@ -113,6 +112,18 @@ async def notify_pending_offers(bot: Bot, offers: list[dict]) -> None:
             store.save()
         except Exception:
             log.exception("notify executor offer %s", offer.get("id"))
+
+
+async def sync_executor_offers(bot: Bot, executor_id: int) -> None:
+    """Подключить настроенного исполнителя к уже ожидающим заказам."""
+    if executor_id not in settings.executor_ids() or store.get_role(executor_id) != "executor":
+        return
+    for order in list(store.orders.values()):
+        if order.status == "awaiting_executor":
+            create_offers_for_order(store, order.id)
+    pending = [row for row in store.pending_offers_for_executor(executor_id) if not row.get("notified_at")]
+    if pending:
+        await notify_pending_offers(bot, pending)
 
 
 async def deliver_materials_to_executor(

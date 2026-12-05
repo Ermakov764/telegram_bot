@@ -43,6 +43,9 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
         )
         if role == "customer":
             remember_menu_anchor(uid, sent.message_id)
+        elif role == "executor" and message.bot:
+            from bot.executor_offers import sync_executor_offers
+            await sync_executor_offers(message.bot, uid)
         return
     await message.answer(
         "Биржа интеллектуального труда (тестовый бот).\n"
@@ -86,11 +89,8 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
         remember_menu_anchor(callback.from_user.id, sent.message_id)
     await callback.answer()
     if role == "executor" and callback.bot:
-        from bot.executor_offers import notify_pending_offers
-
-        pending = [o for o in store.pending_offers_for_executor(uid) if not o.get("notified_at")]
-        if pending:
-            await notify_pending_offers(callback.bot, pending)
+        from bot.executor_offers import sync_executor_offers
+        await sync_executor_offers(callback.bot, uid)
 
 
 @router.message(Command("menu"))

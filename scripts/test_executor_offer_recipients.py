@@ -42,6 +42,20 @@ async def main():
         assert st.pending_offers_for_executor(3)[0].get("notified_at")
         assert st.accept_executor_offer(rows[0]["id"], executor_id=3)[0]
         assert not st.pending_offers_for_executor(4)
+        later = storage.OrderDraft(id="later", application_id="app2", customer_telegram_id=1,
+                                   manager_telegram_id=2, status="awaiting_executor")
+        st.orders[later.id] = later
+        settings.executor_telegram_ids = "1"
+        assert not offers.create_offers_for_order(st, later.id)
+        settings.executor_telegram_ids = "1,5"
+        st.roles[5] = "executor"
+        await offers.sync_executor_offers(bot, 5)
+        assert st.pending_offers_for_executor(5)[0]["order_id"] == "later"
+        assert bot.recipients[-1] == 5
+        offer = st.pending_offers_for_executor(5)[0]
+        st.reject_executor_offer(offer["id"], executor_id=5)
+        await offers.sync_executor_offers(bot, 5)
+        assert not st.pending_offers_for_executor(5)
     print("OK: offers respect customer, manager and active role")
 
 
