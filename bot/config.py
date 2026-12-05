@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     bot_token: str = ""
     manager_telegram_ids: str = ""
     executor_telegram_ids: str = ""
+    allow_self_assignment: bool = False
     webapp_host: str = "127.0.0.1"
     webapp_port: int = 8787
     webapp_public_url: str = ""

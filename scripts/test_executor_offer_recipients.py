@@ -17,6 +17,7 @@ async def main():
         storage.DATA_FILE = Path(tmp) / "store.json"
         st = storage.MemoryStore()
         offers.store = st
+        settings.allow_self_assignment = False
         settings.executor_telegram_ids = "1,2,3,4"
         order = storage.OrderDraft(id="order", application_id="app", customer_telegram_id=1,
                                    manager_telegram_id=2, status="awaiting_executor")
@@ -56,6 +57,19 @@ async def main():
         st.reject_executor_offer(offer["id"], executor_id=5)
         await offers.sync_executor_offers(bot, 5)
         assert not st.pending_offers_for_executor(5)
+        settings.allow_self_assignment = True
+        settings.executor_telegram_ids = "1"
+        st.roles[1] = "customer"
+        self_order = storage.OrderDraft(id="self", application_id="own", customer_telegram_id=1,
+                                        manager_telegram_id=1, status="awaiting_executor")
+        st.orders[self_order.id] = self_order
+        self_offer = offers.create_offers_for_order(st, self_order.id)[0]
+        await offers.notify_pending_offers(bot, [self_offer])
+        assert bot.recipients[-1] == 5
+        st.roles[1] = "executor"
+        await offers.sync_executor_offers(bot, 1)
+        assert bot.recipients[-1] == 1
+        assert st.accept_executor_offer(self_offer["id"], executor_id=1)[0]
     print("OK: offers respect customer, manager and active role")
 
 

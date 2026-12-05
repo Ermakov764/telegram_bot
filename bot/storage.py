@@ -1032,6 +1032,7 @@ class MemoryStore:
         return row, None
 
     def pending_offers_for_executor(self, executor_id: int) -> list[dict]:
+        from bot.config import settings
         out: list[dict] = []
         for o in self.executor_offers:
             if o.get("status") != "pending":
@@ -1039,7 +1040,7 @@ class MemoryStore:
             if int(o.get("executor_telegram_id") or 0) != int(executor_id):
                 continue
             order = self.orders.get(o.get("order_id", ""))
-            if not order or order.status != "awaiting_executor" or int(executor_id) in {order.customer_telegram_id, order.manager_telegram_id}:
+            if not order or order.status != "awaiting_executor" or (not settings.allow_self_assignment and int(executor_id) in {order.customer_telegram_id, order.manager_telegram_id}):
                 continue
             out.append(dict(o))
         out.sort(key=lambda x: x.get("created_at") or "")
@@ -1071,7 +1072,8 @@ class MemoryStore:
         order = self.orders.get(offer.get("order_id", ""))
         if not order or order.status != "awaiting_executor":
             return None, "Заказ уже не ждёт исполнителя"
-        if int(executor_id) in {order.customer_telegram_id, order.manager_telegram_id}:
+        from bot.config import settings
+        if not settings.allow_self_assignment and int(executor_id) in {order.customer_telegram_id, order.manager_telegram_id}:
             return None, "Нельзя принять собственный заказ"
         now = utc_now_iso()
         offer["status"] = "accepted"
