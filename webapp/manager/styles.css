@@ -2204,10 +2204,15 @@ textarea {
 }
 .executor-chat-dialog { width: min(94vw, 650px); max-height: 90dvh; }
 .executor-chat-head, .executor-chat-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.executor-chat-file { display: block; border: 0; background: transparent; padding: 6px 0; color: #174e97; text-decoration: underline; cursor: pointer; }
+.executor-chat-file { display: block; border: 0; background: transparent; padding: 6px 0; color: #8eafff; text-decoration: underline; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
 .executor-chat-actions { justify-content: flex-end; }
 .work-review-versions { max-height: 45dvh; overflow-y: auto; }
-.work-review-version { padding: 12px 0; border-bottom: 1px solid #d5dbe4; overflow-wrap: anywhere; }
+.work-review-version { padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 10px; overflow-wrap: anywhere; }
+.work-review-version summary { cursor: pointer; font-weight: 600; }
+.work-file-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.work-file-row input, .work-select-all input { flex: 0 0 auto; width: auto; }
+.work-select-all { display: block; margin-top: 10px; }
+.work-attention { border-color: #efb061; background: rgba(209, 137, 36, .17); }
 .work-review-version p { white-space: pre-wrap; }
 #workReviewComment { width: 100%; margin: 8px 0; }
 #deadlineInput { width: 100%; }

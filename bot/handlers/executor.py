@@ -4,7 +4,6 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
 from bot.executor_offers import (
-    deliver_materials_to_executor,
     find_offer,
     offer_format,
     offer_keyboard,
@@ -156,11 +155,11 @@ async def offer_callback(callback: CallbackQuery) -> None:
             await callback.message.edit_reply_markup(reply_markup=None)
             await callback.message.answer(
                 f"✅ Заказ <code>{order.id[:8]}</code> в работе.\n"
-                "Материалы ниже. Вопросы — «Написать менеджеру»."
+                "Материалы доступны в карточке заказа: «Материалы и файлы». "
+                "Вопросы — «Написать менеджеру»."
             )
         bot = callback.bot
         if bot:
-            await deliver_materials_to_executor(bot, order_id=order.id, executor_id=uid)
             from bot.executor_notify import refresh_executor_menu
             await refresh_executor_menu(bot, uid)
     elif action == "no":

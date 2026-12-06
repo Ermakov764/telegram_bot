@@ -2258,6 +2258,7 @@ function selectedApp() {
 function sortedApplications() {
   const list = [...applications];
   list.sort((a, b) => {
+    if (isOrderPanel() && (a.status === "quality_review") !== (b.status === "quality_review")) return a.status === "quality_review" ? -1 : 1;
     if (isOrderPanel() && !!a.executor_acceptance_unread !== !!b.executor_acceptance_unread) return a.executor_acceptance_unread ? -1 : 1;
     if (isOrderPanel() && !!a.executor_unread !== !!b.executor_unread) return a.executor_unread ? -1 : 1;
     const au = a.needs_payment_verify ? 1 : 0;
@@ -2384,7 +2385,7 @@ function renderAppList() {
     const btn = document.createElement("button");
     btn.type = "button";
     let cls = "app-card" + (a.id === selectedId ? " active" : "");
-    if (a.needs_payment_verify) cls += " app-card--urgent";
+    if (a.needs_payment_verify || (a.entity === "order" && a.status === "quality_review")) cls += " app-card--urgent";
     if (a.claimed_by_other) cls += " app-card--locked";
     btn.className = cls;
     const action = cardNextAction(a);
@@ -2395,9 +2396,10 @@ function renderAppList() {
       : 0;
     const waitHot = waitMin >= 30 || !!a.needs_payment_verify;
     const foot = [];
+    if (a.entity === "order" && a.status === "quality_review") foot.push('<span class="badge badge--unread">Работа ждёт проверки</span>');
     if (a.entity === "order" && a.executor_acceptance_unread) foot.push('<span class="badge badge--unread">Исполнитель принял заказ</span>');
     if (a.entity === "order" && a.executor_unread) foot.push(`<span class="badge badge--unread">Исполнитель: ${Number(a.executor_unread)} новых</span>`);
-    if (action && !(a.executor_acceptance_unread && action === "Исполнитель принял заказ")) {
+    if (action && !(a.executor_acceptance_unread && action === "Исполнитель принял заказ") && !(a.status === "quality_review" && action === "Проверить работу")) {
       foot.push(`<span class="badge badge--action">${escapeHtml(action)}</span>`);
     }
     if (wait) {
@@ -2458,10 +2460,14 @@ function renderOrderStrip(app) {
   const openDispute = app.can_act && (app.disputes || []).find(d => d.status === "open");
   const disputeBlock = openDispute ? `<div class="executor-accepted-banner"><div><b>⚠️ Открыт спор заказчика</b><br>${escapeHtml(openDispute.reason || "")}<br><small>Выдача и выплата приостановлены.</small><br><textarea id="disputeDecision" rows="2" maxlength="2000" placeholder="Решение для заказчика"></textarea><button type="button" class="pill-btn" id="resolveDispute">Сохранить решение и закрыть спор</button></div></div>` : "";
   const reassignmentBlock = app.can_act && app.status === "reassignment_pending" ? `<div class="executor-accepted-banner"><div><b>⚠️ Исполнитель не может выполнить заказ</b><br>${escapeHtml(app.reassignment_reason || "")}<br><button type="button" class="pill-btn" id="reassignExecutor">Переназначить исполнителя</button><button type="button" class="pill-btn" id="resumeExecutor">Оставить исполнителя</button></div></div>` : "";
+  const reviewBlock = app.entity === "order" && app.can_act && app.status === "quality_review" && app.work_submissions_count ? `<div class="executor-accepted-banner work-attention"><div><b>📥 Исполнитель сдал работу на проверку</b><br>Проверьте файлы последней версии и примите работу или верните на доработку.</div><button type="button" class="pill-btn" id="openWorkReviewBanner">Проверить работу</button></div>` : "";
+  const deliveryBlock = app.entity === "order" && app.can_act && app.status === "quality_accepted" ? `<div class="executor-accepted-banner"><div><b>✅ Работа принята менеджером</b><br>Откройте «Работа исполнителя», выберите и передайте файлы заказчику. Затем нажмите «Запросить приёмку заказчика».</div><button type="button" class="pill-btn" id="openWorkReviewBanner">Передать файлы</button></div>` : "";
   strip.innerHTML = `
     ${reassignmentBlock}
     ${disputeBlock}
     ${payoutBlock}
+    ${reviewBlock}
+    ${deliveryBlock}
     ${app.entity === "order" && app.executor_acceptance_unread && app.can_act ? `<div class="executor-accepted-banner"><span>✅ Исполнитель принял заказ${app.executor_accepted_at ? ` · ${escapeHtml(formatTime(app.executor_accepted_at))}` : ""}. Работа началась.</span><button type="button" class="pill-btn" id="ackExecutorAcceptance">Понятно</button></div>` : ""}
     <div class="order-strip__grid">
       <span class="order-strip__item"><b>Статус</b> ${escapeHtml(app.status_label)}</span>
@@ -2480,6 +2486,7 @@ function renderOrderStrip(app) {
     }
     ${reqBlock}
   `;
+  $("#openWorkReviewBanner")?.addEventListener("click", () => $("#btnWorkReview")?.click());
   $("#resumeExecutor")?.addEventListener("click", async () => {
     if (!(await confirmAction("Оставить исполнителя и возобновить работу? Предварительно согласуйте это в переписке."))) return;
     try { await api(`/api/manager/orders/${app.id}/resume-executor`, {method: "POST", body: "{}"}); toast("Работа возобновлена"); await loadApps({force: true}); } catch (e) { showActionError(e); }
@@ -3642,7 +3649,7 @@ function applySelectedAppUI() {
   }
   if (!locked) {
     btnWorkReview?.classList.toggle("hidden", !(isOrder && app.can_act && app.work_submissions_count));
-    btnOrderDeadline?.classList.toggle("hidden", !(isOrder && app.can_act && !app.is_archived));
+    btnOrderDeadline?.classList.toggle("hidden", !(isOrder && app.can_act && ["awaiting_executor", "in_progress", "reassignment_pending"].includes(app.status)));
   }
   if (!locked && btnOrderStep) {
     const showStep = isOrder && app.order_next_action && app.can_act;
@@ -3849,6 +3856,7 @@ async function refreshSelectedApp() {
     if (idx >= 0) applications[idx] = detail;
     else applications.push(detail);
     applySelectedAppUI();
+    renderAppList();
   } catch {
     /* ignore */
   }
@@ -4722,7 +4730,7 @@ $("#btnOrderStep")?.addEventListener("click", async () => {
   if (!app?.order_next_action) return;
   const label = app.order_next_label || "шаг";
   const prompt = app.order_next_action === "deliver_accepted"
-    ? "Подтвердите, что вы уже передали файлы заказчику. Эта кнопка только меняет статус заказа."
+    ? "Переданные файлы уже доступны заказчику. Отправить ему запрос принять работу или попросить правки?"
     : `Выполнить: «${label}»?`;
   if (!(await confirmAction(prompt))) return;
   postAction(`${apiEntityBase()}/${selectedId}/advance`, {
@@ -5156,23 +5164,31 @@ async function loadWorkReview() {
   if (orderId !== workReviewOrderId) return;
   const container = $("#workReviewVersions"); container.replaceChildren();
   for (const row of [...data.submissions].reverse()) {
-    const section = document.createElement("section"); section.className = "work-review-version";
-    const title = document.createElement("strong");
+    const section = document.createElement("details"); section.className = "work-review-version";
+    section.open = row.id === data.submissions.at(-1)?.id;
+    const title = document.createElement("summary");
     const labels = {review: "на проверке", accepted: "принята", revision: "возвращена на доработку"};
-    title.textContent = `Версия ${row.version} · ${labels[row.status] || row.status} · ${formatTime(row.submitted_at)}`; section.append(title);
-    if (row.comment) { const p = document.createElement("p"); p.textContent = row.comment; section.append(p); }
+    title.textContent = `Версия ${row.version} · ${labels[row.status] || row.status} · ${formatTime(row.submitted_at)} · файлов: ${(row.files || []).length}`; section.append(title);
+    if (row.comment) { const p = document.createElement("p"); p.textContent = `Комментарий исполнителя: ${row.comment}`; section.append(p); }
+    const canDeliver = row.status === "accepted" && row.id === data.submissions.at(-1)?.id && data.status === "quality_accepted";
+    if (canDeliver && (row.files || []).some((_, index) => !(row.customer_delivered_indices || []).includes(index))) {
+      const all = document.createElement("label"); all.className = "work-select-all";
+      const check = document.createElement("input"); check.type = "checkbox";
+      check.addEventListener("change", () => section.querySelectorAll("input[data-work-index]").forEach(el => { el.checked = check.checked; }));
+      all.append(check, document.createTextNode(" Выбрать все ещё не переданные файлы")); section.append(all);
+    }
     (row.files || []).forEach((item, index) => {
-      const line = document.createElement("div");
+      const line = document.createElement("div"); line.className = "work-file-row";
       const delivered = (row.customer_delivered_indices || []).includes(index);
-      if (row.status === "accepted" && row.id === data.submissions.at(-1)?.id && data.status === "quality_accepted" && !delivered) { const choice = document.createElement("input"); choice.type = "checkbox"; choice.dataset.workIndex = index; choice.setAttribute("aria-label", `Передать ${item.name || "файл"} заказчику`); line.append(choice); }
+      if (canDeliver && !delivered) { const choice = document.createElement("input"); choice.type = "checkbox"; choice.dataset.workIndex = index; choice.setAttribute("aria-label", `Передать файл ${index + 1}: ${item.name || "файл"} заказчику`); line.append(choice); }
       const b = document.createElement("button"); b.type = "button"; b.className = "executor-chat-file";
       const size = item.size ? ` · ${(item.size / 1048576).toFixed(2)} МБ` : "";
-      b.textContent = `📎 ${item.name || "Файл"}${size}${delivered ? " · передан" : ""} · Просмотреть`;
+      b.textContent = `📎 ${index + 1}. ${item.name || "Файл"}${size}${delivered ? " · передан заказчику" : ""} · Просмотреть`;
       const meta = {name: item.name || "Файл", kind: item.kind, content_url: `/api/manager/orders/${orderId}/work-submissions/${row.id}/files/${index}`};
       b.addEventListener("click", () => { $("#workReviewDialog").appendChild($("#fileLightbox")); openFileViewer(meta).catch(showActionError); }); line.append(b); section.append(line);
     });
     if (row.review_comment) { const p = document.createElement("p"); p.textContent = `Комментарий менеджера: ${row.review_comment}`; section.append(p); }
-    if (row.status === "accepted" && row.id === data.submissions.at(-1)?.id && data.status === "quality_accepted") {
+    if (canDeliver) {
       const send = document.createElement("button"); send.type = "button"; send.className = "pill-btn"; send.textContent = "Передать выбранные файлы заказчику";
       send.addEventListener("click", async () => {
         const indices = [...section.querySelectorAll("input[data-work-index]:checked")].map(el => Number(el.dataset.workIndex));

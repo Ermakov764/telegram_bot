@@ -21,6 +21,7 @@ async def main():
         order = storage.OrderDraft(id="order", application_id="app", customer_telegram_id=1,
                                    manager_telegram_id=2, status="awaiting_executor")
         st.orders[order.id] = order
+        st.applications['app'] = storage.ApplicationDraft(id='app', customer_telegram_id=1, draft_attachments=[{'file_id': 'source', 'name': 'source.pdf'}])
         offer = {"id":"offer", "order_id":"order", "executor_telegram_id":3, "status":"pending"}
         st.executor_offers.append(offer)
         st.roles[3] = "executor"
@@ -29,17 +30,20 @@ async def main():
         notified = []
         class Bot:
             async def send_message(self, user_id, text): notified.append((user_id, text))
-        async def materials(*args, **kwargs): pass
-        executor.deliver_materials_to_executor = materials
+        class Message:
+            async def edit_reply_markup(self, **kw): pass
+            async def answer(self, text): notified.append((3, text))
         class Callback:
             from_user = SimpleNamespace(id=3)
             data = "exec:offer:ok:offer"
             bot = Bot()
-            message = None
+            message = Message()
             async def answer(self, *args, **kwargs): pass
         await executor.offer_callback(Callback())
         assert order.status == "in_progress" and order.executor_accepted_at
         assert not order.executor_acceptance_seen and notified[0][0] == 2
+        assert any('Материалы и файлы' in text for uid, text in notified if uid == 3)
+        assert executor._executor_material_entries(order, 'source')[0][1]['file_id'] == 'source'
         st = storage.MemoryStore()
         assert not st.orders["order"].executor_acceptance_seen
         api.store = st

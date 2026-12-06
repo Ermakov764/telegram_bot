@@ -50,7 +50,7 @@ def order_next_action(order: OrderDraft, *, can_act: bool) -> tuple[str | None, 
     if not can_act:
         return None, None
     if order.status == "quality_accepted":
-        return "deliver_accepted", "Отметить выданной"
+        return "deliver_accepted", "Запросить приёмку заказчика"
     if order.executor_telegram_id and (order.status == "in_progress" or store.submissions_for_order(order.id)):
         return None, None
     if order.status == "in_progress":
