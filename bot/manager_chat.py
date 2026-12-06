@@ -205,6 +205,10 @@ async def deliver_attachment_to_customer(
     from bot.forum_topics import post_manager_mirror, topic_is_open
     from bot.customer_notify import notify_customer_manager_reply
 
+    from bot.storage import store
+    order = store.active_order_for_application(application_id)
+    if order and any(d.get("status") == "open" for d in order.disputes):
+        return False, False
     safe_name = (filename or "file").strip()[:200] or "file"
     cap = (caption or "").strip()[:1024]
     resolved = resolve_content_mime(file_bytes, mime, safe_name)

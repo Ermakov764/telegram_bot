@@ -73,6 +73,7 @@ class OrderDraft:
     review_delivery_token: str | None = None
     revision_events: list[dict[str, Any]] = field(default_factory=list)
     executor_payout_kopecks: int | None = None
+    disputes: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -1295,6 +1296,8 @@ class MemoryStore:
         order = self.orders.get(order_id)
         if not order or order.status in self._TERMINAL_ORDER_STATUSES:
             return None, "Заказ не найден"
+        if action in ("accept_quality", "deliver_accepted") and any(d.get("status") == "open" for d in order.disputes):
+            return None, "По заказу открыт спор: выдача приостановлена."
         if action == "start_work":
             return (
                 None,
@@ -1354,6 +1357,8 @@ class MemoryStore:
             return None, "Заказ уже завершён"
         if status == "closed" and order.status not in self._ORDER_MAY_CLOSE_STATUSES:
             return None, "Закрыть можно только выданный заказ."
+        if status == "closed" and any(d.get("status") == "open" for d in order.disputes):
+            return None, "По заказу открыт спор: завершение и выплата приостановлены."
         if status == "closed":
             deadline = order.review_deadline_at
             try:
@@ -1400,6 +1405,8 @@ class MemoryStore:
         allowed, _ = self.manager_may_act_on_order(order_id, manager_id)
         if not order or order.status != "payout_pending" or not allowed or not payout:
             return None, "Выплата недоступна"
+        if any(d.get("status") == "open" for d in order.disputes):
+            return None, "По заказу открыт спор: выплата приостановлена."
         if payout.get("status") != "requisites_confirmed" or not payout.get("receipt"):
             return None, "Нужны подтверждённые реквизиты и чек перевода"
         payout.update(status="paid", paid_at=utc_now_iso(), paid_by=manager_id, receipt_pending=True)

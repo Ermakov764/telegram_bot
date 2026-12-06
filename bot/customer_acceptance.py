@@ -63,7 +63,7 @@ async def notify_close(bot, order):
 async def process_acceptances(bot, st=store, now=None):
     now = now or datetime.now(timezone.utc)
     for order in list(st.orders.values()):
-        if order.status != 'delivered':
+        if order.status != 'delivered' or any(d.get('status') == 'open' for d in order.disputes):
             continue
         if order.review_notice_pending:
             await send_acceptance_notice(bot, order, st)

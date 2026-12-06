@@ -360,7 +360,9 @@ def customer_order_kb(order_id: str) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = [
         [InlineKeyboardButton(text=hist_label, callback_data=f"cust:hist:{p_app}:0")],
     ]
-    if order.status == "delivered":
+    if order.status not in store._TERMINAL_ORDER_STATUSES:
+        rows.insert(0, [InlineKeyboardButton(text="⚠️ Спор или жалоба", callback_data=f"dispute:open:{p_ord}")])
+    if order.status == "delivered" and not any(d.get("status") == "open" for d in order.disputes):
         from bot.customer_acceptance import acceptance_keyboard
         rows.insert(0, acceptance_keyboard(order).inline_keyboard[0])
     if order.status not in store._TERMINAL_ORDER_STATUSES:

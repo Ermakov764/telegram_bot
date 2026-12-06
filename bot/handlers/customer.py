@@ -1984,7 +1984,7 @@ async def customer_accept_work(callback: CallbackQuery) -> None:
         return
     parts = (callback.data or "").split(":")
     order = store.find_order_by_id_prefix(parts[2]) if len(parts) == 4 else None
-    if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered" or not order.review_delivery_token or parts[3] != order.review_delivery_token:
+    if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered" or any(d.get("status") == "open" for d in order.disputes) or not order.review_delivery_token or parts[3] != order.review_delivery_token:
         await callback.answer("Приёмка недоступна.", show_alert=True)
         return
     from bot.storage import utc_now_iso
@@ -2006,7 +2006,7 @@ async def customer_request_revision(callback: CallbackQuery) -> None:
         return
     parts = (callback.data or "").split(":")
     order = store.find_order_by_id_prefix(parts[2]) if len(parts) == 4 else None
-    if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered" or not order.review_delivery_token or parts[3] != order.review_delivery_token:
+    if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered" or any(d.get("status") == "open" for d in order.disputes) or not order.review_delivery_token or parts[3] != order.review_delivery_token:
         await callback.answer("Запрос правок недоступен.", show_alert=True)
         return
     from bot.storage import utc_now_iso

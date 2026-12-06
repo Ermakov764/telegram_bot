@@ -566,6 +566,7 @@ def _order_item(
         "manager_telegram_id": o.manager_telegram_id,
         "executor_telegram_id": o.executor_telegram_id,
         "payout": ({"status": payout.get("status"), "amount_kopecks": payout.get("amount_kopecks"), "requisites": payout.get("requisites") if payout.get("status") in ("requisites_confirmed", "paid") else None, "has_receipt": bool(payout.get("receipt")), "receipt_pending": bool(payout.get("receipt_pending")), "paid_at": payout.get("paid_at"), "draft_version": (payout.get("receipt_draft") or {}).get("version"), "has_draft": bool(payout.get("receipt_draft"))} if payout else None),
+        "disputes": o.disputes if can_act else [],
         "executor_accepted_at": o.executor_accepted_at,
         "executor_acceptance_unread": bool(o.executor_accepted_at and not o.executor_acceptance_seen),
         "executor_unread": sum(1 for m in store.executor_conversation(o.id) if m.get("sender") == "executor" and not m.get("manager_read")),
@@ -953,6 +954,29 @@ async def get_order(
     return _order_item(order, manager_telegram_id=user.telegram_id)
 
 
+class DisputeResolveIn(BaseModel):
+    decision: str = Field(min_length=5, max_length=2000)
+
+
+@app.post("/api/manager/orders/{order_id}/disputes/{dispute_id}/resolve")
+async def resolve_customer_dispute(order_id: str, dispute_id: str, body: DisputeResolveIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order = _resolve_order(order_id)
+    if not order: raise HTTPException(404, "Заказ не найден")
+    allowed, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
+    if not allowed: raise HTTPException(403, tip)
+    dispute = next((d for d in order.disputes if d.get("id") == dispute_id), None)
+    if not dispute or dispute.get("status") != "open": raise HTTPException(409, "Спор уже закрыт или не найден")
+    decision = body.decision.strip()
+    if len(decision) < 5: raise HTTPException(400, "Опишите решение")
+    from bot.customer_disputes import resolve_dispute, notify_dispute_resolutions
+    resolve_dispute(order, dispute, user.telegram_id, decision)
+    try:
+        await _with_bot(notify_dispute_resolutions)
+    except Exception:
+        pass
+    return {"ok": True}
+
+
 @app.post("/api/manager/orders/{order_id}/executor-acceptance/seen")
 async def acknowledge_executor_acceptance(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
     order = _resolve_order(order_id)
@@ -1189,6 +1213,8 @@ async def deliver_work_files(order_id: str, body: WorkDeliveryIn, user: WebAppUs
     async with _work_delivery_locks.setdefault(order.id, asyncio.Lock()):
         row = next((r for r in store.submissions_for_order(order.id) if r.get("id") == body.submission_id), None)
         app = store.applications.get(order.application_id)
+        if any(d.get("status") == "open" for d in order.disputes):
+            raise HTTPException(409, "По заказу открыт спор: выдача приостановлена")
         if not row or row.get("status") != "accepted" or order.status != "quality_accepted" or not app or app.status != "in_progress":
             raise HTTPException(409, "Передача доступна для принятой работы после подтверждения оплаты заказчика")
         files = row.get("files") or []
@@ -1199,6 +1225,9 @@ async def deliver_work_files(order_id: str, body: WorkDeliveryIn, user: WebAppUs
         sent, failed = [], []
         async def run(bot: Bot):
             for i in indices:
+                if any(d.get("status") == "open" for d in order.disputes):
+                    failed.append(i)
+                    continue
                 if i in already:
                     continue
                 item = files[i]

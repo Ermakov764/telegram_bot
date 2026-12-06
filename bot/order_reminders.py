@@ -62,6 +62,9 @@ async def reminder_loop(bot: Bot) -> None:
             await send_due_reminders(bot)
             from bot.customer_acceptance import process_acceptances
             await process_acceptances(bot)
+            from bot.customer_disputes import notify_disputes, notify_dispute_resolutions
+            await notify_disputes(bot)
+            await notify_dispute_resolutions(bot)
             from bot.executor_payout import send_receipt, notify_payout_started, notify_requisites_confirmed, notify_requisites_change
             for payout in list(store.executor_payouts):
                 order = store.orders.get(payout.get("order_id"))

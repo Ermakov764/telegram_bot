@@ -11,12 +11,15 @@ ORDER_ATTENTION_LABEL = {
     "executor_message": "Сообщение исполнителя",
     "executor_accepted": "Исполнитель принял заказ",
     "payout": "Выплата исполнителю",
+    "dispute": "Спор заказчика",
 }
 
 
 def order_action_hint(
     order: OrderDraft, *, manager_telegram_id: int, can_act: bool
 ) -> str:
+    if can_act and any(d.get("status") == "open" for d in order.disputes):
+        return "Открыт спор заказчика — требуется решение"
     if order.status == "awaiting_executor" and can_act:
         eligible = any(o.get("order_id") == order.id and o.get("status") == "pending" and (settings.allow_self_assignment or o.get("executor_telegram_id") not in (order.customer_telegram_id, order.manager_telegram_id)) for o in store.executor_offers)
         return "Ожидается ответ исполнителя" if eligible else "Нет доступных исполнителей для этого заказа"
@@ -68,7 +71,9 @@ def manager_order_attention_entries(
         out.append((priority, order, kind))
 
     for order in store.manager_in_progress_orders(manager_telegram_id):
-        if order.status == "payout_pending":
+        if any(d.get("status") == "open" for d in order.disputes):
+            add(order, 150, "dispute")
+        elif order.status == "payout_pending":
             add(order, 115, "payout")
         elif order.executor_accepted_at and not order.executor_acceptance_seen:
             add(order, 120, "executor_accepted")

@@ -2453,7 +2453,10 @@ function renderOrderStrip(app) {
   const payoutLabels = {pending: "Ожидаем реквизиты", amount_pending: "Нужно уточнить сумму", requisites_review: "Исполнитель проверяет реквизиты", requisites_confirmed: "Можно переводить", paid: "Выплата отмечена"};
   const payoutAmount = payout?.amount_kopecks != null ? `${(payout.amount_kopecks / 100).toLocaleString("ru-RU")} ₽` : "не указана";
   const payoutBlock = payout ? `<div class="executor-accepted-banner"><div><b>💳 Выплата исполнителю: ${escapeHtml(payoutAmount)}</b><br>${escapeHtml(payoutLabels[payout.status] || payout.status)}${payout.paid_at ? ` · ${escapeHtml(formatTime(payout.paid_at))}` : ""}${payout.receipt_pending ? " · чек ожидает отправки" : ""}${payout.requisites ? `<br>Реквизиты: ${escapeHtml(payout.requisites)}` : ""}</div><div>${payout.status === "requisites_confirmed" ? `<label class="pill-btn">📎 ${payout.has_draft ? "Заменить чек" : "Приложить чек"}<input id="payoutReceiptInput" type="file" accept="image/*,.pdf" hidden></label>` : ""}${payout.has_draft ? `<button type="button" class="pill-btn" id="payoutViewDraft">Просмотреть чек</button><button type="button" class="pill-btn" id="payoutConfirm">Подтвердить перевод</button><button type="button" class="pill-btn" id="payoutDiscard">Удалить черновик</button>` : ""}${payout.has_receipt ? `<button type="button" class="pill-btn" id="payoutViewPaid">Чек выплаты</button>` : ""}</div></div>` : "";
+  const openDispute = app.can_act && (app.disputes || []).find(d => d.status === "open");
+  const disputeBlock = openDispute ? `<div class="executor-accepted-banner"><div><b>⚠️ Открыт спор заказчика</b><br>${escapeHtml(openDispute.reason || "")}<br><small>Выдача и выплата приостановлены.</small><br><textarea id="disputeDecision" rows="2" maxlength="2000" placeholder="Решение для заказчика"></textarea><button type="button" class="pill-btn" id="resolveDispute">Сохранить решение и закрыть спор</button></div></div>` : "";
   strip.innerHTML = `
+    ${disputeBlock}
     ${payoutBlock}
     ${app.entity === "order" && app.executor_acceptance_unread && app.can_act ? `<div class="executor-accepted-banner"><span>✅ Исполнитель принял заказ${app.executor_accepted_at ? ` · ${escapeHtml(formatTime(app.executor_accepted_at))}` : ""}. Работа началась.</span><button type="button" class="pill-btn" id="ackExecutorAcceptance">Понятно</button></div>` : ""}
     <div class="order-strip__grid">
@@ -2473,6 +2476,12 @@ function renderOrderStrip(app) {
     }
     ${reqBlock}
   `;
+  $("#resolveDispute")?.addEventListener("click", async () => {
+    const decision = $("#disputeDecision").value.trim();
+    if (decision.length < 5) { toast("Опишите решение: не менее 5 символов"); return; }
+    if (!(await confirmAction("Закрыть спор? Выдача и выплата снова станут доступны."))) return;
+    try { await api(`/api/manager/orders/${app.id}/disputes/${openDispute.id}/resolve`, {method: "POST", body: JSON.stringify({decision})}); toast("Спор закрыт"); await loadApps({force: true}); } catch (e) { showActionError(e); }
+  });
   const payoutBase = `/api/manager/orders/${app.id}/payout`;
   const refreshPayout = async () => { const updated = await api(`/api/manager/orders/${app.id}`); Object.assign(app, updated); renderOrderStrip(app); renderAppList(); };
   $("#payoutReceiptInput")?.addEventListener("change", async (event) => {
