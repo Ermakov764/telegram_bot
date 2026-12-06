@@ -2213,6 +2213,9 @@ textarea {
 .work-file-row input, .work-select-all input { flex: 0 0 auto; width: 20px; height: 20px; margin: 0; accent-color: #5b7cfa; cursor: pointer; }
 .work-select-all { display: flex; align-items: center; gap: 8px; margin-top: 10px; cursor: pointer; }
 .work-delivery-help { font-size: .9rem; color: var(--muted); }
+.work-delivery-confirm { margin-top: 12px; padding: 12px; border: 1px solid #6c86ed; border-radius: 10px; background: rgba(91, 124, 250, .12); }
+.work-delivery-confirm p { margin: 0 0 10px; }
+.work-delivery-confirm button + button { margin-left: 8px; }
 .work-attention { border-color: #efb061; background: rgba(209, 137, 36, .17); }
 .work-review-version p { white-space: pre-wrap; }
 #workReviewComment { width: 100%; margin: 8px 0; }

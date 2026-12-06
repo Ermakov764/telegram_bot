@@ -538,6 +538,13 @@ def _order_item(
         if t.entity_type == "order"
     ]
     next_action, next_label = order_next_action(o, can_act=can_act)
+    submissions = store.submissions_for_order(o.id)
+    latest = submissions[-1] if submissions else None
+    work_file_count = len((latest or {}).get("files") or [])
+    work_delivered_count = len({i for i in (latest or {}).get("customer_delivered_indices", []) if isinstance(i, int) and 0 <= i < work_file_count})
+    work_delivery_label = None
+    if o.status == "quality_accepted" and work_delivered_count:
+        work_delivery_label = "Файлы переданы заказчику" if work_delivered_count == work_file_count else "Часть файлов передана заказчику"
     payout = next((p for p in store.executor_payouts if p.get("order_id") == o.id), None) if can_act else None
     return {
         "entity": "order",
@@ -548,7 +555,7 @@ def _order_item(
         "topic": o.topic,
         "description": (o.description or "")[:300],
         "status": o.status,
-        "status_label": order_status_label(o.status),
+        "status_label": work_delivery_label or order_status_label(o.status),
         "customer_label": f"Заказчик · заказ #{o.id[:8]}",
         "parts_count": o.parts_count,
         "discipline": app.discipline if app else "",
@@ -579,7 +586,9 @@ def _order_item(
         "executor_unread": sum(1 for m in store.executor_conversation(o.id) if m.get("sender") == "executor" and not m.get("manager_read")),
         "executor_last_message_at": (store.executor_conversation(o.id)[-1].get("at") if store.executor_conversation(o.id) else None),
         "deadline_at": o.deadline_at,
-        "work_submissions_count": len(store.submissions_for_order(o.id)),
+        "work_submissions_count": len(submissions),
+        "work_file_count": work_file_count,
+        "work_delivered_count": work_delivered_count,
         "payment_receipt_name": None,
         "payment_receipt_file_id": None,
         "payment_receipt_kind": None,

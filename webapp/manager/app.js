@@ -458,6 +458,7 @@ function clientWaitLabel(iso) {
 }
 
 function cardNextAction(a) {
+  if (a.status === "quality_accepted") return a.work_delivered_count ? "Запросить приёмку заказчика" : "Передать файлы заказчику";
   if (a.attention_label) return a.attention_label;
   if (a.order_next_label) return a.order_next_label;
   if (a.needs_payment_verify) return "Проверить оплату";
@@ -2461,7 +2462,8 @@ function renderOrderStrip(app) {
   const disputeBlock = openDispute ? `<div class="executor-accepted-banner"><div><b>⚠️ Открыт спор заказчика</b><br>${escapeHtml(openDispute.reason || "")}<br><small>Выдача и выплата приостановлены.</small><br><textarea id="disputeDecision" rows="2" maxlength="2000" placeholder="Решение для заказчика"></textarea><button type="button" class="pill-btn" id="resolveDispute">Сохранить решение и закрыть спор</button></div></div>` : "";
   const reassignmentBlock = app.can_act && app.status === "reassignment_pending" ? `<div class="executor-accepted-banner"><div><b>⚠️ Исполнитель не может выполнить заказ</b><br>${escapeHtml(app.reassignment_reason || "")}<br><button type="button" class="pill-btn" id="reassignExecutor">Переназначить исполнителя</button><button type="button" class="pill-btn" id="resumeExecutor">Оставить исполнителя</button></div></div>` : "";
   const reviewBlock = app.entity === "order" && app.can_act && app.status === "quality_review" && app.work_submissions_count ? `<div class="executor-accepted-banner work-attention"><div><b>📥 Исполнитель сдал работу на проверку</b><br>Проверьте файлы последней версии и примите работу или верните на доработку.</div><button type="button" class="pill-btn" id="openWorkReviewBanner">Проверить работу</button></div>` : "";
-  const deliveryBlock = app.entity === "order" && app.can_act && app.status === "quality_accepted" ? `<div class="executor-accepted-banner"><div><b>✅ Работа принята менеджером</b><br>Откройте «Работа исполнителя», выберите и передайте файлы заказчику. Затем нажмите «Запросить приёмку заказчика».</div><button type="button" class="pill-btn" id="openWorkReviewBanner">Передать файлы</button></div>` : "";
+  const deliveredCount = Number(app.work_delivered_count || 0), totalWorkFiles = Number(app.work_file_count || 0);
+  const deliveryBlock = app.entity === "order" && app.can_act && app.status === "quality_accepted" ? (deliveredCount ? `<div class="executor-accepted-banner"><div><b>📦 ${deliveredCount === totalWorkFiles ? "Файлы переданы заказчику" : "Часть файлов передана заказчику"} · ${deliveredCount} из ${totalWorkFiles}</b><br>${deliveredCount < totalWorkFiles ? "Можно передать остальные файлы или запросить приёмку переданных." : "Теперь запросите приёмку заказчика."}</div><button type="button" class="pill-btn" id="openWorkReviewBanner">Файлы работы</button></div>` : `<div class="executor-accepted-banner"><div><b>✅ Работа принята менеджером</b><br>Выберите файлы и передайте их заказчику. Затем запросите приёмку.</div><button type="button" class="pill-btn" id="openWorkReviewBanner">Передать файлы</button></div>`) : "";
   strip.innerHTML = `
     ${reassignmentBlock}
     ${disputeBlock}
@@ -3652,7 +3654,7 @@ function applySelectedAppUI() {
     btnOrderDeadline?.classList.toggle("hidden", !(isOrder && app.can_act && ["awaiting_executor", "in_progress", "reassignment_pending"].includes(app.status)));
   }
   if (!locked && btnOrderStep) {
-    const showStep = isOrder && app.order_next_action && app.can_act;
+    const showStep = isOrder && app.order_next_action && app.can_act && (app.order_next_action !== "deliver_accepted" || app.work_delivered_count > 0);
     btnOrderStep.classList.toggle("hidden", !showStep);
     btnOrderStep.textContent = app.order_next_label || "Дальше";
     btnOrderStep.disabled = !showStep;
@@ -5202,13 +5204,25 @@ async function loadWorkReview() {
       selectAll.addEventListener("change", () => { section.querySelectorAll("input[data-work-index]").forEach(el => { el.checked = selectAll.checked; }); updateSelection(); });
       section.querySelectorAll("input[data-work-index]").forEach(el => el.addEventListener("change", updateSelection));
       updateSelection();
-      send.addEventListener("click", async () => {
+      const confirmation = document.createElement("div"); confirmation.className = "work-delivery-confirm hidden";
+      const prompt = document.createElement("p");
+      const confirm = document.createElement("button"); confirm.type = "button"; confirm.className = "pill-btn pill-btn--accent"; confirm.textContent = "Да, передать";
+      const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "pill-btn"; cancel.textContent = "Назад к выбору";
+      confirmation.append(prompt, confirm, cancel);
+      let selectedIndices = [];
+      send.addEventListener("click", () => {
         const indices = [...section.querySelectorAll("input[data-work-index]:checked")].map(el => Number(el.dataset.workIndex));
         if (!indices.length) { toast("Выберите файлы"); return; }
-        if (!(await confirmAction(`Передать заказчику выбранные файлы: ${indices.length}?`))) return;
-        send.disabled = true;
-        try { const result = await api(`/api/manager/orders/${orderId}/work-submissions/deliver`, {method: "POST", body: JSON.stringify({submission_id: row.id, indices})}); toast(result.failed.length ? `Передано: ${result.sent.length}; не удалось: ${result.failed.length}` : `Передано файлов: ${result.sent.length}`); await loadWorkReview(); } catch (e) { showActionError(e); send.disabled = false; }
-      }); section.append(send);
+        selectedIndices = indices;
+        prompt.textContent = `Передать заказчику файлов: ${indices.length}? Файлы появятся в переписке с заказчиком.`;
+        send.classList.add("hidden"); confirmation.classList.remove("hidden");
+        section.querySelectorAll("input[type=checkbox]").forEach(el => { el.disabled = true; });
+      });
+      cancel.addEventListener("click", () => { confirmation.classList.add("hidden"); send.classList.remove("hidden"); section.querySelectorAll("input[type=checkbox]").forEach(el => { el.disabled = false; }); updateSelection(); });
+      confirm.addEventListener("click", async () => {
+        confirm.disabled = true; cancel.disabled = true; confirm.textContent = "Передаём…";
+        try { const result = await api(`/api/manager/orders/${orderId}/work-submissions/deliver`, {method: "POST", body: JSON.stringify({submission_id: row.id, indices: selectedIndices})}); toast(result.failed.length ? `Передано: ${result.sent.length}; не удалось: ${result.failed.length}` : `Передано файлов: ${result.sent.length}`); await loadWorkReview(); await loadApps({force: true}); } catch (e) { showActionError(e); confirm.disabled = false; cancel.disabled = false; confirm.textContent = "Да, передать"; await loadApps({force: true}); }
+      }); section.append(send, confirmation);
     } else if (canDeliver) {
       const done = document.createElement("p"); done.className = "work-delivery-help"; done.textContent = "Все файлы этой версии переданы заказчику. Теперь запросите приёмку."; section.append(done);
     }

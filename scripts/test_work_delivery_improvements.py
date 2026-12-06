@@ -74,7 +74,12 @@ async def main():
         try: await api.deliver_work_files('order',body,WebAppUser(4,None))
         except HTTPException as e: assert e.status_code==403
         else: raise AssertionError('unauthorized delivery')
-        result=await api.deliver_work_files('order',body,manager); assert result['sent']==[0,1]
+        result=await api.deliver_work_files('order',api.WorkDeliveryIn(submission_id=row['id'],indices=[0]),manager); assert result['sent']==[0]
+        item=api._order_item(order,manager_telegram_id=2)
+        assert item['status']=='quality_accepted' and item['status_label']=='Часть файлов передана заказчику' and item['work_delivered_count']==1
+        result=await api.deliver_work_files('order',body,manager); assert result['sent']==[1] and result['already_sent']==[0]
+        item=api._order_item(order,manager_telegram_id=2)
+        assert item['status_label']=='Файлы переданы заказчику' and item['work_delivered_count']==2
         result=await api.deliver_work_files('order',body,manager); assert result['already_sent']==[0,1] and len(delivered)==2
     print('OK: draft preview, retry notices, authorization and file delivery')
 if __name__=='__main__': asyncio.run(main())
