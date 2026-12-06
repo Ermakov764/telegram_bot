@@ -19,10 +19,18 @@ def ensure_delivery_token(order, st=store):
     return order.review_delivery_token
 
 
+def all_work_files_opened(order, st=store):
+    submissions = st.submissions_for_order(order.id)
+    latest = submissions[-1] if submissions else None
+    files = (latest or {}).get('files') or []
+    delivered = {i for i in (latest or {}).get('customer_delivered_indices', []) if isinstance(i, int) and 0 <= i < len(files) and files[i].get('file_id')}
+    return bool(order.review_delivery_token and order.review_opened_token == order.review_delivery_token and delivered and delivered.issubset(set(order.review_opened_indices or [])))
+
+
 def acceptance_keyboard(order, st=store):
     token = ensure_delivery_token(order, st)
     rows = [[InlineKeyboardButton(text='📂 Открыть файлы работы', callback_data=f'cust:work:{order.id[:8]}:{token}')]]
-    if order.review_opened_token != token:
+    if not all_work_files_opened(order, st):
         return InlineKeyboardMarkup(inline_keyboard=rows)
     rows.extend([
         [InlineKeyboardButton(text='✅ Принять работу', callback_data=f'cust:acceptwork:{order.id[:8]}:{token}')],

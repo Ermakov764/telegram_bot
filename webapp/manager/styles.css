@@ -2221,3 +2221,8 @@ textarea {
 #workReviewComment { width: 100%; margin: 8px 0; }
 #deadlineInput { width: 100%; }
 .executor-accepted-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; padding: 10px 12px; border: 1px solid #65a6ff; border-radius: 10px; background: rgba(67, 126, 223, .16); }
+.payout-banner { flex-wrap: wrap; align-items: flex-start; }
+.payout-details { flex: 1 1 240px; overflow-wrap: anywhere; }
+.payout-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.payout-confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px; border: 1px solid #7e9ef5; border-radius: 8px; }
+.payout-confirm span { flex: 1 1 220px; }

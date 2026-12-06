@@ -29,19 +29,25 @@ def get_order(prefix):
     return store.find_order_by_id_prefix(prefix)
 
 
+def payout_role_available(order, role):
+    uid = order.manager_telegram_id if role == 'manager' else order.executor_telegram_id
+    others = (order.customer_telegram_id, order.executor_telegram_id) if role == 'manager' else (order.customer_telegram_id, order.manager_telegram_id)
+    return bool(uid and (uid not in others or store.get_role(uid) == role))
+
+
 async def notify_payout_started(bot, order):
     payout = payout_for(order)
     if not payout or order.status != 'payout_pending': return
     amount = payout.get('amount_kopecks')
     label = format_compensation(amount) if amount is not None else 'сумма требует уточнения'
-    if not payout.get('executor_request_notified'):
+    if not payout.get('executor_request_notified') and payout_role_available(order, 'executor'):
         try:
             await bot.send_message(order.executor_telegram_id, f'Работа по заказу <code>{order.id[:8]}</code> принята. Начислено: {label}. Укажите реквизиты для перевода.', reply_markup=button('💳 Указать реквизиты', f'payexec:requisites:{order.id[:8]}'))
             payout['executor_request_notified'] = True
             store.save()
         except Exception:
             log.exception('Payout request to executor failed')
-    if not payout.get('manager_request_notified'):
+    if not payout.get('manager_request_notified') and payout_role_available(order, 'manager'):
         try:
             await bot.send_message(order.manager_telegram_id, f'💳 Заказ <code>{order.id[:8]}</code>: необходимо оплатить исполнителю {label}. Ожидаем подтверждённые реквизиты.', reply_markup=button('💳 Статус выплаты', f'payexec:status:{order.id[:8]}'))
             payout['manager_request_notified'] = True
@@ -52,7 +58,7 @@ async def notify_payout_started(bot, order):
 
 
 async def notify_requisites_change(bot, order, payout):
-    if not payout.get('manager_change_notice_pending'):
+    if not payout.get('manager_change_notice_pending') or not payout_role_available(order, 'manager'):
         return
     try:
         await bot.send_message(order.manager_telegram_id, f'⚠️ Исполнитель изменил реквизиты по заказу <code>{order.id[:8]}</code>. Не переводите по прежним реквизитам. Если перевод уже сделан, свяжитесь с исполнителем.')
@@ -63,7 +69,7 @@ async def notify_requisites_change(bot, order, payout):
 
 
 async def notify_requisites_confirmed(bot, order, payout):
-    if payout.get('status') != 'requisites_confirmed' or payout.get('manager_confirmed_notified'):
+    if payout.get('status') != 'requisites_confirmed' or payout.get('manager_confirmed_notified') or not payout_role_available(order, 'manager'):
         return
     try:
         await bot.send_message(order.manager_telegram_id, f'✅ Исполнитель подтвердил реквизиты по заказу <code>{order.id[:8]}</code>:\n\n{escape_html(payout["requisites"])}\n\nПосле перевода приложите чек.', reply_markup=button('📎 Приложить чек', f'payexec:receipt:{order.id[:8]}'))
@@ -222,7 +228,7 @@ async def receipt_message(message: Message, state: FSMContext):
 
 
 async def send_receipt(bot, order, payout):
-    if not payout.get('receipt_pending'): return
+    if not payout.get('receipt_pending') or not payout_role_available(order, 'executor'): return
     receipt = payout.get('receipt') or {}
     try:
         kwargs = {'chat_id': order.executor_telegram_id, 'caption': f'✅ Менеджер отметил выплату по заказу {order.id[:8]}. Чек перевода.'}

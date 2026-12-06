@@ -2139,8 +2139,10 @@ async def customer_work_files(callback: CallbackQuery) -> None:
     indices = sorted({i for i in (latest or {}).get("customer_delivered_indices", []) if isinstance(i, int) and 0 <= i < len(files) and files[i].get("file_id")})
     if not latest or latest.get("status") != "accepted" or not indices:
         return await callback.answer("Переданные файлы не найдены. Напишите менеджеру.", show_alert=True)
-    keyboard = [[InlineKeyboardButton(text=f"📎 {i + 1}. {(files[i].get('name') or 'Файл')[:35]}", callback_data=f"cust:workfile:{order.id[:8]}:{parts[3]}:{i}")] for i in indices]
-    if order.review_opened_token == parts[3]:
+    opened = set(order.review_opened_indices or [])
+    keyboard = [[InlineKeyboardButton(text=f"{'✅' if i in opened else '📎'} {i + 1}. {(files[i].get('name') or 'Файл')[:35]}", callback_data=f"cust:workfile:{order.id[:8]}:{parts[3]}:{i}")] for i in indices]
+    from bot.customer_acceptance import all_work_files_opened
+    if all_work_files_opened(order, store):
         from bot.customer_acceptance import acceptance_keyboard
         keyboard.extend(acceptance_keyboard(order, store).inline_keyboard[1:])
     await callback.answer()
@@ -2171,11 +2173,16 @@ async def customer_work_file(callback: CallbackQuery) -> None:
         return await callback.answer("Не удалось получить файл. Попробуйте ещё раз или напишите менеджеру.", show_alert=True)
     if not _customer_review_order(callback, parts[2], parts[3]):
         return await callback.answer("Статус заказа изменился. Откройте актуальную карточку.", show_alert=True)
-    order.review_opened_token = parts[3]
+    opened = set(order.review_opened_indices or []); opened.add(index)
+    order.review_opened_indices = sorted(opened)
+    delivered = {i for i in (latest.get("customer_delivered_indices") or []) if isinstance(i, int) and 0 <= i < len(files) and files[i].get("file_id")}
+    order.review_opened_token = parts[3] if delivered and delivered.issubset(opened) else None
     store.save()
     from bot.customer_acceptance import acceptance_keyboard
     await callback.answer("Файл отправлен")
-    await callback.message.answer("Проверьте файл. Когда закончите проверку, выберите действие ниже. Остальные файлы доступны по кнопке «Открыть файлы работы».", reply_markup=acceptance_keyboard(order, store))
+    remaining = len(delivered - opened)
+    text = f"Файл отправлен. Осталось открыть файлов: {remaining}." if remaining else "Все переданные файлы отправлены. Проверьте их и выберите действие ниже."
+    await callback.message.answer(text, reply_markup=acceptance_keyboard(order, store))
 
 
 @router.callback_query(F.data.startswith("cust:acceptwork:"))
@@ -2187,8 +2194,9 @@ async def customer_accept_work(callback: CallbackQuery) -> None:
     if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered" or any(d.get("status") == "open" for d in order.disputes) or not order.review_delivery_token or parts[3] != order.review_delivery_token:
         await callback.answer("Приёмка недоступна.", show_alert=True)
         return
-    if order.review_opened_token != order.review_delivery_token:
-        await callback.answer("Сначала откройте файлы работы.", show_alert=True)
+    from bot.customer_acceptance import all_work_files_opened
+    if not all_work_files_opened(order, store):
+        await callback.answer("Сначала откройте все файлы работы.", show_alert=True)
         return
     from bot.storage import utc_now_iso
     order.customer_accepted_at = utc_now_iso()
@@ -2217,8 +2225,9 @@ async def customer_request_revision(callback: CallbackQuery) -> None:
     if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered" or any(d.get("status") == "open" for d in order.disputes) or not order.review_delivery_token or parts[3] != order.review_delivery_token:
         await callback.answer("Запрос правок недоступен.", show_alert=True)
         return
-    if order.review_opened_token != order.review_delivery_token:
-        await callback.answer("Сначала откройте файлы работы.", show_alert=True)
+    from bot.customer_acceptance import all_work_files_opened
+    if not all_work_files_opened(order, store):
+        await callback.answer("Сначала откройте все файлы работы.", show_alert=True)
         return
     from bot.storage import utc_now_iso
     order.review_requested_at = utc_now_iso()

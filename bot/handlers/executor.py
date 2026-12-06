@@ -191,7 +191,11 @@ def _executor_orders_page(eid: int, page: int, mode: str = "active"):
     rows.sort(key=lambda o: (not bool(store.executor_unread_messages(eid, o.id)), o.deadline_at or "9999", o.created_at))
     pages = max(1, (len(rows) + 7) // 8)
     page = max(0, min(page, pages - 1))
-    buttons = [[InlineKeyboardButton(text=f"{'🔴 ' if store.executor_unread_messages(eid, o.id) else ''}{o.work_type_name} — {o.topic[:35]} · {o.id[:8]}", callback_data=f"exec:order:{o.id}")] for o in rows[page * 8:(page + 1) * 8]]
+    def label(o):
+        paid = next((p for p in store.executor_payouts if p.get("order_id") == o.id and p.get("status") == "paid" and p.get("paid_at")), None) if mode == "archive" else None
+        date = f" · выплата {_deadline_label(paid['paid_at'])}" if paid else ""
+        return f"{'🔴 ' if store.executor_unread_messages(eid, o.id) else ''}{o.work_type_name} — {o.topic[:35]} · {o.id[:8]}{date}"
+    buttons = [[InlineKeyboardButton(text=label(o), callback_data=f"exec:order:{o.id}")] for o in rows[page * 8:(page + 1) * 8]]
     nav = []
     if page > 0:
         nav.append(InlineKeyboardButton(text="◀️ Назад", callback_data=f"exec:orders:{mode}:{page - 1}"))
@@ -254,6 +258,8 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
     if payout:
         labels = {"pending": "Укажите реквизиты", "amount_pending": "Сумма требует уточнения", "requisites_review": "Подтвердите реквизиты", "requisites_confirmed": "Ожидается перевод", "paid": "Перевод отмечен менеджером"}
         text += "\n\n💳 Выплата: " + labels.get(payout.get("status"), "Ожидается")
+        if payout.get("status") == "paid" and payout.get("paid_at"):
+            text += "\nДата подтверждения выплаты: " + _deadline_label(payout["paid_at"])
         if order.status == "payout_pending":
             action = "review" if payout.get("status") == "requisites_review" else "requisites"
             button_text = "💳 Проверить реквизиты" if action == "review" else "💳 Реквизиты для выплаты"

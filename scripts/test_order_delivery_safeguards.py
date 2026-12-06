@@ -34,10 +34,10 @@ async def main():
         order=storage.OrderDraft(id='order', application_id='app', customer_telegram_id=1, manager_telegram_id=2, executor_telegram_id=3, status='quality_accepted')
         st.orders['order']=order; st.roles={1:'customer',2:'manager',3:'executor'}
         old={'id':'old','order_id':'order','status':'accepted','files':[{'file_id':'old'}],'customer_delivered_indices':[0]}
-        current={'id':'new','order_id':'order','status':'accepted','files':[{'file_id':'new'}]}
+        current={'id':'new','order_id':'order','status':'accepted','files':[{'file_id':'new'}, {'file_id':'second'}]}
         st.work_submissions.extend([old,current])
         assert st.advance_order('order',action='deliver_accepted')[0] is None
-        current['customer_delivered_indices']=[0]
+        current['customer_delivered_indices']=[0,1]
         assert st.advance_order('order',action='deliver_accepted')[0]
         old_token=order.review_delivery_token
         assert old_token in acceptance_keyboard(order, st).inline_keyboard[0][0].callback_data
@@ -50,6 +50,8 @@ async def main():
         await customer.customer_work_file(unauthorized)
         assert order.review_opened_token is None
         await customer.customer_work_file(Callback(f'cust:workfile:order:{old_token}:0',bot))
+        assert order.review_opened_token is None and order.review_opened_indices==[0]
+        await customer.customer_work_file(Callback(f'cust:workfile:order:{old_token}:1',bot))
         assert order.review_opened_token==old_token
         bot.sent.clear(); bot.fail=True
         await customer.customer_request_revision(Callback(f'cust:revwork:order:{old_token}',bot))
@@ -68,6 +70,7 @@ async def main():
         await customer.customer_accept_work(fresh)
         assert order.status=='delivered' and 'Сначала' in fresh.responses[-1]
         await customer.customer_work_file(Callback(f'cust:workfile:order:{order.review_delivery_token}:0',bot))
+        await customer.customer_work_file(Callback(f'cust:workfile:order:{order.review_delivery_token}:1',bot))
         # Avoid external delivery from the payout notifier while exercising the callback.
         import bot.customer_acceptance as acceptance
         async def no_notice(*args): pass

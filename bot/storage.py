@@ -76,6 +76,7 @@ class OrderDraft:
     review_requested_at: str | None = None
     review_delivery_token: str | None = None
     review_opened_token: str | None = None
+    review_opened_indices: list[int] = field(default_factory=list)
     revision_events: list[dict[str, Any]] = field(default_factory=list)
     executor_payout_kopecks: int | None = None
     disputes: list[dict[str, Any]] = field(default_factory=list)
@@ -1416,6 +1417,7 @@ class MemoryStore:
         if target == "delivered":
             order.review_delivery_token = uuid4().hex[:8]
             order.review_opened_token = None
+            order.review_opened_indices = []
             order.review_deadline_at = None
             order.review_requested_at = None
             order.review_notice_pending = True

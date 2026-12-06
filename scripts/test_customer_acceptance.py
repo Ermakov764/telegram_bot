@@ -38,6 +38,7 @@ async def main():
         assert buttons[0].text == '📂 Открыть файлы работы'
         assert not any(b.callback_data.startswith('cust:acceptwork:') for b in buttons)
         order.review_opened_token = order.review_delivery_token
+        order.review_opened_indices = [0]
         buttons = [b for row in dialogue.customer_app_kb('app').inline_keyboard for b in row]
         assert [b.text for b in buttons[:3]] == ['📂 Открыть файлы работы', '✅ Принять работу', '✏️ Отправить на доработку']
         assert all(order.review_delivery_token in b.callback_data for b in buttons[:3])

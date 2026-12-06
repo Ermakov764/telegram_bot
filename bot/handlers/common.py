@@ -99,6 +99,18 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
         from bot.executor_notify import notify_executor_messages
         await sync_executor_offers(callback.bot, uid)
         await notify_executor_messages(callback.bot, uid)
+    if role in ("manager", "executor") and callback.bot:
+        from bot.executor_payout import notify_payout_started, notify_requisites_confirmed, notify_requisites_change, send_receipt
+        for payout in list(store.executor_payouts):
+            order = store.orders.get(payout.get("order_id"))
+            if not order or uid not in (order.manager_telegram_id, order.executor_telegram_id):
+                continue
+            if order.status == "payout_pending":
+                await notify_payout_started(callback.bot, order)
+                await notify_requisites_change(callback.bot, order, payout)
+                await notify_requisites_confirmed(callback.bot, order, payout)
+            if payout.get("receipt_pending"):
+                await send_receipt(callback.bot, order, payout)
 
 
 @router.message(Command("menu"))
