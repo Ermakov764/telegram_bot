@@ -24,6 +24,26 @@ async def main():
         assert 'one.pdf' in preview and 'two.pdf' in preview and 'готово' in preview
         before=executor._draft_token({'submission_order':'order','submission_files':files})
         assert before != executor._draft_token({'submission_order':'order','submission_files':files[:1]})
+        class State:
+            def __init__(self): self.data={'submission_order':'order','submission_files':list(files),'submission_comment':'готово'}
+            async def get_state(self): return executor.WorkSubmission.collecting.state
+            async def get_data(self): return self.data.copy()
+            async def update_data(self, **kw): self.data.update(kw)
+            async def clear(self): self.data={}
+        class Msg:
+            def __init__(self): self.text=''; self.markup=None
+            async def edit_text(self, text, reply_markup=None): self.text=text; self.markup=reply_markup
+            async def answer(self, text, **kw): self.text=text
+        class Callback:
+            def __init__(self, data): self.data=data; self.from_user=SimpleNamespace(id=3); self.message=Msg(); self.answers=[]
+            async def answer(self, text='', **kw): self.answers.append(text)
+        state=State(); token=executor._draft_token(state.data)
+        cb=Callback(f'exec:draftdel:0:{token}')
+        await executor.submission_draft_action(cb,state)
+        assert len(state.data['submission_files'])==1 and state.data['submission_files'][0]['name']=='two.pdf'
+        stale=Callback(f'exec:draftdel:0:{token}')
+        await executor.submission_draft_action(stale,state)
+        assert len(state.data['submission_files'])==1 and 'изменился' in stale.answers[-1].lower()
         row, error=st.submit_executor_work('order',3,files,'готово'); assert row and row['manager_notice_pending']
         class Bot:
             fail=True
