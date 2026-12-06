@@ -146,10 +146,12 @@ def customer_app_list_label(app) -> str:
 
     n = getattr(app, "customer_unread_manager", 0) or 0
     badge = f" 🔴{n}" if n else ""
+    order = store.order_for_application(app.id)
+    ready = bool(order and order.status == "delivered" and not any(d.get("status") == "open" for d in order.disputes))
     wt = app.work_type_name or "Заявка"
     topic = (app.topic or "без темы")[:26]
     tail = "…" if len(app.topic or "") > 26 else ""
-    return f"{wt}: {topic}{tail}{badge}"
+    return f"{wt}: {topic}{tail}{badge}{' · 🔔 проверить работу' if ready else ''}"
 
 
 def customer_order_list_label(order) -> str:

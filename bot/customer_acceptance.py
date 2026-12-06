@@ -21,10 +21,10 @@ def ensure_delivery_token(order, st=store):
 
 def acceptance_keyboard(order, st=store):
     token = ensure_delivery_token(order, st)
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text='✅ Принять работу', callback_data=f'cust:acceptwork:{order.id[:8]}:{token}'),
-        InlineKeyboardButton(text='✏️ Нужны правки', callback_data=f'cust:revwork:{order.id[:8]}:{token}'),
-    ]])
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='✅ Принять работу', callback_data=f'cust:acceptwork:{order.id[:8]}:{token}')],
+        [InlineKeyboardButton(text='✏️ Отправить на доработку', callback_data=f'cust:revwork:{order.id[:8]}:{token}')],
+    ])
 
 
 async def send_acceptance_notice(bot, order, st=store):
@@ -34,10 +34,12 @@ async def send_acceptance_notice(bot, order, st=store):
     if days is None:
         log.warning('Unknown review period for order %s', order.id)
         return
-    text = (f'📦 Работа по заказу <code>{order.id[:8]}</code> выдана. '
-            f'Проверьте её в течение {days} дн. и выберите действие ниже. '
-            'Если нужны правки, нажмите кнопку и сообщите менеджеру подробности. '
-            'Если ответа не будет, после окончания срока начнётся расчёт с исполнителем.')
+    text = (f'📦 <b>Работа готова — проверьте результат</b>\n'
+            f'Заказ <code>{order.id[:8]}</code>\n\n'
+            'Файлы находятся выше в переписке. Проверьте их и выберите действие:\n'
+            '✅ <b>Принять работу</b>, если всё готово;\n'
+            '✏️ <b>Отправить на доработку</b>, если нужны исправления.\n\n'
+            f'Срок проверки — {days} дн. Если ответа не будет, после окончания срока начнётся расчёт с исполнителем.')
     try:
         await bot.send_message(order.customer_telegram_id, text, reply_markup=acceptance_keyboard(order, st))
     except Exception:

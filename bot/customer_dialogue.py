@@ -202,6 +202,14 @@ def customer_application_screen(
     st_key = application_status_key(app)
     next_step = status_next_step(st_key)
     shown_status = application_status_label(app)
+    order = store.order_for_application(app.id)
+    if order and order.status == "delivered":
+        if any(d.get("status") == "open" for d in order.disputes):
+            shown_status = "работа готова · открыт спор"
+            next_step = "Менеджер рассматривает спор. Приёмка станет доступна после его закрытия."
+        else:
+            shown_status = "работа готова · требуется ваша проверка"
+            next_step = "Проверьте файлы в переписке и выберите: принять работу или отправить на доработку."
     summary = customer_card_thread_block(
         application_id,
         preview_new_from_manager=preview_new_from_manager and just_opened,
@@ -331,7 +339,7 @@ def customer_order_screen(order_id: str) -> str:
         "in_progress": "Заказ выполняется.",
         "quality_review": "Работа на проверке у менеджера.",
         "reassignment_pending": "Менеджер решает вопрос с исполнителем.",
-        "delivered": "Работа выдана. Ожидается закрытие заказа.",
+        "delivered": "Работа готова. Проверьте файлы и примите работу или отправьте на доработку.",
         "payout_pending": "Работа принята, завершаем расчёт с исполнителем.",
         "closed": "Заказ выполнен и закрыт.",
         "cancelled": "Заказ отменён.",
@@ -369,7 +377,7 @@ def customer_order_kb(order_id: str) -> InlineKeyboardMarkup:
         rows.insert(0, [InlineKeyboardButton(text="🟠 Спор открыт" if any(d.get("status") == "open" for d in order.disputes) else "⚠️ Спор или жалоба", callback_data=f"dispute:open:{p_ord}")])
     if order.status == "delivered" and not any(d.get("status") == "open" for d in order.disputes):
         from bot.customer_acceptance import acceptance_keyboard
-        rows.insert(0, acceptance_keyboard(order).inline_keyboard[0])
+        rows[0:0] = acceptance_keyboard(order, store).inline_keyboard
     if order.status not in store._TERMINAL_ORDER_STATUSES:
         rows.insert(
             0,
@@ -404,6 +412,10 @@ def customer_app_kb(app_id: str) -> InlineKeyboardMarkup:
     total, _ = conversation_stats(app_id)
     hist_label = f"📜 Переписка ({total})" if total else "📜 Переписка"
     rows: list[list[InlineKeyboardButton]] = []
+    order = store.order_for_application(app_id) if app else None
+    if order and order.status == "delivered" and not any(d.get("status") == "open" for d in order.disputes):
+        from bot.customer_acceptance import acceptance_keyboard
+        rows.extend(acceptance_keyboard(order, store).inline_keyboard)
     if app and app.status == "draft":
         rows.append(
             [

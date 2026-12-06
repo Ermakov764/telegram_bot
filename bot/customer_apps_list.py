@@ -25,7 +25,7 @@ def _apps_for_mode(uid: int, mode: str) -> list:
 def _sorted_apps(apps: list) -> list:
     return sorted(
         apps,
-        key=lambda x: (x.customer_unread_manager, x.created_at),
+        key=lambda x: (bool((order := store.order_for_application(x.id)) and order.status == "delivered" and not any(d.get("status") == "open" for d in order.disputes)), x.customer_unread_manager, x.created_at),
         reverse=True,
     )
 

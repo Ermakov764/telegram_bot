@@ -6,6 +6,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import bot.storage as storage
+import bot.customer_dialogue as dialogue
+import bot.customer_apps_list as apps_list
+from bot.keyboards import customer_app_list_label
 from bot.customer_acceptance import send_acceptance_notice, process_acceptances
 
 async def main():
@@ -13,6 +16,9 @@ async def main():
         storage.DATA_DIR = Path(tmp)
         storage.DATA_FILE = Path(tmp) / 'store.json'
         st = storage.MemoryStore()
+        storage.store = st; dialogue.store = st; apps_list.store = st
+        app = storage.ApplicationDraft(id='app', customer_telegram_id=1, status='in_progress', topic='Тест')
+        st.applications['app'] = app
         order = storage.OrderDraft(id='order', application_id='app', customer_telegram_id=1,
             manager_telegram_id=2, executor_telegram_id=3, status='quality_accepted', work_type_code='practice')
         st.orders[order.id] = order
@@ -25,6 +31,15 @@ async def main():
         bot = Bot()
         st.work_submissions.append({'id':'version1', 'order_id':'order', 'status':'accepted', 'files':[{'file_id':'f'}], 'customer_delivered_indices':[0]})
         assert st.advance_order('order', action='deliver_accepted')[0]
+        assert 'требуется ваша проверка' in dialogue.customer_application_screen('app')
+        buttons = [b for row in dialogue.customer_app_kb('app').inline_keyboard for b in row]
+        assert [b.text for b in buttons[:2]] == ['✅ Принять работу', '✏️ Отправить на доработку']
+        assert all(order.review_delivery_token in b.callback_data for b in buttons[:2])
+        assert 'проверить работу' in customer_app_list_label(app)
+        order.disputes.append({'status':'open'})
+        assert 'открыт спор' in dialogue.customer_application_screen('app')
+        assert not any(b.callback_data.startswith(('cust:acceptwork:', 'cust:revwork:')) for row in dialogue.customer_app_kb('app').inline_keyboard for b in row)
+        order.disputes.clear()
         assert st.terminalize_order('order', status='closed')[0] is None
         await send_acceptance_notice(bot, order, st)
         assert order.review_notice_pending and order.review_deadline_at is None
