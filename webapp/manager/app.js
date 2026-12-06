@@ -5128,13 +5128,27 @@ async function loadWorkReview() {
     title.textContent = `Версия ${row.version} · ${labels[row.status] || row.status} · ${formatTime(row.submitted_at)}`; section.append(title);
     if (row.comment) { const p = document.createElement("p"); p.textContent = row.comment; section.append(p); }
     (row.files || []).forEach((item, index) => {
-      const b = document.createElement("button"); b.type = "button"; b.className = "executor-chat-file"; b.textContent = `📎 ${item.name || "Файл"}`;
-      b.addEventListener("click", async () => { try {
-        const blob = await fetchFileBlob(`/api/manager/orders/${orderId}/work-submissions/${row.id}/files/${index}`);
-        const url = URL.createObjectURL(blob), a = document.createElement("a"); a.href = url; a.download = item.name || "file"; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
-      } catch (e) { showActionError(e); } }); section.append(b);
+      const line = document.createElement("div");
+      const delivered = (row.customer_delivered_indices || []).includes(index);
+      if (row.status === "accepted" && data.status === "quality_accepted" && !delivered) { const choice = document.createElement("input"); choice.type = "checkbox"; choice.dataset.workIndex = index; choice.setAttribute("aria-label", `Передать ${item.name || "файл"} заказчику`); line.append(choice); }
+      const b = document.createElement("button"); b.type = "button"; b.className = "executor-chat-file";
+      const size = item.size ? ` · ${(item.size / 1048576).toFixed(2)} МБ` : "";
+      const type = item.mime ? ` · ${item.mime}` : "";
+      b.textContent = `📎 ${item.name || "Файл"}${size}${type}${delivered ? " · передан" : ""}`;
+      const meta = {name: item.name || "Файл", kind: item.kind, content_url: `/api/manager/orders/${orderId}/work-submissions/${row.id}/files/${index}`};
+      b.addEventListener("click", () => openFileViewer(meta).catch(showActionError)); line.append(b); section.append(line);
     });
     if (row.review_comment) { const p = document.createElement("p"); p.textContent = `Комментарий менеджера: ${row.review_comment}`; section.append(p); }
+    if (row.status === "accepted" && data.status === "quality_accepted") {
+      const send = document.createElement("button"); send.type = "button"; send.className = "pill-btn"; send.textContent = "Передать выбранные файлы заказчику";
+      send.addEventListener("click", async () => {
+        const indices = [...section.querySelectorAll("input[data-work-index]:checked")].map(el => Number(el.dataset.workIndex));
+        if (!indices.length) { toast("Выберите файлы"); return; }
+        if (!(await confirmAction(`Передать заказчику выбранные файлы: ${indices.length}?`))) return;
+        send.disabled = true;
+        try { const result = await api(`/api/manager/orders/${orderId}/work-submissions/deliver`, {method: "POST", body: JSON.stringify({submission_id: row.id, indices})}); toast(result.failed.length ? `Передано: ${result.sent.length}; не удалось: ${result.failed.length}` : `Передано файлов: ${result.sent.length}`); await loadWorkReview(); } catch (e) { showActionError(e); send.disabled = false; }
+      }); section.append(send);
+    }
     container.append(section);
   }
   $("#workReviewForm").classList.toggle("hidden", data.status !== "quality_review" || data.submissions.at(-1)?.status !== "review");

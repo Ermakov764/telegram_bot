@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1164,19 +1165,55 @@ async def review_work_submission(order_id: str, body: WorkReviewIn, user: WebApp
     row, err = store.review_executor_work(order.id, user.telegram_id, body.decision, body.comment)
     if not row:
         raise HTTPException(409, err or "Не удалось сохранить решение")
-    notified = False
-    from html import escape
-    text = "Работа принята менеджером." if body.decision == "accept" else "Работа возвращена на доработку."
-    if row.get("review_comment"):
-        text += "\n" + escape(row["review_comment"])
+    from bot.executor_notify import retry_work_notifications
     try:
         async def notify(bot: Bot):
-            await bot.send_message(order.executor_telegram_id, f"📋 Заказ <code>{order.id[:8]}</code>: {text}")
+            await retry_work_notifications(bot)
         await _with_bot(notify)
-        notified = True
     except Exception:
         pass
-    return {"submission": row, "executor_notified": notified}
+    return {"submission": row, "executor_notified": not row.get("executor_review_notice_pending", False)}
+
+
+_work_delivery_locks: dict[str, asyncio.Lock] = {}
+
+
+class WorkDeliveryIn(BaseModel):
+    submission_id: str = Field(min_length=1, max_length=80)
+    indices: list[int] = Field(min_length=1, max_length=10)
+
+
+@app.post("/api/manager/orders/{order_id}/work-submissions/deliver")
+async def deliver_work_files(order_id: str, body: WorkDeliveryIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order = _executor_chat_order(order_id, user, sending=True)
+    async with _work_delivery_locks.setdefault(order.id, asyncio.Lock()):
+        row = next((r for r in store.submissions_for_order(order.id) if r.get("id") == body.submission_id), None)
+        app = store.applications.get(order.application_id)
+        if not row or row.get("status") != "accepted" or order.status != "quality_accepted" or not app or app.status != "in_progress":
+            raise HTTPException(409, "Передача доступна для принятой работы после подтверждения оплаты заказчика")
+        files = row.get("files") or []
+        indices = list(dict.fromkeys(body.indices))
+        if any(i < 0 or i >= len(files) for i in indices):
+            raise HTTPException(400, "Файл не найден")
+        already = set(row.get("customer_delivered_indices") or [])
+        sent, failed = [], []
+        async def run(bot: Bot):
+            for i in indices:
+                if i in already:
+                    continue
+                item = files[i]
+                try:
+                    raw, mime, filename = await download_telegram_file(bot, item["file_id"])
+                    ok, _ = await deliver_attachment_to_customer(bot, application_id=app.id, customer_id=app.customer_telegram_id, manager_id=user.telegram_id, file_bytes=raw, filename=item.get("name") or filename, mime=mime)
+                    if not ok: raise RuntimeError("delivery failed")
+                except Exception:
+                    failed.append(i)
+                    continue
+                sent.append(i); already.add(i)
+                row["customer_delivered_indices"] = sorted(already)
+                store.save()
+        await _with_bot(run)
+        return {"sent": sent, "failed": failed, "already_sent": [i for i in indices if i not in sent and i not in failed]}
 
 
 @app.get("/api/manager/orders/{order_id}/work-submissions/{submission_id}/files/{index}")

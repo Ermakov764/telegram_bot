@@ -92,11 +92,57 @@ async def retry_manager_notifications(bot: Bot, *, data_store=None) -> None:
             data_store.save()
 
 
+_work_notification_lock = None
+
+
+async def retry_work_notifications(bot: Bot, *, data_store=None) -> None:
+    import asyncio
+    global _work_notification_lock
+    if _work_notification_lock is None:
+        _work_notification_lock = asyncio.Lock()
+    async with _work_notification_lock:
+        await _retry_work_notifications_locked(bot, data_store=data_store)
+
+
+async def _retry_work_notifications_locked(bot: Bot, *, data_store=None) -> None:
+    from bot.config import settings
+    from aiogram.types import WebAppInfo
+    st = data_store or store
+    for row in st.work_submissions:
+        order = st.orders.get(row.get("order_id"))
+        if not order:
+            continue
+        if row.get("manager_notice_pending") and order.manager_telegram_id:
+            names = "\n".join("• " + escape_html((item.get("name") or "Файл")[:40]) for item in row.get("files", [])[:10])
+            comment = escape_html((row.get("comment") or "")[:200])
+            text = f"📥 Исполнитель сдал работу · заказ <code>{escape_html(order.id[:8])}</code>\nВерсия {row.get('version')} · файлов: {len(row.get('files', []))}\n{names}" + (f"\nКомментарий: {comment}" if comment else "")
+            url = (settings.webapp_public_url or "").strip()
+            kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📱 Открыть панель", web_app=WebAppInfo(url=url))]]) if url.startswith("https://") else None
+            try:
+                await bot.send_message(order.manager_telegram_id, text, reply_markup=kb)
+                row["manager_notice_pending"] = False
+                st.save()
+            except Exception:
+                log.exception("Submission notification failed")
+        if row.get("executor_review_notice_pending") and order.executor_telegram_id:
+            label = "принята менеджером" if row.get("status") == "accepted" else "возвращена на доработку"
+            comment = escape_html((row.get("review_comment") or "")[:500])
+            text = f"📋 Заказ <code>{escape_html(order.id[:8])}</code>: версия {row.get('version')} {label}." + (f"\n\n{comment}" if comment else "")
+            kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📂 Открыть заказ", callback_data=f"exec:order:{order.id}")]])
+            try:
+                await bot.send_message(order.executor_telegram_id, text, reply_markup=kb)
+                row["executor_review_notice_pending"] = False
+                st.save()
+            except Exception:
+                log.exception("Review notification failed")
+
+
 async def notification_retry_loop(bot: Bot) -> None:
     import asyncio
     while True:
         try:
             await retry_manager_notifications(bot)
+            await retry_work_notifications(bot)
             executor_ids = {o.executor_telegram_id for o in store.orders.values() if o.executor_telegram_id}
             for executor_id in executor_ids:
                 await notify_executor_messages(bot, executor_id)

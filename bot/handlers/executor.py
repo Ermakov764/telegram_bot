@@ -259,28 +259,87 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
             buttons.append([InlineKeyboardButton(text=button_text, callback_data=f"payexec:{action}:{order.id[:8]}")])
         elif payout.get("status") == "paid" and payout.get("receipt"):
             buttons.append([InlineKeyboardButton(text="📎 Чек выплаты", callback_data=f"payexec:view:{order.id[:8]}")])
+    if rows:
+        buttons.append([InlineKeyboardButton(text="📋 История сдач", callback_data=f"exec:versions:{order.id}:0")])
     if order.status == "in_progress":
         buttons.append([InlineKeyboardButton(text="📤 Сдать работу", callback_data=f"exec:submit:{order.id}")])
     await callback.answer()
     await callback.message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
 
+def _executor_material_entries(order, section: str) -> list[tuple[str, dict]]:
+    app = store.applications.get(order.application_id)
+    if section == "source":
+        return [("Материалы заказчика", a) for a in ((app.draft_attachments or []) if app else []) if a.get("file_id")]
+    if section == "chat":
+        return [("Менеджер" if r.get("sender") == "manager" else "Вы", r["attachment"]) for r in store.executor_conversation(order.id) if (r.get("attachment") or {}).get("file_id")]
+    if section == "work":
+        return [(f"Версия {r.get('version', '?')}", f) for r in store.submissions_for_order(order.id) for f in r.get("files", []) if f.get("file_id")]
+    return []
+
+
+def _materials_page(order, section: str, page: int):
+    entries = _executor_material_entries(order, section)
+    pages = max(1, (len(entries) + 7) // 8); page = max(0, min(page, pages - 1))
+    labels = {"source": "Материалы заказчика", "chat": "Файлы переписки", "work": "Сданные работы"}
+    rows = [[InlineKeyboardButton(text=f"{'✓ ' if section == key else ''}{label}", callback_data=f"exec:ml:{order.id}:{key}:0")] for key, label in labels.items()]
+    for i, (origin, item) in enumerate(entries[page * 8:(page + 1) * 8], start=page * 8):
+        rows.append([InlineKeyboardButton(text=f"📎 {origin} · {(item.get('name') or 'Файл')[:30]}", callback_data=f"exec:mf:{order.id}:{section}:{i}")])
+    nav = []
+    if page: nav.append(InlineKeyboardButton(text="◀️", callback_data=f"exec:ml:{order.id}:{section}:{page-1}"))
+    if page + 1 < pages: nav.append(InlineKeyboardButton(text="▶️", callback_data=f"exec:ml:{order.id}:{section}:{page+1}"))
+    if nav: rows.append(nav)
+    rows.append([InlineKeyboardButton(text="← К заказу", callback_data=f"exec:order:{order.id}")])
+    return f"📎 <b>{labels[section]}</b> · {len(entries)} файлов · {page + 1}/{pages}\nВыберите файл.", InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 @router.callback_query(F.data.startswith("exec:materials:"))
 async def executor_materials(callback: CallbackQuery) -> None:
     order = _executor_order(callback.from_user.id, (callback.data or "").split(":", 2)[-1], include_closed=True)
-    if not order:
-        await callback.answer("Заказ недоступен", show_alert=True)
-        return
+    if not order: return await callback.answer("Заказ недоступен", show_alert=True)
+    text, kb = _materials_page(order, "source", 0)
     await callback.answer()
-    await deliver_materials_to_executor(callback.bot, order_id=order.id, executor_id=callback.from_user.id)
-    for row in store.executor_conversation(order.id):
-        attachment = row.get("attachment") or {}
-        if attachment.get("file_id"):
-            sender = "Менеджер" if row.get("sender") == "manager" else "Вы"
-            await _send_executor_file(callback.bot, callback.from_user.id, attachment, f"Переписка · {sender}")
-    for submission in store.submissions_for_order(order.id):
-        for attachment in submission.get("files", []):
-            await _send_executor_file(callback.bot, callback.from_user.id, attachment, f"Сданная работа · версия {submission.get('version', '?')}")
+    await callback.message.answer(text, reply_markup=kb)
+
+
+@router.callback_query(F.data.startswith("exec:ml:"))
+async def executor_materials_page(callback: CallbackQuery) -> None:
+    parts = (callback.data or "").split(":")
+    if len(parts) != 5 or parts[3] not in {"source", "chat", "work"} or not parts[4].isdigit(): return await callback.answer("Недоступно", show_alert=True)
+    order = _executor_order(callback.from_user.id, parts[2], include_closed=True)
+    if not order: return await callback.answer("Заказ недоступен", show_alert=True)
+    text, kb = _materials_page(order, parts[3], int(parts[4]))
+    await callback.answer(); await callback.message.edit_text(text, reply_markup=kb)
+
+
+@router.callback_query(F.data.startswith("exec:mf:"))
+async def executor_material_file(callback: CallbackQuery) -> None:
+    parts = (callback.data or "").split(":")
+    if len(parts) != 5 or parts[3] not in {"source", "chat", "work"} or not parts[4].isdigit(): return await callback.answer("Недоступно", show_alert=True)
+    order = _executor_order(callback.from_user.id, parts[2], include_closed=True)
+    if not order: return await callback.answer("Заказ недоступен", show_alert=True)
+    entries = _executor_material_entries(order, parts[3]); index = int(parts[4])
+    if index >= len(entries): return await callback.answer("Файл не найден", show_alert=True)
+    await callback.answer()
+    await _send_executor_file(callback.bot, callback.from_user.id, entries[index][1], entries[index][0])
+
+
+@router.callback_query(F.data.startswith("exec:versions:"))
+async def executor_versions(callback: CallbackQuery) -> None:
+    parts = (callback.data or "").split(":")
+    if len(parts) != 4 or not parts[3].isdigit(): return await callback.answer("Недоступно", show_alert=True)
+    order = _executor_order(callback.from_user.id, parts[2], include_closed=True)
+    if not order: return await callback.answer("Заказ недоступен", show_alert=True)
+    rows = list(reversed(store.submissions_for_order(order.id))); pages = max(1, (len(rows)+4)//5); page = min(int(parts[3]), pages-1)
+    labels = {"review": "ожидает проверки", "accepted": "принята", "revision": "возвращена на доработку"}
+    lines = [f"📋 <b>История сдач · {order.id[:8]}</b> · {page+1}/{pages}"]
+    for row in rows[page*5:(page+1)*5]:
+        lines.append(f"\n<b>Версия {row.get('version')}</b> · {labels.get(row.get('status'), 'статус неизвестен')}\nОтправлена: {escape_html((row.get('submitted_at') or '')[:16].replace('T', ' '))} UTC · файлов: {len(row.get('files', []))}" + (f"\nЗамечания: {escape_html(row['review_comment'][:80])}" if row.get('review_comment') else ""))
+    nav=[]
+    if page: nav.append(InlineKeyboardButton(text="◀️", callback_data=f"exec:versions:{order.id}:{page-1}"))
+    if page+1<pages: nav.append(InlineKeyboardButton(text="▶️", callback_data=f"exec:versions:{order.id}:{page+1}"))
+    buttons = ([nav] if nav else []) + [[InlineKeyboardButton(text="📎 Файлы работ", callback_data=f"exec:ml:{order.id}:work:0")], [InlineKeyboardButton(text="← К заказу", callback_data=f"exec:order:{order.id}")]]
+    await callback.answer(); await callback.message.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
 
 async def _send_executor_file(bot, uid: int, attachment: dict, caption: str) -> None:
@@ -321,30 +380,70 @@ async def cancel_submission(message: Message, state: FSMContext) -> None:
     await message.answer("Сдача отменена.", reply_markup=main_menu_for_user(message.from_user.id))
 
 
+def _draft_token(data: dict) -> str:
+    import hashlib, json
+    raw = json.dumps([data.get("submission_order"), data.get("submission_files", []), data.get("submission_comment", "")], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode()).hexdigest()[:10]
+
+
+def _submission_preview(data: dict):
+    files = data.get("submission_files", [])
+    comment = data.get("submission_comment", "")
+    token = _draft_token(data)
+    lines = [f"<b>Проверьте работу · заказ {escape_html((data.get('submission_order') or '')[:8])}</b>", f"Файлов: {len(files)}/10"]
+    lines.extend(f"{i + 1}. {escape_html((item.get('name') or 'Файл')[:35])}" for i, item in enumerate(files))
+    lines.append("\nКомментарий: " + (escape_html(comment[:200]) if comment else "не указан"))
+    buttons = [[InlineKeyboardButton(text=f"🗑 Удалить {i + 1}: {(item.get('name') or 'Файл')[:24]}", callback_data=f"exec:draftdel:{i}:{token}")] for i, item in enumerate(files)]
+    buttons.append([InlineKeyboardButton(text="✏️ Изменить комментарий", callback_data=f"exec:draftcomment:{token}")])
+    if files:
+        buttons.append([InlineKeyboardButton(text="✅ Подтвердить сдачу", callback_data=f"exec:draftsend:{token}")])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
 @router.message(WorkSubmission.collecting, F.text == "✅ Передать на проверку")
 async def finish_submission(message: Message, state: FSMContext) -> None:
-    uid = _executor_id(message)
-    if uid is None:
-        await state.clear()
-        return
+    data = await state.get_data()
+    if not _executor_order(_executor_id(message), data.get("submission_order", "")):
+        return await message.answer("Сдача недоступна.")
+    text, kb = _submission_preview(data)
+    await message.answer(text, reply_markup=kb)
+
+
+@router.callback_query(F.data.startswith("exec:draft"))
+async def submission_draft_action(callback: CallbackQuery, state: FSMContext) -> None:
+    uid = callback.from_user.id
+    if store.get_role(uid) != "executor" or await state.get_state() != WorkSubmission.collecting.state:
+        return await callback.answer("Откройте сдачу работы заново", show_alert=True)
+    parts = (callback.data or "").split(":")
+    action = parts[1] if len(parts) > 2 else ""
     async with _submission_locks.setdefault(uid, asyncio.Lock()):
         data = await state.get_data()
-        row, err = store.submit_executor_work(data.get("submission_order", ""), uid, data.get("submission_files", []), data.get("submission_comment", ""))
-        if not row:
-            await message.answer(err or "Не удалось передать работу")
-            return
-        store.executor_submission_drafts.pop(data.get("submission_order", ""), None)
-        store.save()
-        await state.clear()
-    from bot.executor_notify import active_executor_sessions
+        order = _executor_order(uid, data.get("submission_order", ""))
+        if not order or order.status != "in_progress" or parts[-1] != _draft_token(data):
+            return await callback.answer("Черновик изменился. Откройте проверку заново.", show_alert=True)
+        if action == "draftdel" and len(parts) == 4 and parts[2].isdigit():
+            files = list(data.get("submission_files", [])); index = int(parts[2])
+            if index >= len(files): return await callback.answer("Файл не найден", show_alert=True)
+            files.pop(index)
+            await state.update_data(submission_files=files)
+            store.executor_submission_drafts[order.id] = {"files": files, "comment": data.get("submission_comment", "")}
+            store.save()
+            data = await state.get_data(); text, kb = _submission_preview(data)
+            await callback.answer("Файл удалён")
+            return await callback.message.edit_text(text, reply_markup=kb)
+        if action == "draftcomment":
+            await state.update_data(submission_edit_comment=True)
+            await callback.answer()
+            return await callback.message.answer("Отправьте новый комментарий текстом. Чтобы убрать его, отправьте: -")
+        if action != "draftsend": return await callback.answer("Действие недоступно", show_alert=True)
+        row, err = store.submit_executor_work(order.id, uid, data.get("submission_files", []), data.get("submission_comment", ""))
+        if not row: return await callback.answer(err or "Не удалось передать работу", show_alert=True)
+        store.executor_submission_drafts.pop(order.id, None); store.save(); await state.clear()
+    from bot.executor_notify import active_executor_sessions, retry_work_notifications
     active_executor_sessions.discard(uid)
-    await message.answer(f"✅ Версия {row['version']} передана на проверку.", reply_markup=main_menu_for_user(uid))
-    order = store.orders[row["order_id"]]
-    if order.manager_telegram_id:
-        try:
-            await message.bot.send_message(order.manager_telegram_id, f"📥 Исполнитель передал работу по заказу <code>{order.id[:8]}</code>. Откройте заказ в панели для проверки.")
-        except Exception:
-            log.exception("Work submission notification failed")
+    await callback.answer("Работа передана")
+    await callback.message.answer(f"✅ Версия {row['version']} передана на проверку.", reply_markup=main_menu_for_user(uid))
+    await retry_work_notifications(callback.bot, data_store=store)
 
 
 @router.message(WorkSubmission.collecting, F.media_group_id)
@@ -373,9 +472,9 @@ async def collect_submission_album(message: Message, state: FSMContext) -> None:
                 if len(files) >= 10:
                     break
                 if item.document:
-                    file = {"file_id": item.document.file_id, "name": item.document.file_name or "файл", "kind": "document"}
+                    file = {"file_id": item.document.file_id, "name": item.document.file_name or "файл", "kind": "document", "size": getattr(item.document, "file_size", None), "mime": getattr(item.document, "mime_type", None)}
                 elif item.photo:
-                    file = {"file_id": item.photo[-1].file_id, "name": "Фото.jpg", "kind": "photo"}
+                    file = {"file_id": item.photo[-1].file_id, "name": "Фото.jpg", "kind": "photo", "size": getattr(item.photo[-1], "file_size", None), "mime": "image/jpeg"}
                 else:
                     continue
                 files.append(file)
@@ -407,11 +506,20 @@ async def collect_submission(message: Message, state: FSMContext) -> None:
             await message.answer("Сдача больше недоступна.", reply_markup=main_menu_for_user(uid))
             return
         files = data.get("submission_files", [])
+        if data.get("submission_edit_comment"):
+            if not message.text:
+                return await message.answer("Отправьте комментарий текстом или знак - для удаления.")
+            comment = "" if message.text.strip() == "-" else message.text.strip()[:4000]
+            store.executor_submission_drafts[order.id] = {"files": files, "comment": comment}
+            store.save()
+            await state.update_data(submission_comment=comment, submission_edit_comment=False)
+            text, kb = _submission_preview(await state.get_data())
+            return await message.answer(text, reply_markup=kb)
         item = None
         if message.document:
-            item = {"file_id": message.document.file_id, "name": message.document.file_name or "файл", "kind": "document"}
+            item = {"file_id": message.document.file_id, "name": message.document.file_name or "файл", "kind": "document", "size": getattr(message.document, "file_size", None), "mime": getattr(message.document, "mime_type", None)}
         elif message.photo:
-            item = {"file_id": message.photo[-1].file_id, "name": "Фото.jpg", "kind": "photo"}
+            item = {"file_id": message.photo[-1].file_id, "name": "Фото.jpg", "kind": "photo", "size": getattr(message.photo[-1], "file_size", None), "mime": "image/jpeg"}
         if item and not await _check_send(message, uid):
             return
         if item and len(files) >= 10:
@@ -569,7 +677,8 @@ async def executor_album(message: Message, state: FSMContext) -> None:
             row["media_group_id"] = item.media_group_id
             count += 1
         store.save()
-        await batch[-1].answer(f"✓ Менеджеру передано файлов: {count}.")
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📤 Сдать работу", callback_data=f"exec:submit:{order.id}")]]) if order.status == "in_progress" else None
+        await batch[-1].answer(f"✓ В чат менеджеру отправлено файлов: {count}. Работа ещё не сдана на проверку.", reply_markup=kb)
         if count:
             from bot.executor_notify import retry_manager_notifications
             await retry_manager_notifications(batch[-1].bot, data_store=store)
@@ -612,6 +721,9 @@ async def executor_chat_message(message: Message, state: FSMContext) -> None:
             log.debug("Executor panel could not be updated", exc_info=True)
     else:
         await message.answer("✓ Сообщение сохранено для менеджера.")
+    if attachment:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📤 Сдать работу", callback_data=f"exec:submit:{order.id}")]]) if order.status == "in_progress" else None
+        await message.answer("📎 Файл отправлен менеджеру в чат. Работа ещё не сдана на проверку.", reply_markup=kb)
     from bot.executor_notify import retry_manager_notifications
     await retry_manager_notifications(message.bot, data_store=store)
 

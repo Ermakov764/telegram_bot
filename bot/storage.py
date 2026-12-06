@@ -1067,7 +1067,7 @@ class MemoryStore:
         row = {"id": uuid4().hex, "order_id": order_id, "executor_id": executor_id,
                "version": len(self.submissions_for_order(order_id)) + 1,
                "files": files, "comment": comment[:4000], "submitted_at": utc_now_iso(),
-               "status": "review", "review_comment": ""}
+               "status": "review", "review_comment": "", "manager_notice_pending": True}
         self.work_submissions.append(row)
         updated, err = self.advance_order(order_id, action="submit_review")
         if not updated:
@@ -1089,7 +1089,7 @@ class MemoryStore:
         if decision == "revise" and not comment.strip():
             return None, "Укажите, что нужно исправить"
         row.update(status="accepted" if decision == "accept" else "revision",
-                   review_comment=comment.strip()[:4000], reviewed_at=utc_now_iso(), manager_id=manager_id)
+                   review_comment=comment.strip()[:4000], reviewed_at=utc_now_iso(), manager_id=manager_id, executor_review_notice_pending=True)
         if decision == "accept":
             order.status = "quality_accepted"
             self.complete_tasks(order_id, task_types={"quality"})
