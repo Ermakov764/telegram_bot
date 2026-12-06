@@ -74,6 +74,11 @@ class OrderDraft:
     revision_events: list[dict[str, Any]] = field(default_factory=list)
     executor_payout_kopecks: int | None = None
     disputes: list[dict[str, Any]] = field(default_factory=list)
+    reassignment_reason: str = ""
+    reassignment_requested_at: str | None = None
+    reassignment_notice_pending: bool = False
+    previous_executor_ids: list[int] = field(default_factory=list)
+    assignment_version: int = 0
 
 
 @dataclass
@@ -93,6 +98,7 @@ class WorkTask:
 class MemoryStore:
     def __init__(self) -> None:
         self.roles: dict[int, str] = {}
+        self.executor_paused: list[int] = []
         self.applications: dict[str, ApplicationDraft] = {}
         self.orders: dict[str, OrderDraft] = {}
         self.work_tasks: dict[str, WorkTask] = {}
@@ -180,6 +186,7 @@ class MemoryStore:
             self.manager_message_templates = raw.get(
                 "manager_message_templates"
             ) or {}
+            self.executor_paused = [int(x) for x in (raw.get("executor_paused") or [])]
             self.executor_offers = list(raw.get("executor_offers") or [])
             self.executor_messages = list(raw.get("executor_messages") or [])
             self.executor_payouts = list(raw.get("executor_payouts") or [])
@@ -334,6 +341,7 @@ class MemoryStore:
             },
             "manager_requisites_templates": self.manager_requisites_templates,
             "manager_message_templates": self.manager_message_templates,
+            "executor_paused": self.executor_paused,
             "executor_offers": self.executor_offers,
             "executor_messages": self.executor_messages,
             "executor_payouts": self.executor_payouts,
@@ -1012,6 +1020,8 @@ class MemoryStore:
         row = {"id": uuid4().hex, "order_id": order_id, "sender": sender,
                "sender_id": sender_id, "text": text, "attachment": attachment,
                "at": utc_now_iso(), "manager_read": sender == "manager"}
+        order = self.orders.get(order_id)
+        row["assignment_version"] = order.assignment_version if order else 0
         if sender == "executor":
             from bot.config import settings
             order = self.orders.get(order_id)
@@ -1029,10 +1039,17 @@ class MemoryStore:
     def executor_conversation(self, order_id: str) -> list[dict]:
         return [r for r in self.executor_messages if r.get("order_id") == order_id]
 
+    def executor_conversation_for(self, order_id: str, executor_id: int) -> list[dict]:
+        order = self.orders.get(order_id)
+        if not order or order.executor_telegram_id != executor_id:
+            return []
+        return [r for r in self.executor_conversation(order_id) if r.get("assignment_version", 0) == order.assignment_version]
+
     def executor_unread_messages(self, executor_id: int, order_id: str | None = None) -> list[dict]:
         return [r for r in self.executor_messages if r.get("sender") == "manager" and not r.get("executor_read")
                 and (order := self.orders.get(r.get("order_id", ""))) is not None
                 and order.executor_telegram_id == executor_id
+                and r.get("assignment_version", 0) == order.assignment_version
                 and order.status not in self._TERMINAL_ORDER_STATUSES
                 and (order_id is None or order.id == order_id)]
 
@@ -1105,6 +1122,8 @@ class MemoryStore:
 
     def pending_offers_for_executor(self, executor_id: int) -> list[dict]:
         from bot.config import settings
+        if executor_id in self.executor_paused:
+            return []
         out: list[dict] = []
         for o in self.executor_offers:
             if o.get("status") != "pending":
@@ -1145,6 +1164,8 @@ class MemoryStore:
         if not order or order.status != "awaiting_executor":
             return None, "Заказ уже не ждёт исполнителя"
         from bot.config import settings
+        if int(executor_id) in self.executor_paused or int(executor_id) in order.previous_executor_ids:
+            return None, "Предложение недоступно"
         if not settings.allow_self_assignment and int(executor_id) in {order.customer_telegram_id, order.manager_telegram_id}:
             return None, "Нельзя принять собственный заказ"
         if order.executor_payout_kopecks is None:
@@ -1183,6 +1204,53 @@ class MemoryStore:
         offer["responded_at"] = utc_now_iso()
         self.save()
         return offer, None
+
+    def request_reassignment(self, order_id: str, executor_id: int, reason: str) -> tuple[OrderDraft | None, str | None]:
+        order = self.orders.get(order_id)
+        if not order or order.executor_telegram_id != executor_id or order.status != "in_progress":
+            return None, "Обращение недоступно для этого заказа"
+        if len(reason.strip()) < 5:
+            return None, "Опишите причину подробнее"
+        order.status = "reassignment_pending"
+        order.reassignment_reason = reason.strip()[:2000]
+        order.reassignment_requested_at = utc_now_iso()
+        order.reassignment_notice_pending = bool(order.manager_telegram_id)
+        self.save()
+        return order, None
+
+    def resume_executor(self, order_id: str, manager_id: int) -> tuple[OrderDraft | None, str | None]:
+        order = self.orders.get(order_id)
+        allowed, tip = self.manager_may_act_on_order(order_id, manager_id)
+        if not order or not allowed or order.status != "reassignment_pending":
+            return None, tip or "Возобновление недоступно"
+        order.status = "in_progress"
+        order.reassignment_notice_pending = False
+        self.save()
+        return order, None
+
+    def reassign_executor(self, order_id: str, manager_id: int) -> tuple[OrderDraft | None, str | None]:
+        order = self.orders.get(order_id)
+        allowed, tip = self.manager_may_act_on_order(order_id, manager_id)
+        if not order or not allowed or order.status != "reassignment_pending":
+            return None, tip or "Переназначение недоступно"
+        if any(d.get("status") == "open" for d in order.disputes):
+            return None, "Сначала рассмотрите спор по заказу"
+        previous = order.executor_telegram_id
+        if previous and previous not in order.previous_executor_ids:
+            order.previous_executor_ids.append(previous)
+        order.executor_telegram_id = None
+        order.reassignment_notice_pending = False
+        order.assignment_version += 1
+        order.executor_accepted_at = None
+        order.executor_acceptance_seen = True
+        order.executor_notice_message_id = None
+        order.status = "awaiting_executor"
+        self.executor_submission_drafts.pop(order.id, None)
+        self._start_order_matching(order.id, save=False)
+        from bot.executor_offers import create_offers_for_order
+        create_offers_for_order(self, order.id)
+        self.save()
+        return order, None
 
     def _start_order_matching(self, order_id: str, *, save: bool = True) -> None:
         """matching/start после создания заказа (§5 — подбор исполнителя)."""

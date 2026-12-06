@@ -18,6 +18,7 @@ ORDER_STATUS_RU = {
     "awaiting_executor": "ждёт исполнителя",
     "in_progress": "в работе",
     "quality_review": "на проверке",
+    "reassignment_pending": "требуется переназначение",
     "quality_accepted": "работа принята менеджером",
     "delivered": "выдан",
     "payout_pending": "совершить оплату исполнителю",

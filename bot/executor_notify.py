@@ -124,13 +124,13 @@ async def _retry_work_notifications_locked(bot: Bot, *, data_store=None) -> None
                 st.save()
             except Exception:
                 log.exception("Submission notification failed")
-        if row.get("executor_review_notice_pending") and order.executor_telegram_id:
+        if row.get("executor_review_notice_pending") and row.get("executor_id"):
             label = "принята менеджером" if row.get("status") == "accepted" else "возвращена на доработку"
             comment = escape_html((row.get("review_comment") or "")[:500])
             text = f"📋 Заказ <code>{escape_html(order.id[:8])}</code>: версия {row.get('version')} {label}." + (f"\n\n{comment}" if comment else "")
             kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📂 Открыть заказ", callback_data=f"exec:order:{order.id}")]])
             try:
-                await bot.send_message(order.executor_telegram_id, text, reply_markup=kb)
+                await bot.send_message(row["executor_id"], text, reply_markup=kb)
                 row["executor_review_notice_pending"] = False
                 st.save()
             except Exception:
@@ -151,7 +151,7 @@ async def retry_revision_notifications(bot: Bot, *, data_store=None) -> None:
             for event in order.revision_events:
                 for key, uid, text in (
                     ("manager_pending", order.manager_telegram_id, f"✏️ Заказчик запросил правки по заказу <code>{escape_html(order.id[:8])}</code>. Уточните детали у заказчика и передайте их исполнителю."),
-                    ("executor_pending", order.executor_telegram_id, f"✏️ По заказу <code>{escape_html(order.id[:8])}</code> запрошены правки. Менеджер уточнит детали в переписке."),
+                    ("executor_pending", event.get("executor_id", order.executor_telegram_id), f"✏️ По заказу <code>{escape_html(order.id[:8])}</code> запрошены правки. Менеджер уточнит детали в переписке."),
                 ):
                     if not event.get(key) or not uid:
                         continue

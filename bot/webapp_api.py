@@ -567,6 +567,7 @@ def _order_item(
         "executor_telegram_id": o.executor_telegram_id,
         "payout": ({"status": payout.get("status"), "amount_kopecks": payout.get("amount_kopecks"), "requisites": payout.get("requisites") if payout.get("status") in ("requisites_confirmed", "paid") else None, "has_receipt": bool(payout.get("receipt")), "receipt_pending": bool(payout.get("receipt_pending")), "paid_at": payout.get("paid_at"), "draft_version": (payout.get("receipt_draft") or {}).get("version"), "has_draft": bool(payout.get("receipt_draft"))} if payout else None),
         "disputes": o.disputes if can_act else [],
+        "reassignment_reason": o.reassignment_reason if can_act else "",
         "executor_accepted_at": o.executor_accepted_at,
         "executor_acceptance_unread": bool(o.executor_accepted_at and not o.executor_acceptance_seen),
         "executor_unread": sum(1 for m in store.executor_conversation(o.id) if m.get("sender") == "executor" and not m.get("manager_read")),
@@ -952,6 +953,35 @@ async def get_order(
     if not order:
         raise HTTPException(404, "Заказ не найден")
     return _order_item(order, manager_telegram_id=user.telegram_id)
+
+
+@app.post("/api/manager/orders/{order_id}/reassign")
+async def reassign_order(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order = _resolve_order(order_id)
+    if not order: raise HTTPException(404, "Заказ не найден")
+    allowed, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
+    if not allowed: raise HTTPException(403, tip)
+    updated, error = store.reassign_executor(order.id, user.telegram_id)
+    if not updated: raise HTTPException(409, error or "Переназначение недоступно")
+    from bot.executor_offers import notify_pending_offers
+    try:
+        async def notify(bot: Bot):
+            await notify_pending_offers(bot, [o for o in store.executor_offers if o.get("order_id") == order.id and o.get("status") == "pending" and not o.get("notified_at")])
+        await _with_bot(notify)
+    except Exception:
+        pass
+    return {"ok": True}
+
+
+@app.post("/api/manager/orders/{order_id}/resume-executor")
+async def resume_order_executor(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
+    order = _resolve_order(order_id)
+    if not order: raise HTTPException(404, "Заказ не найден")
+    allowed, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
+    if not allowed: raise HTTPException(403, tip)
+    updated, error = store.resume_executor(order.id, user.telegram_id)
+    if not updated: raise HTTPException(409, error or "Действие недоступно")
+    return {"ok": True}
 
 
 class DisputeResolveIn(BaseModel):

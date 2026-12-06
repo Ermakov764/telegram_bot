@@ -66,7 +66,7 @@ def _reply_target(message: Message, order_id: str | None = None):
         return None
     for row in reversed(store.executor_messages):
         order = _executor_order(uid, row.get("order_id", ""))
-        if (order and (not order_id or order.id == order_id) and row.get("sender") == "manager"
+        if (order and row.get("assignment_version", 0) == order.assignment_version and (not order_id or order.id == order_id) and row.get("sender") == "manager"
                 and reply.message_id in (row.get("telegram_message_id"), row.get("notification_message_id"))):
             return row
     return None
@@ -231,11 +231,11 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
         await callback.message.answer("Меню исполнителя", reply_markup=main_menu_for_user(callback.from_user.id))
     app = store.applications.get(order.application_id)
     files = len(app.draft_attachments or []) if app else 0
-    rows = store.submissions_for_order(order.id)
+    rows = [r for r in store.submissions_for_order(order.id) if r.get("executor_id") == callback.from_user.id]
     last = rows[-1] if rows else None
     review = f"\nПоследнее замечание: {escape_html(last.get('review_comment', '')[:1000])}" if last and last.get("status") == "revision" else ""
     unread = store.executor_unread_messages(callback.from_user.id, order.id)
-    messages = store.executor_conversation(order.id)
+    messages = store.executor_conversation_for(order.id, callback.from_user.id)
     latest = next((r for r in reversed(messages) if r.get("sender") == "manager"), None)
     preview = ((latest.get("text") or "📎 Вложение")[:120] if latest else "")
     message_summary = f"\n🔴 Новых сообщений: {len(unread)}" if unread else ""
@@ -259,6 +259,8 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
             buttons.append([InlineKeyboardButton(text=button_text, callback_data=f"payexec:{action}:{order.id[:8]}")])
         elif payout.get("status") == "paid" and payout.get("receipt"):
             buttons.append([InlineKeyboardButton(text="📎 Чек выплаты", callback_data=f"payexec:view:{order.id[:8]}")])
+    if order.status == "in_progress":
+        buttons.append([InlineKeyboardButton(text="⚠️ Не могу выполнить", callback_data=f"difficulty:open:{order.id[:8]}")])
     if rows:
         buttons.append([InlineKeyboardButton(text="📋 История сдач", callback_data=f"exec:versions:{order.id}:0")])
     if order.status == "in_progress":
@@ -272,9 +274,9 @@ def _executor_material_entries(order, section: str) -> list[tuple[str, dict]]:
     if section == "source":
         return [("Материалы заказчика", a) for a in ((app.draft_attachments or []) if app else []) if a.get("file_id")]
     if section == "chat":
-        return [("Менеджер" if r.get("sender") == "manager" else "Вы", r["attachment"]) for r in store.executor_conversation(order.id) if (r.get("attachment") or {}).get("file_id")]
+        return [("Менеджер" if r.get("sender") == "manager" else "Вы", r["attachment"]) for r in store.executor_conversation_for(order.id, order.executor_telegram_id) if (r.get("attachment") or {}).get("file_id")]
     if section == "work":
-        return [(f"Версия {r.get('version', '?')}", f) for r in store.submissions_for_order(order.id) for f in r.get("files", []) if f.get("file_id")]
+        return [(f"Версия {r.get('version', '?')}", f) for r in store.submissions_for_order(order.id) if r.get("executor_id") == order.executor_telegram_id for f in r.get("files", []) if f.get("file_id")]
     return []
 
 
@@ -330,7 +332,7 @@ async def executor_versions(callback: CallbackQuery) -> None:
     if len(parts) != 4 or not parts[3].isdigit(): return await callback.answer("Недоступно", show_alert=True)
     order = _executor_order(callback.from_user.id, parts[2], include_closed=True)
     if not order: return await callback.answer("Заказ недоступен", show_alert=True)
-    rows = list(reversed(store.submissions_for_order(order.id))); pages = max(1, (len(rows)+4)//5); page = min(int(parts[3]), pages-1)
+    rows = list(reversed([r for r in store.submissions_for_order(order.id) if r.get("executor_id") == callback.from_user.id])); pages = max(1, (len(rows)+4)//5); page = min(int(parts[3]), pages-1)
     labels = {"review": "ожидает проверки", "accepted": "принята", "revision": "возвращена на доработку"}
     lines = [f"📋 <b>История сдач · {order.id[:8]}</b> · {page+1}/{pages}"]
     for row in rows[page*5:(page+1)*5]:
@@ -577,7 +579,7 @@ async def _show_executor_history(callback: CallbackQuery, order, page: int, *, e
     from bot.executor_notify import notify_executor_messages
 
     uid = callback.from_user.id
-    text, keyboard, rows = history_page(order, store.executor_conversation(order.id), page)
+    text, keyboard, rows = history_page(order, store.executor_conversation_for(order.id, uid), page)
     is_notice = bool(order.executor_notice_message_id and getattr(callback.message, "message_id", None) == order.executor_notice_message_id)
     if edit and not is_notice:
         panel = await callback.message.edit_text(text, reply_markup=keyboard)
@@ -620,7 +622,7 @@ async def executor_history_file(callback: CallbackQuery) -> None:
     row = next((r for r in store.executor_messages if r.get("id") == row_id), None)
     order = _executor_order(callback.from_user.id, (row or {}).get("order_id", ""), include_closed=True)
     attachment = (row or {}).get("attachment") or {}
-    if not order or not attachment.get("file_id"):
+    if not order or (row or {}).get("assignment_version", 0) != order.assignment_version or not attachment.get("file_id"):
         await callback.answer("Файл недоступен", show_alert=True)
         return
     await callback.answer()
@@ -634,7 +636,8 @@ async def executor_history_file(callback: CallbackQuery) -> None:
 async def executor_full_message(callback: CallbackQuery) -> None:
     row_id = (callback.data or "").split(":", 2)[-1]
     row = next((r for r in store.executor_messages if r.get("id") == row_id), None)
-    if not row or not _executor_order(callback.from_user.id, row.get("order_id", ""), include_closed=True):
+    order = _executor_order(callback.from_user.id, (row or {}).get("order_id", ""), include_closed=True)
+    if not row or not order or row.get("assignment_version", 0) != order.assignment_version:
         await callback.answer("Сообщение недоступно", show_alert=True)
         return
     await callback.answer()
@@ -714,7 +717,7 @@ async def executor_chat_message(message: Message, state: FSMContext) -> None:
     panel_id = data.get("executor_panel_id")
     if panel_id:
         from bot.executor_dialogue import history_page
-        text, keyboard, _ = history_page(order, store.executor_conversation(order.id), 0)
+        text, keyboard, _ = history_page(order, store.executor_conversation_for(order.id, uid), 0)
         try:
             await message.bot.edit_message_text(text, chat_id=uid, message_id=panel_id, reply_markup=keyboard)
         except Exception:

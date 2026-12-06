@@ -19,7 +19,7 @@ def role_choice_kb() -> InlineKeyboardMarkup:
     )
 
 
-def main_menu_kb(role: str, *, customer_unread: int = 0, executor_offers: int = 0, executor_unread: int = 0) -> ReplyKeyboardMarkup:
+def main_menu_kb(role: str, *, customer_unread: int = 0, executor_offers: int = 0, executor_unread: int = 0, executor_paused: bool = False) -> ReplyKeyboardMarkup:
     if role == "customer":
         my_apps = "Мои заявки"
         if customer_unread > 0:
@@ -33,6 +33,7 @@ def main_menu_kb(role: str, *, customer_unread: int = 0, executor_offers: int = 
         rows = [
             [KeyboardButton(text=f"🔴 Предложения ({executor_offers})" if executor_offers else "Предложения"), KeyboardButton(text=f"🔴 Мои заказы ({executor_unread})" if executor_unread else "Мои заказы")],
             [KeyboardButton(text="Написать менеджеру")],
+            [KeyboardButton(text="▶️ Снять паузу" if executor_paused else "⏸ Пауза предложений")],
             [KeyboardButton(text="Сменить роль")],
         ]
     else:

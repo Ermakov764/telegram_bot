@@ -1,0 +1,60 @@
+"""Пауза предложений и запрос исполнителя на переназначение."""
+import logging
+from aiogram import F, Router
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import CallbackQuery, Message
+from bot.storage import store
+from bot.formatting import escape_html
+from bot.menu_kb import main_menu_for_user
+
+router = Router(name='executor_difficulty')
+log = logging.getLogger(__name__)
+
+class Difficulty(StatesGroup):
+    reason = State()
+
+@router.message(F.text.in_({'⏸ Пауза предложений', '▶️ Снять паузу'}))
+async def toggle_pause(message: Message):
+    uid = message.from_user.id
+    if store.get_role(uid) != 'executor': return
+    if message.text == '⏸ Пауза предложений':
+        if uid not in store.executor_paused: store.executor_paused.append(uid)
+        text = 'Пауза включена. Новые предложения не поступают; принятые заказы остаются в работе.'
+    else:
+        if uid in store.executor_paused: store.executor_paused.remove(uid)
+        text = 'Пауза снята. Вы снова можете получать предложения.'
+    store.save()
+    await message.answer(text, reply_markup=main_menu_for_user(uid))
+    if uid not in store.executor_paused:
+        from bot.executor_offers import sync_executor_offers
+        await sync_executor_offers(message.bot, uid)
+
+@router.callback_query(F.data.startswith('difficulty:open:'))
+async def open_difficulty(callback: CallbackQuery, state: FSMContext):
+    uid = callback.from_user.id
+    order = store.find_order_by_id_prefix((callback.data or '').split(':')[-1])
+    if store.get_role(uid) != 'executor' or not order or order.executor_telegram_id != uid or order.status != 'in_progress':
+        return await callback.answer('Действие недоступно', show_alert=True)
+    await state.set_state(Difficulty.reason); await state.update_data(difficulty_order=order.id)
+    await callback.answer(); await callback.message.answer('Опишите, почему не можете продолжить работу. Менеджер решит вопрос о переназначении. Отмена: /cancel.')
+
+@router.message(Difficulty.reason, F.text)
+async def difficulty_reason(message: Message, state: FSMContext):
+    uid=message.from_user.id
+    if store.get_role(uid) != 'executor':
+        await state.clear(); return await message.answer('Действие недоступно.')
+    reason=(message.text or '').strip()
+    order, error=store.request_reassignment((await state.get_data()).get('difficulty_order',''),uid,reason)
+    if not order: return await message.answer(error or 'Не удалось сохранить обращение.')
+    await state.clear()
+    await message.answer('⚠️ Менеджеру отправлен запрос. До его решения сдача работы приостановлена.', reply_markup=main_menu_for_user(uid))
+    await notify_difficulties(message.bot)
+
+async def notify_difficulties(bot):
+    for order in list(store.orders.values()):
+        if not order.reassignment_notice_pending or not order.manager_telegram_id: continue
+        try:
+            await bot.send_message(order.manager_telegram_id, f'⚠️ Исполнитель не может выполнить заказ <code>{order.id[:8]}</code>.\nПричина: {escape_html(order.reassignment_reason[:800])}\nОткройте заказ в панели и решите вопрос о переназначении.')
+            order.reassignment_notice_pending=False; store.save()
+        except Exception: log.exception('Reassignment request notice failed')

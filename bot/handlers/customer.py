@@ -2012,7 +2012,7 @@ async def customer_request_revision(callback: CallbackQuery) -> None:
     from bot.storage import utc_now_iso
     order.review_requested_at = utc_now_iso()
     from uuid import uuid4
-    order.revision_events.append({"id": uuid4().hex[:8], "at": order.review_requested_at, "manager_pending": bool(order.manager_telegram_id), "executor_pending": bool(order.executor_telegram_id)})
+    order.revision_events.append({"id": uuid4().hex[:8], "at": order.review_requested_at, "manager_pending": bool(order.manager_telegram_id), "executor_pending": bool(order.executor_telegram_id), "executor_id": order.executor_telegram_id})
     order.review_deadline_at = None
     order.review_notice_pending = False
     order.status = "in_progress"
