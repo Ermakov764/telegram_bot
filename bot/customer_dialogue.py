@@ -440,8 +440,7 @@ def customer_app_kb(app_id: str) -> InlineKeyboardMarkup:
         pay_web = customer_payment_webapp_button(app.id)
         if pay_web:
             rows.append([pay_web])
-        else:
-            rows.extend(
+        rows.extend(
                 [
                     [
                         InlineKeyboardButton(

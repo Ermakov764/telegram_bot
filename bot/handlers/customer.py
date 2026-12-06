@@ -1544,7 +1544,10 @@ async def customer_pay_requisites(callback: CallbackQuery) -> None:
         f"💳 <b>Оплата</b> · <code>{app.id[:8]}</code>\n"
         f"{escape_html(app.topic[:60])}{price_line}{req_block}\n\n"
         "После перевода приложите чек кнопкой "
-        "<b>✅ Я оплатил — приложить чек</b>."
+        "<b>✅ Я оплатил — приложить чек</b>.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Я оплатил — приложить чек", callback_data=f"cust:pay:ok:{app.id[:8]}")
+        ]]),
     )
 
 

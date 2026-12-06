@@ -26,15 +26,13 @@ def customer_payment_webapp_button(application_id: str) -> InlineKeyboardButton 
     url = customer_payment_url(application_id)
     if not url:
         return None
-    return InlineKeyboardButton(text="💳 Оплатить", web_app=WebAppInfo(url=url))
+    return InlineKeyboardButton(text="📱 Экран оплаты", web_app=WebAppInfo(url=url))
 
 
 def customer_quote_notify_kb(application_id: str) -> InlineKeyboardMarkup:
     p = application_id[:8]
     rows: list[list[InlineKeyboardButton]] = []
-    pay = customer_payment_webapp_button(application_id)
-    if pay:
-        rows.append([pay])
+    rows.append([InlineKeyboardButton(text="💳 Оплатить", callback_data=f"cust:pay:req:{p}")])
     rows.extend(
         [
             [InlineKeyboardButton(text="📂 Открыть заявку", callback_data=f"cust:open:{p}")],
