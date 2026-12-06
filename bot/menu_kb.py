@@ -11,4 +11,5 @@ def main_menu_for_user(user_id: int):
     unread = store.customer_unread_total(user_id) if role == "customer" else 0
     offers = len(store.executor_unseen_offers(user_id)) if role == "executor" else 0
     messages = len(store.executor_unread_messages(user_id)) if role == "executor" else 0
-    return main_menu_kb(role, customer_unread=unread, executor_offers=offers, executor_unread=messages, executor_paused=user_id in store.executor_paused)
+    pending = role == "customer" and any(o.customer_telegram_id == user_id and o.status == "delivered" and not any(d.get("status") == "open" for d in o.disputes) for o in store.orders.values())
+    return main_menu_kb(role, customer_unread=unread, customer_review_pending=pending, executor_offers=offers, executor_unread=messages, executor_paused=user_id in store.executor_paused)

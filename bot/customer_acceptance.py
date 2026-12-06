@@ -21,10 +21,14 @@ def ensure_delivery_token(order, st=store):
 
 def acceptance_keyboard(order, st=store):
     token = ensure_delivery_token(order, st)
-    return InlineKeyboardMarkup(inline_keyboard=[
+    rows = [[InlineKeyboardButton(text='📂 Открыть файлы работы', callback_data=f'cust:work:{order.id[:8]}:{token}')]]
+    if order.review_opened_token != token:
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+    rows.extend([
         [InlineKeyboardButton(text='✅ Принять работу', callback_data=f'cust:acceptwork:{order.id[:8]}:{token}')],
         [InlineKeyboardButton(text='✏️ Отправить на доработку', callback_data=f'cust:revwork:{order.id[:8]}:{token}')],
     ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def send_acceptance_notice(bot, order, st=store):
@@ -36,9 +40,8 @@ async def send_acceptance_notice(bot, order, st=store):
         return
     text = (f'📦 <b>Работа готова — проверьте результат</b>\n'
             f'Заказ <code>{order.id[:8]}</code>\n\n'
-            'Файлы находятся выше в переписке. Проверьте их и выберите действие:\n'
-            '✅ <b>Принять работу</b>, если всё готово;\n'
-            '✏️ <b>Отправить на доработку</b>, если нужны исправления.\n\n'
+            'Нажмите «Открыть файлы работы», получите и проверьте результат. '
+            'После этого можно принять работу или отправить на доработку.\n\n'
             f'Срок проверки — {days} дн. Если ответа не будет, после окончания срока начнётся расчёт с исполнителем.')
     try:
         await bot.send_message(order.customer_telegram_id, text, reply_markup=acceptance_keyboard(order, st))
@@ -50,6 +53,12 @@ async def send_acceptance_notice(bot, order, st=store):
         order.review_deadline_at = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
         order.review_notice_pending = False
         st.save()
+        if st is store and st.get_role(order.customer_telegram_id) == 'customer' and not st.get_customer_active_dialog(order.customer_telegram_id):
+            try:
+                from bot.reply_menu import refresh_customer_main_menu_keyboard
+                await refresh_customer_main_menu_keyboard(bot, order.customer_telegram_id, order.customer_telegram_id, force=True)
+            except Exception:
+                log.exception('Could not refresh customer menu after delivery')
 
 
 async def notify_close(bot, order):

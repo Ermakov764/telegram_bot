@@ -4731,10 +4731,20 @@ $("#btnOrderStep")?.addEventListener("click", async () => {
   const app = selectedApp();
   if (!app?.order_next_action) return;
   const label = app.order_next_label || "шаг";
-  const prompt = app.order_next_action === "deliver_accepted"
-    ? "Переданные файлы уже доступны заказчику. Отправить ему запрос принять работу или попросить правки?"
-    : `Выполнить: «${label}»?`;
-  if (!(await confirmAction(prompt))) return;
+  if (app.order_next_action === "deliver_accepted") {
+    if ($("#requestAcceptanceConfirm")) return;
+    const box = document.createElement("div"); box.id = "requestAcceptanceConfirm"; box.className = "executor-accepted-banner";
+    box.innerHTML = '<div><b>Запросить проверку работы?</b><br>Заказчик получит сообщение и сможет открыть переданные файлы.</div><div><button type="button" class="pill-btn" data-confirm>Отправить запрос</button> <button type="button" class="pill-btn" data-cancel>Отмена</button></div>';
+    $("#orderStrip").prepend(box);
+    box.querySelector("[data-cancel]").addEventListener("click", () => box.remove());
+    box.querySelector("[data-confirm]").addEventListener("click", async (event) => {
+      event.currentTarget.disabled = true;
+      try { await postAction(`/api/manager/orders/${app.id}/advance`, {action: "deliver_accepted"}); toast("Запрос отправлен заказчику"); box.remove(); }
+      catch (err) { event.currentTarget.disabled = false; showActionError(err); }
+    });
+    return;
+  }
+  if (!(await confirmAction(`Выполнить: «${label}»?`))) return;
   postAction(`${apiEntityBase()}/${selectedId}/advance`, {
     action: app.order_next_action,
   })

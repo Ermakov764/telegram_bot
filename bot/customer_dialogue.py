@@ -209,7 +209,7 @@ def customer_application_screen(
             next_step = "Менеджер рассматривает спор. Приёмка станет доступна после его закрытия."
         else:
             shown_status = "работа готова · требуется ваша проверка"
-            next_step = "Проверьте файлы в переписке и выберите: принять работу или отправить на доработку."
+            next_step = "Откройте файлы работы и проверьте результат; затем примите работу или отправьте на доработку."
     summary = customer_card_thread_block(
         application_id,
         preview_new_from_manager=preview_new_from_manager and just_opened,

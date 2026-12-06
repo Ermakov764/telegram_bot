@@ -2116,6 +2116,68 @@ async def customer_private_attachment_hint(message: Message) -> None:
     )
 
 
+def _customer_review_order(callback: CallbackQuery, prefix: str, token: str):
+    order = store.find_order_by_id_prefix(prefix)
+    if (not order or not callback.from_user or order.customer_telegram_id != callback.from_user.id
+            or order.status != "delivered" or any(d.get("status") == "open" for d in order.disputes)
+            or not order.review_delivery_token or token != order.review_delivery_token):
+        return None
+    return order
+
+
+@router.callback_query(F.data.startswith("cust:work:"))
+async def customer_work_files(callback: CallbackQuery) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    parts = (callback.data or "").split(":")
+    order = _customer_review_order(callback, parts[2], parts[3]) if len(parts) == 4 else None
+    if not order:
+        return await callback.answer("Файлы недоступны для этой версии.", show_alert=True)
+    rows = store.submissions_for_order(order.id)
+    latest = rows[-1] if rows else None
+    files = (latest or {}).get("files") or []
+    indices = sorted({i for i in (latest or {}).get("customer_delivered_indices", []) if isinstance(i, int) and 0 <= i < len(files) and files[i].get("file_id")})
+    if not latest or latest.get("status") != "accepted" or not indices:
+        return await callback.answer("Переданные файлы не найдены. Напишите менеджеру.", show_alert=True)
+    keyboard = [[InlineKeyboardButton(text=f"📎 {i + 1}. {(files[i].get('name') or 'Файл')[:35]}", callback_data=f"cust:workfile:{order.id[:8]}:{parts[3]}:{i}")] for i in indices]
+    if order.review_opened_token == parts[3]:
+        from bot.customer_acceptance import acceptance_keyboard
+        keyboard.extend(acceptance_keyboard(order, store).inline_keyboard[1:])
+    await callback.answer()
+    await callback.message.answer("📂 <b>Файлы готовой работы</b>\nНажмите на файл, чтобы получить его в чате и проверить.", reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard))
+
+
+@router.callback_query(F.data.startswith("cust:workfile:"))
+async def customer_work_file(callback: CallbackQuery) -> None:
+    if not _deny_unless_customer(callback):
+        return
+    parts = (callback.data or "").split(":")
+    order = _customer_review_order(callback, parts[2], parts[3]) if len(parts) == 5 else None
+    if not order or not parts[4].isdigit():
+        return await callback.answer("Файл недоступен.", show_alert=True)
+    index = int(parts[4]); rows = store.submissions_for_order(order.id)
+    latest = rows[-1] if rows else None
+    files = (latest or {}).get("files") or []
+    if not latest or latest.get("status") != "accepted" or index not in (latest.get("customer_delivered_indices") or []) or index >= len(files) or not files[index].get("file_id"):
+        return await callback.answer("Файл недоступен.", show_alert=True)
+    item = files[index]
+    try:
+        if item.get("kind") == "photo":
+            await callback.bot.send_photo(callback.from_user.id, item["file_id"])
+        else:
+            await callback.bot.send_document(callback.from_user.id, item["file_id"])
+    except Exception:
+        log.exception("Customer work file delivery failed for order %s", order.id[:8])
+        return await callback.answer("Не удалось получить файл. Попробуйте ещё раз или напишите менеджеру.", show_alert=True)
+    if not _customer_review_order(callback, parts[2], parts[3]):
+        return await callback.answer("Статус заказа изменился. Откройте актуальную карточку.", show_alert=True)
+    order.review_opened_token = parts[3]
+    store.save()
+    from bot.customer_acceptance import acceptance_keyboard
+    await callback.answer("Файл отправлен")
+    await callback.message.answer("Проверьте файл. Когда закончите проверку, выберите действие ниже. Остальные файлы доступны по кнопке «Открыть файлы работы».", reply_markup=acceptance_keyboard(order, store))
+
+
 @router.callback_query(F.data.startswith("cust:acceptwork:"))
 async def customer_accept_work(callback: CallbackQuery) -> None:
     if not _deny_unless_customer(callback):
@@ -2124,6 +2186,9 @@ async def customer_accept_work(callback: CallbackQuery) -> None:
     order = store.find_order_by_id_prefix(parts[2]) if len(parts) == 4 else None
     if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered" or any(d.get("status") == "open" for d in order.disputes) or not order.review_delivery_token or parts[3] != order.review_delivery_token:
         await callback.answer("Приёмка недоступна.", show_alert=True)
+        return
+    if order.review_opened_token != order.review_delivery_token:
+        await callback.answer("Сначала откройте файлы работы.", show_alert=True)
         return
     from bot.storage import utc_now_iso
     order.customer_accepted_at = utc_now_iso()
@@ -2134,6 +2199,11 @@ async def customer_accept_work(callback: CallbackQuery) -> None:
         return
     await callback.answer("Работа принята")
     await callback.message.answer("✅ Работа принята. Спасибо! Заказ будет завершён после расчёта с исполнителем.")
+    if not store.get_customer_active_dialog(callback.from_user.id):
+        try:
+            await refresh_customer_main_menu_keyboard(callback.bot, callback.from_user.id, callback.from_user.id, force=True)
+        except Exception:
+            log.exception("Customer menu refresh failed after acceptance")
     from bot.customer_acceptance import notify_close
     await notify_close(callback.bot, updated)
 
@@ -2146,6 +2216,9 @@ async def customer_request_revision(callback: CallbackQuery) -> None:
     order = store.find_order_by_id_prefix(parts[2]) if len(parts) == 4 else None
     if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered" or any(d.get("status") == "open" for d in order.disputes) or not order.review_delivery_token or parts[3] != order.review_delivery_token:
         await callback.answer("Запрос правок недоступен.", show_alert=True)
+        return
+    if order.review_opened_token != order.review_delivery_token:
+        await callback.answer("Сначала откройте файлы работы.", show_alert=True)
         return
     from bot.storage import utc_now_iso
     order.review_requested_at = utc_now_iso()
@@ -2160,5 +2233,10 @@ async def customer_request_revision(callback: CallbackQuery) -> None:
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💬 Написать менеджеру", callback_data=f"cust:chat:{order.application_id[:8]}")]])
     await callback.message.answer("✏️ Запрос правок зарегистрирован. Опишите менеджеру, что нужно исправить. Заказ не будет закрыт автоматически.", reply_markup=kb)
+    if not store.get_customer_active_dialog(callback.from_user.id):
+        try:
+            await refresh_customer_main_menu_keyboard(callback.bot, callback.from_user.id, callback.from_user.id, force=True)
+        except Exception:
+            log.exception("Customer menu refresh failed after revision request")
     from bot.executor_notify import retry_revision_notifications
     await retry_revision_notifications(callback.bot)

@@ -23,6 +23,9 @@ class Bot:
     async def send_message(self, uid, text, **kwargs):
         if self.fail: raise RuntimeError('offline')
         self.sent.append((uid,text))
+    async def send_document(self, uid, file_id):
+        if self.fail: raise RuntimeError('offline')
+        self.sent.append((uid,file_id))
 
 async def main():
     with tempfile.TemporaryDirectory() as tmp:
@@ -39,6 +42,16 @@ async def main():
         old_token=order.review_delivery_token
         assert old_token in acceptance_keyboard(order, st).inline_keyboard[0][0].callback_data
         bot=Bot()
+        blocked=Callback(f'cust:revwork:order:{old_token}',bot)
+        await customer.customer_request_revision(blocked)
+        assert order.status=='delivered' and 'Сначала' in blocked.responses[-1]
+        bot.fail=False
+        unauthorized=Callback(f'cust:workfile:order:{old_token}:0',bot); unauthorized.from_user=SimpleNamespace(id=9)
+        await customer.customer_work_file(unauthorized)
+        assert order.review_opened_token is None
+        await customer.customer_work_file(Callback(f'cust:workfile:order:{old_token}:0',bot))
+        assert order.review_opened_token==old_token
+        bot.sent.clear(); bot.fail=True
         await customer.customer_request_revision(Callback(f'cust:revwork:order:{old_token}',bot))
         assert order.status=='in_progress' and len(order.revision_events)==1
         assert order.revision_events[0]['manager_pending'] and order.revision_events[0]['executor_pending']
@@ -52,6 +65,9 @@ async def main():
         legacy=Callback('cust:acceptwork:order',bot); await customer.customer_accept_work(legacy)
         assert order.status=='delivered'
         fresh=Callback(f'cust:acceptwork:order:{order.review_delivery_token}',bot)
+        await customer.customer_accept_work(fresh)
+        assert order.status=='delivered' and 'Сначала' in fresh.responses[-1]
+        await customer.customer_work_file(Callback(f'cust:workfile:order:{order.review_delivery_token}:0',bot))
         # Avoid external delivery from the payout notifier while exercising the callback.
         import bot.customer_acceptance as acceptance
         async def no_notice(*args): pass

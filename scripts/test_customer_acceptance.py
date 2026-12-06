@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import bot.storage as storage
 import bot.customer_dialogue as dialogue
 import bot.customer_apps_list as apps_list
+import bot.menu_kb as menu_kb
 from bot.keyboards import customer_app_list_label
 from bot.customer_acceptance import send_acceptance_notice, process_acceptances
 
@@ -16,7 +17,8 @@ async def main():
         storage.DATA_DIR = Path(tmp)
         storage.DATA_FILE = Path(tmp) / 'store.json'
         st = storage.MemoryStore()
-        storage.store = st; dialogue.store = st; apps_list.store = st
+        storage.store = st; dialogue.store = st; apps_list.store = st; menu_kb.store = st
+        st.roles[1] = 'customer'
         app = storage.ApplicationDraft(id='app', customer_telegram_id=1, status='in_progress', topic='Тест')
         st.applications['app'] = app
         order = storage.OrderDraft(id='order', application_id='app', customer_telegram_id=1,
@@ -33,9 +35,14 @@ async def main():
         assert st.advance_order('order', action='deliver_accepted')[0]
         assert 'требуется ваша проверка' in dialogue.customer_application_screen('app')
         buttons = [b for row in dialogue.customer_app_kb('app').inline_keyboard for b in row]
-        assert [b.text for b in buttons[:2]] == ['✅ Принять работу', '✏️ Отправить на доработку']
-        assert all(order.review_delivery_token in b.callback_data for b in buttons[:2])
+        assert buttons[0].text == '📂 Открыть файлы работы'
+        assert not any(b.callback_data.startswith('cust:acceptwork:') for b in buttons)
+        order.review_opened_token = order.review_delivery_token
+        buttons = [b for row in dialogue.customer_app_kb('app').inline_keyboard for b in row]
+        assert [b.text for b in buttons[:3]] == ['📂 Открыть файлы работы', '✅ Принять работу', '✏️ Отправить на доработку']
+        assert all(order.review_delivery_token in b.callback_data for b in buttons[:3])
         assert 'проверить работу' in customer_app_list_label(app)
+        assert '🔴' in menu_kb.main_menu_for_user(1).keyboard[0][1].text
         order.disputes.append({'status':'open'})
         assert 'открыт спор' in dialogue.customer_application_screen('app')
         assert not any(b.callback_data.startswith(('cust:acceptwork:', 'cust:revwork:')) for row in dialogue.customer_app_kb('app').inline_keyboard for b in row)
