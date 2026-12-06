@@ -60,6 +60,8 @@ async def reminder_loop(bot: Bot) -> None:
     while True:
         try:
             await send_due_reminders(bot)
+            from bot.lifecycle import run_lifecycle_tick
+            await run_lifecycle_tick(bot)
             from bot.customer_acceptance import process_acceptances
             await process_acceptances(bot)
             from bot.customer_disputes import notify_disputes, notify_dispute_resolutions

@@ -22,6 +22,7 @@ ORDER_STATUS_RU = {
     "quality_accepted": "работа принята менеджером",
     "delivered": "выдан",
     "payout_pending": "совершить оплату исполнителю",
+    "refund_pending": "возврат оплаты заказчику",
     "closed": "закрыт",
     "cancelled": "отменён",
 }

@@ -11,6 +11,8 @@ TASK_LABEL = {
     "assignment_sla": "исполнитель",
     "matching": "подбор",
     "order_message": "сообщение",
+    "cancel_request": "отмена",
+    "refund": "возврат",
 }
 
 OPEN_STATUSES = frozenset({"queued", "claimed"})

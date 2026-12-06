@@ -54,3 +54,9 @@ class EditApplication(StatesGroup):
     description = State()
     work_type = State()
     parts_count = State()
+
+
+class CancelRequest(StatesGroup):
+    """Заказчик описывает причину отмены оплаченного заказа."""
+
+    reason = State()

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -49,6 +50,7 @@ class ApplicationDraft:
     quoted_at: str | None = None
     payment_reject_note: str | None = None
     payment_reject_history: list[dict[str, Any]] = field(default_factory=list)
+    reminder_flags: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -87,6 +89,8 @@ class OrderDraft:
     reassignment_updates: list[dict[str, Any]] = field(default_factory=list)
     previous_executor_ids: list[int] = field(default_factory=list)
     assignment_version: int = 0
+    cancel_request: dict[str, Any] | None = None
+    refund: dict[str, Any] | None = None
 
 
 @dataclass
@@ -356,7 +360,9 @@ class MemoryStore:
             "work_submissions": self.work_submissions,
             "executor_submission_drafts": self.executor_submission_drafts,
         }
-        DATA_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp = DATA_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, DATA_FILE)
 
     def get_role(self, user_id: int) -> str | None:
         return self.roles.get(user_id)
@@ -1001,6 +1007,7 @@ class MemoryStore:
             manager_telegram_id=manager_id,
             created_at=utc_now_iso(),
         )
+        order.deadline_at = self._default_order_deadline(app)
         self.orders[order.id] = order
         task = self._create_work_task(
             "assignment_sla",
@@ -1161,6 +1168,7 @@ class MemoryStore:
             for o in self.orders.values()
             if o.executor_telegram_id == eid
             and o.status not in self._TERMINAL_ORDER_STATUSES
+            and o.status != "refund_pending"
         ]
         rows.sort(key=lambda x: x.created_at or "")
         return rows
@@ -2151,6 +2159,195 @@ class MemoryStore:
         self.complete_tasks(app_id, task_types={"quote"})
         self.save()
         return app
+
+    # --- Отмена и возврат после оплаты -------------------------------------
+
+    _ORDER_MAY_CANCEL_PAID = frozenset(
+        {"awaiting_executor", "in_progress", "reassignment_pending", "quality_review"}
+    )
+
+    @staticmethod
+    def _default_order_deadline(app: "ApplicationDraft") -> str | None:
+        """Срок заказа по умолчанию: срок заказчика минус сутки запаса."""
+        raw = app.customer_deadline_at
+        if not raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except (ValueError, TypeError):
+            return None
+        if dt.tzinfo is None:
+            return None
+        dt = dt.astimezone(timezone.utc)
+        internal = dt - timedelta(days=1)
+        if internal > datetime.now(timezone.utc) + timedelta(hours=12):
+            return internal.isoformat()
+        return dt.isoformat()
+
+    def request_order_cancel(
+        self, order_id: str, customer_id: int, reason: str
+    ) -> tuple[OrderDraft | None, str | None]:
+        """Заказчик просит отменить оплаченный заказ; решает менеджер."""
+        order = self.orders.get(order_id)
+        if not order or order.customer_telegram_id != int(customer_id):
+            return None, "Заказ не найден"
+        if order.status not in self._ORDER_MAY_CANCEL_PAID:
+            return None, "На этом этапе отмена недоступна — напишите менеджеру."
+        if any(d.get("status") == "open" for d in order.disputes):
+            return None, "По заказу открыт спор — решение примет менеджер."
+        if order.cancel_request and order.cancel_request.get("status") == "pending":
+            return None, "Запрос на отмену уже отправлен менеджеру."
+        reason = (reason or "").strip()
+        if len(reason) < 5:
+            return None, "Опишите причину подробнее (минимум 5 символов)."
+        order.cancel_request = {
+            "status": "pending",
+            "reason": reason[:1000],
+            "at": utc_now_iso(),
+            "manager_notified": False,
+        }
+        task = self._create_work_task(
+            "cancel_request",
+            "order",
+            order.id,
+            priority=25,
+            preview=f"Запрос на отмену: {reason[:80]}",
+            save=False,
+        )
+        if order.manager_telegram_id:
+            task.status = "claimed"
+            task.claimed_by = order.manager_telegram_id
+            task.updated_at = utc_now_iso()
+        self.save()
+        return order, None
+
+    def decline_cancel_request(
+        self, order_id: str, manager_id: int, note: str = ""
+    ) -> tuple[OrderDraft | None, str | None]:
+        order = self.orders.get(order_id)
+        allowed, tip = self.manager_may_act_on_order(order_id, manager_id)
+        if not order or not allowed:
+            return None, tip or "Заказ не найден"
+        req = order.cancel_request
+        if not req or req.get("status") != "pending":
+            return None, "Нет активного запроса на отмену"
+        req.update(
+            status="declined",
+            decided_at=utc_now_iso(),
+            decided_by=manager_id,
+            note=(note or "").strip()[:500],
+            customer_notified=False,
+        )
+        self.complete_tasks(order_id, task_types={"cancel_request"})
+        self.save()
+        return order, None
+
+    def cancel_paid_order(
+        self,
+        order_id: str,
+        manager_id: int,
+        *,
+        reason: str,
+        refund_rub: int | None = None,
+    ) -> tuple[OrderDraft | None, str | None]:
+        """Отмена оплаченного заказа → статус refund_pending (ждёт возврата денег)."""
+        order = self.orders.get(order_id)
+        allowed, tip = self.manager_may_act_on_order(order_id, manager_id)
+        if not order or not allowed:
+            return None, tip or "Заказ не найден"
+        if order.status not in self._ORDER_MAY_CANCEL_PAID:
+            return None, "На этом этапе заказ отменить нельзя"
+        reason = (reason or "").strip()
+        if len(reason) < 3:
+            return None, "Укажите причину отмены"
+        app = self.applications.get(order.application_id)
+        amount = refund_rub if refund_rub is not None else (app.price_rub if app else None)
+        if amount is not None and amount < 0:
+            return None, "Сумма возврата не может быть отрицательной"
+        now = utc_now_iso()
+        executor_id = order.executor_telegram_id
+        for o in self.executor_offers:
+            if o.get("order_id") == order.id and o.get("status") == "pending":
+                o["status"] = "expired"
+                o["responded_at"] = now
+        if order.cancel_request and order.cancel_request.get("status") == "pending":
+            order.cancel_request.update(
+                status="approved", decided_at=now, decided_by=manager_id,
+                customer_notified=False,
+            )
+        order.refund = {
+            "status": "pending",
+            "reason": reason[:1000],
+            "amount_rub": amount,
+            "requested_by": manager_id,
+            "at": now,
+            "customer_notified": False,
+            "executor_id": executor_id,
+            "executor_notified": executor_id is None,
+        }
+        order.status = "refund_pending"
+        self.cancel_tasks_for_entity(order_id)
+        task = self._create_work_task(
+            "refund",
+            "order",
+            order.id,
+            priority=30,
+            preview=f"Вернуть оплату: {amount if amount is not None else '?'} ₽",
+            save=False,
+        )
+        task.status = "claimed"
+        task.claimed_by = manager_id
+        task.updated_at = now
+        self.save()
+        return order, None
+
+    def complete_refund(
+        self, order_id: str, manager_id: int, note: str = ""
+    ) -> tuple[OrderDraft | None, str | None]:
+        order = self.orders.get(order_id)
+        allowed, tip = self.manager_may_act_on_order(order_id, manager_id)
+        if not order or not allowed:
+            return None, tip or "Заказ не найден"
+        if order.status != "refund_pending" or not order.refund:
+            return None, "Возврат не запрошен"
+        now = utc_now_iso()
+        order.refund.update(
+            status="paid",
+            paid_at=now,
+            paid_by=manager_id,
+            note=(note or "").strip()[:500],
+            customer_done_notified=False,
+        )
+        order.status = "cancelled"
+        self.cancel_tasks_for_entity(order_id)
+        app = self.applications.get(order.application_id)
+        if app and app.status not in self._TERMINAL_APP_STATUSES:
+            app.status = "cancelled"
+            self.cancel_tasks_for_entity(app.id)
+        self.save()
+        return order, None
+
+    def resend_offers(
+        self, order_id: str, manager_id: int
+    ) -> tuple[list[dict], str | None]:
+        """Повторить рассылку: снять старые отказы и просрочки, разослать заново."""
+        order = self.orders.get(order_id)
+        allowed, tip = self.manager_may_act_on_order(order_id, manager_id)
+        if not order or not allowed:
+            return [], tip or "Заказ не найден"
+        if order.status != "awaiting_executor":
+            return [], "Заказ уже не ждёт исполнителя"
+        for o in self.executor_offers:
+            if o.get("order_id") == order.id and o.get("status") in ("rejected", "expired"):
+                o["status"] = "archived"
+        order.reminder_flags.pop("offers_stuck", None)
+        from bot.executor_offers import create_offers_for_order
+
+        created = create_offers_for_order(self, order.id)
+        self.save()
+        if not created:
+            return [], "Некого оповестить: проверьте EXECUTOR_TELEGRAM_IDS и роли исполнителей"
+        return created, None
 
 
 store = MemoryStore()
