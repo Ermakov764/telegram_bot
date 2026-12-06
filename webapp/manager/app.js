@@ -5171,16 +5171,16 @@ async function loadWorkReview() {
     title.textContent = `Версия ${row.version} · ${labels[row.status] || row.status} · ${formatTime(row.submitted_at)} · файлов: ${(row.files || []).length}`; section.append(title);
     if (row.comment) { const p = document.createElement("p"); p.textContent = `Комментарий исполнителя: ${row.comment}`; section.append(p); }
     const canDeliver = row.status === "accepted" && row.id === data.submissions.at(-1)?.id && data.status === "quality_accepted";
+    let selectAll = null;
     if (canDeliver && (row.files || []).some((_, index) => !(row.customer_delivered_indices || []).includes(index))) {
       const all = document.createElement("label"); all.className = "work-select-all";
-      const check = document.createElement("input"); check.type = "checkbox";
-      check.addEventListener("change", () => section.querySelectorAll("input[data-work-index]").forEach(el => { el.checked = check.checked; }));
-      all.append(check, document.createTextNode(" Выбрать все ещё не переданные файлы")); section.append(all);
+      selectAll = document.createElement("input"); selectAll.type = "checkbox"; selectAll.checked = true;
+      all.append(selectAll, document.createTextNode(" Все файлы для передачи")); section.append(all);
     }
     (row.files || []).forEach((item, index) => {
       const line = document.createElement("div"); line.className = "work-file-row";
       const delivered = (row.customer_delivered_indices || []).includes(index);
-      if (canDeliver && !delivered) { const choice = document.createElement("input"); choice.type = "checkbox"; choice.dataset.workIndex = index; choice.setAttribute("aria-label", `Передать файл ${index + 1}: ${item.name || "файл"} заказчику`); line.append(choice); }
+      if (canDeliver && !delivered) { const choice = document.createElement("input"); choice.type = "checkbox"; choice.checked = true; choice.dataset.workIndex = index; choice.setAttribute("aria-label", `Передать файл ${index + 1}: ${item.name || "файл"} заказчику`); line.append(choice); }
       const b = document.createElement("button"); b.type = "button"; b.className = "executor-chat-file";
       const size = item.size ? ` · ${(item.size / 1048576).toFixed(2)} МБ` : "";
       b.textContent = `📎 ${index + 1}. ${item.name || "Файл"}${size}${delivered ? " · передан заказчику" : ""} · Просмотреть`;
@@ -5188,8 +5188,20 @@ async function loadWorkReview() {
       b.addEventListener("click", () => { $("#workReviewDialog").appendChild($("#fileLightbox")); openFileViewer(meta).catch(showActionError); }); line.append(b); section.append(line);
     });
     if (row.review_comment) { const p = document.createElement("p"); p.textContent = `Комментарий менеджера: ${row.review_comment}`; section.append(p); }
-    if (canDeliver) {
-      const send = document.createElement("button"); send.type = "button"; send.className = "pill-btn"; send.textContent = "Передать выбранные файлы заказчику";
+    if (canDeliver && selectAll) {
+      const help = document.createElement("p"); help.className = "work-delivery-help"; help.textContent = "Файлы выбраны. Снимите отметки с тех, которые пока не нужно отправлять."; section.append(help);
+      const send = document.createElement("button"); send.type = "button"; send.className = "pill-btn";
+      const updateSelection = () => {
+        const choices = [...section.querySelectorAll("input[data-work-index]")];
+        const count = choices.filter(el => el.checked).length;
+        selectAll.checked = count === choices.length;
+        selectAll.indeterminate = count > 0 && count < choices.length;
+        send.disabled = count === 0;
+        send.textContent = count ? `Передать заказчику (${count})` : "Выберите файлы для передачи";
+      };
+      selectAll.addEventListener("change", () => { section.querySelectorAll("input[data-work-index]").forEach(el => { el.checked = selectAll.checked; }); updateSelection(); });
+      section.querySelectorAll("input[data-work-index]").forEach(el => el.addEventListener("change", updateSelection));
+      updateSelection();
       send.addEventListener("click", async () => {
         const indices = [...section.querySelectorAll("input[data-work-index]:checked")].map(el => Number(el.dataset.workIndex));
         if (!indices.length) { toast("Выберите файлы"); return; }
@@ -5197,6 +5209,8 @@ async function loadWorkReview() {
         send.disabled = true;
         try { const result = await api(`/api/manager/orders/${orderId}/work-submissions/deliver`, {method: "POST", body: JSON.stringify({submission_id: row.id, indices})}); toast(result.failed.length ? `Передано: ${result.sent.length}; не удалось: ${result.failed.length}` : `Передано файлов: ${result.sent.length}`); await loadWorkReview(); } catch (e) { showActionError(e); send.disabled = false; }
       }); section.append(send);
+    } else if (canDeliver) {
+      const done = document.createElement("p"); done.className = "work-delivery-help"; done.textContent = "Все файлы этой версии переданы заказчику. Теперь запросите приёмку."; section.append(done);
     }
     container.append(section);
   }
