@@ -4,16 +4,25 @@ import logging
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from bot.storage import store
+from uuid import uuid4
 
 log = logging.getLogger(__name__)
 REVIEW_DAYS = {'lab': 3, 'practice': 3, 'formatting': 3, 'article_rinc': 3,
                'coursework': 7, 'thesis_higher': 10, 'thesis_spo': 10}
 
 
-def acceptance_keyboard(order):
+def ensure_delivery_token(order, st=store):
+    if not order.review_delivery_token:
+        order.review_delivery_token = uuid4().hex[:8]
+        st.save()
+    return order.review_delivery_token
+
+
+def acceptance_keyboard(order, st=store):
+    token = ensure_delivery_token(order, st)
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text='✅ Принять работу', callback_data=f'cust:acceptwork:{order.id[:8]}'),
-        InlineKeyboardButton(text='✏️ Нужны правки', callback_data=f'cust:revwork:{order.id[:8]}'),
+        InlineKeyboardButton(text='✅ Принять работу', callback_data=f'cust:acceptwork:{order.id[:8]}:{token}'),
+        InlineKeyboardButton(text='✏️ Нужны правки', callback_data=f'cust:revwork:{order.id[:8]}:{token}'),
     ]])
 
 
@@ -29,7 +38,7 @@ async def send_acceptance_notice(bot, order, st=store):
             'Если нужны правки, нажмите кнопку и сообщите менеджеру подробности. '
             'Если ответа не будет, после окончания срока начнётся расчёт с исполнителем.')
     try:
-        await bot.send_message(order.customer_telegram_id, text, reply_markup=acceptance_keyboard(order))
+        await bot.send_message(order.customer_telegram_id, text, reply_markup=acceptance_keyboard(order, st))
     except Exception:
         log.exception('Acceptance notice failed for order %s', order.id)
         return

@@ -1982,8 +1982,9 @@ async def customer_private_attachment_hint(message: Message) -> None:
 async def customer_accept_work(callback: CallbackQuery) -> None:
     if not _deny_unless_customer(callback):
         return
-    order = store.find_order_by_id_prefix((callback.data or "").split(":")[-1])
-    if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered":
+    parts = (callback.data or "").split(":")
+    order = store.find_order_by_id_prefix(parts[2]) if len(parts) == 4 else None
+    if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered" or not order.review_delivery_token or parts[3] != order.review_delivery_token:
         await callback.answer("Приёмка недоступна.", show_alert=True)
         return
     from bot.storage import utc_now_iso
@@ -2003,12 +2004,15 @@ async def customer_accept_work(callback: CallbackQuery) -> None:
 async def customer_request_revision(callback: CallbackQuery) -> None:
     if not _deny_unless_customer(callback):
         return
-    order = store.find_order_by_id_prefix((callback.data or "").split(":")[-1])
-    if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered":
+    parts = (callback.data or "").split(":")
+    order = store.find_order_by_id_prefix(parts[2]) if len(parts) == 4 else None
+    if not order or order.customer_telegram_id != callback.from_user.id or order.status != "delivered" or not order.review_delivery_token or parts[3] != order.review_delivery_token:
         await callback.answer("Запрос правок недоступен.", show_alert=True)
         return
     from bot.storage import utc_now_iso
     order.review_requested_at = utc_now_iso()
+    from uuid import uuid4
+    order.revision_events.append({"id": uuid4().hex[:8], "at": order.review_requested_at, "manager_pending": bool(order.manager_telegram_id), "executor_pending": bool(order.executor_telegram_id)})
     order.review_deadline_at = None
     order.review_notice_pending = False
     order.status = "in_progress"
@@ -2018,8 +2022,5 @@ async def customer_request_revision(callback: CallbackQuery) -> None:
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💬 Написать менеджеру", callback_data=f"cust:chat:{order.application_id[:8]}")]])
     await callback.message.answer("✏️ Запрос правок зарегистрирован. Опишите менеджеру, что нужно исправить. Заказ не будет закрыт автоматически.", reply_markup=kb)
-    if order.manager_telegram_id:
-        try:
-            await callback.bot.send_message(order.manager_telegram_id, f"✏️ Заказчик запросил правки по заказу <code>{order.id[:8]}</code>. Свяжитесь с заказчиком и исполнителем.")
-        except Exception:
-            log.exception("Customer revision notice failed")
+    from bot.executor_notify import retry_revision_notifications
+    await retry_revision_notifications(callback.bot)

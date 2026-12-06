@@ -23,6 +23,7 @@ async def main():
                 if self.fail: raise RuntimeError('offline')
                 self.sent.append(uid)
         bot = Bot()
+        st.work_submissions.append({'id':'version1', 'order_id':'order', 'status':'accepted', 'files':[{'file_id':'f'}], 'customer_delivered_indices':[0]})
         assert st.advance_order('order', action='deliver_accepted')[0]
         assert st.terminalize_order('order', status='closed')[0] is None
         await send_acceptance_notice(bot, order, st)

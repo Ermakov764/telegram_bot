@@ -23,6 +23,8 @@ def order_action_hint(
     if order.status == "quality_review" and can_act:
         return ORDER_ATTENTION_LABEL["quality"]
     if order.status == "in_progress" and can_act:
+        if order.review_requested_at:
+            return "Заказчик запросил правки — уточните детали и сообщите исполнителю"
         return "Ожидается работа исполнителя" if order.executor_telegram_id else "Отправить на проверку"
     if order.status == "delivered" and can_act:
         return "Ожидается приёмка заказчика или окончание срока правок"
@@ -75,7 +77,7 @@ def manager_order_attention_entries(
         elif order.status == "quality_review":
             add(order, 95, "quality")
         elif order.status == "in_progress":
-            add(order, 60, "in_progress")
+            add(order, 100 if order.review_requested_at else 60, "in_progress")
         elif order.status in ("delivered", "quality_accepted"):
             add(order, 50, "in_progress")
 

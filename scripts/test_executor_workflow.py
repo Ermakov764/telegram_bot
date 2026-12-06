@@ -38,6 +38,8 @@ async def main():
         assert st.review_executor_work(order.id, 2, "accept", "")[0]
         assert order.status == "quality_accepted" and second["status"] == "accepted"
         assert st.review_executor_work(order.id, 2, "accept", "")[0] is None
+        assert st.advance_order(order.id, action="deliver_accepted")[0] is None
+        second["customer_delivered_indices"] = [0]
         assert st.advance_order(order.id, action="deliver_accepted")[0]
         assert order.status == "delivered"
         st = storage.MemoryStore()

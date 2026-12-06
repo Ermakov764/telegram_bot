@@ -361,7 +361,8 @@ def customer_order_kb(order_id: str) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text=hist_label, callback_data=f"cust:hist:{p_app}:0")],
     ]
     if order.status == "delivered":
-        rows.insert(0, [InlineKeyboardButton(text="✅ Принять работу", callback_data=f"cust:acceptwork:{p_ord}"), InlineKeyboardButton(text="✏️ Нужны правки", callback_data=f"cust:revwork:{p_ord}")])
+        from bot.customer_acceptance import acceptance_keyboard
+        rows.insert(0, acceptance_keyboard(order).inline_keyboard[0])
     if order.status not in store._TERMINAL_ORDER_STATUSES:
         rows.insert(
             0,

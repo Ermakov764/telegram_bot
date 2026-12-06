@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import asyncio
 from uuid import uuid4
 
 from aiogram import Bot
@@ -92,9 +93,24 @@ def create_offers_for_order(st: MemoryStore, order_id: str) -> list[dict]:
     return created
 
 
+_offer_notify_lock = None
+
+
 async def notify_pending_offers(bot: Bot, offers: list[dict]) -> None:
+    global _offer_notify_lock
+    if _offer_notify_lock is None:
+        _offer_notify_lock = asyncio.Lock()
+    async with _offer_notify_lock:
+        await _notify_pending_offers_locked(bot, offers)
+
+
+async def _notify_pending_offers_locked(bot: Bot, offers: list[dict]) -> None:
     notified_ids: set[int] = set()
     for offer in offers:
+        saved = next((o for o in store.executor_offers if o.get("id") == offer.get("id")), None)
+        if not saved or saved.get("notified_at") or saved.get("status") != "pending":
+            continue
+        offer = saved
         order = store.orders.get(offer.get("order_id", ""))
         if not order or order.status != "awaiting_executor" or offer.get("status") != "pending":
             continue

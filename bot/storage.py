@@ -70,6 +70,8 @@ class OrderDraft:
     review_notice_pending: bool = False
     customer_accepted_at: str | None = None
     review_requested_at: str | None = None
+    review_delivery_token: str | None = None
+    revision_events: list[dict[str, Any]] = field(default_factory=list)
     executor_payout_kopecks: int | None = None
 
 
@@ -1309,8 +1311,16 @@ class MemoryStore:
         need, target = pair
         if order.status != need:
             return None, f"Нельзя сейчас: статус «{order.status}»"
+        if target == "delivered":
+            submissions = self.submissions_for_order(order_id)
+            latest = submissions[-1] if submissions else None
+            delivered = set((latest or {}).get("customer_delivered_indices") or [])
+            files = (latest or {}).get("files") or []
+            if not latest or latest.get("status") != "accepted" or not any(isinstance(i, int) and 0 <= i < len(files) for i in delivered):
+                return None, "Сначала примите последнюю версию работы и передайте хотя бы один её файл заказчику в разделе «Работа исполнителя»."
         order.status = target
         if target == "delivered":
+            order.review_delivery_token = uuid4().hex[:8]
             order.review_deadline_at = None
             order.review_requested_at = None
             order.review_notice_pending = True

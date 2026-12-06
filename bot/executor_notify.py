@@ -137,12 +137,42 @@ async def _retry_work_notifications_locked(bot: Bot, *, data_store=None) -> None
                 log.exception("Review notification failed")
 
 
+_revision_notification_lock = None
+
+
+async def retry_revision_notifications(bot: Bot, *, data_store=None) -> None:
+    import asyncio
+    global _revision_notification_lock
+    if _revision_notification_lock is None:
+        _revision_notification_lock = asyncio.Lock()
+    st = data_store or store
+    async with _revision_notification_lock:
+        for order in list(st.orders.values()):
+            for event in order.revision_events:
+                for key, uid, text in (
+                    ("manager_pending", order.manager_telegram_id, f"✏️ Заказчик запросил правки по заказу <code>{escape_html(order.id[:8])}</code>. Уточните детали у заказчика и передайте их исполнителю."),
+                    ("executor_pending", order.executor_telegram_id, f"✏️ По заказу <code>{escape_html(order.id[:8])}</code> запрошены правки. Менеджер уточнит детали в переписке."),
+                ):
+                    if not event.get(key) or not uid:
+                        continue
+                    keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📂 Открыть заказ", callback_data=f"exec:order:{order.id}")]]) if key == "executor_pending" else None
+                    try:
+                        await bot.send_message(uid, text, reply_markup=keyboard)
+                        event[key] = False
+                        st.save()
+                    except Exception:
+                        log.exception("Customer revision notification failed")
+
+
 async def notification_retry_loop(bot: Bot) -> None:
     import asyncio
     while True:
         try:
             await retry_manager_notifications(bot)
             await retry_work_notifications(bot)
+            await retry_revision_notifications(bot)
+            from bot.executor_offers import notify_pending_offers
+            await notify_pending_offers(bot, [row for row in store.executor_offers if row.get("status") == "pending" and not row.get("notified_at")])
             executor_ids = {o.executor_telegram_id for o in store.orders.values() if o.executor_telegram_id}
             for executor_id in executor_ids:
                 await notify_executor_messages(bot, executor_id)
