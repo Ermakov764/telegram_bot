@@ -24,10 +24,10 @@ with tempfile.TemporaryDirectory() as tmp:
     pending=[o for o in st.executor_offers if o.get('status')=='pending']
     assert len(pending)==1 and pending[0]['executor_telegram_id']==4
     assert st.accept_executor_offer(pending[0]['id'],executor_id=4)[0]
-    assert st.executor_conversation_for('order',4)==[]
+    assert [r['sender'] for r in st.executor_conversation_for('order',4)]==['system']
     st.add_executor_message('order','manager',2,'новый чат')
-    assert [r['text'] for r in st.executor_conversation_for('order',4)]==['новый чат']
+    assert [r['text'] for r in st.executor_conversation_for('order',4) if r['sender']=='manager']==['новый чат']
     assert st.executor_conversation_for('order',3)==[]
-    assert len(st.executor_conversation('order'))==2
+    assert len(st.executor_conversation('order'))==3
     loaded=storage.MemoryStore(); assert loaded.executor_paused==[5] and loaded.orders['order'].assignment_version==1
 print('OK: pause, reassignment, offer eligibility and chat isolation')

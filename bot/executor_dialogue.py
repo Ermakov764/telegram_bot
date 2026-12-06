@@ -15,7 +15,7 @@ def history_page(order, rows: list[dict], page: int):
     lines = [f"📜 <b>Переписка · заказ {escape_html(order.id[:8])}</b>", f"Страница {page + 1}/{pages} · сообщений: {len(rows)}"]
     by_id = {r.get("id"): r for r in rows}
     for row in chunk:
-        sender = "Менеджер" if row.get("sender") == "manager" else "Вы"
+        sender = {"manager": "Менеджер", "system": "Событие"}.get(row.get("sender"), "Вы")
         text = (row.get("text") or "").strip()
         if len(text) > 400:
             text = text[:397] + "…"

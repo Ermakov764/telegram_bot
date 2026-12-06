@@ -113,17 +113,11 @@ async def _retry_work_notifications_locked(bot: Bot, *, data_store=None) -> None
         if not order:
             continue
         if row.get("manager_notice_pending") and order.manager_telegram_id:
-            names = "\n".join("• " + escape_html((item.get("name") or "Файл")[:40]) for item in row.get("files", [])[:10])
-            comment = escape_html((row.get("comment") or "")[:200])
-            text = f"📥 Исполнитель сдал работу · заказ <code>{escape_html(order.id[:8])}</code>\nВерсия {row.get('version')} · файлов: {len(row.get('files', []))}\n{names}" + (f"\nКомментарий: {comment}" if comment else "")
-            url = (settings.webapp_public_url or "").strip()
-            kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📱 Открыть панель", web_app=WebAppInfo(url=url))]]) if url.startswith("https://") else None
-            try:
-                await bot.send_message(order.manager_telegram_id, text, reply_markup=kb)
+            if order.manager_telegram_id == row.get("executor_id"):
                 row["manager_notice_pending"] = False
                 st.save()
-            except Exception:
-                log.exception("Submission notification failed")
+            else:
+                await _send_submission_manager_notice(bot, st, order, row, settings, WebAppInfo)
         if row.get("executor_review_notice_pending") and row.get("executor_id"):
             label = "принята менеджером" if row.get("status") == "accepted" else "возвращена на доработку"
             comment = escape_html((row.get("review_comment") or "")[:500])
@@ -133,8 +127,24 @@ async def _retry_work_notifications_locked(bot: Bot, *, data_store=None) -> None
                 await bot.send_message(row["executor_id"], text, reply_markup=kb)
                 row["executor_review_notice_pending"] = False
                 st.save()
+                if st is store:
+                    await refresh_executor_menu(bot, row["executor_id"])
             except Exception:
                 log.exception("Review notification failed")
+
+
+async def _send_submission_manager_notice(bot, st, order, row, settings, WebAppInfo):
+    names = "\n".join("• " + escape_html((item.get("name") or "Файл")[:40]) for item in row.get("files", [])[:10])
+    comment = escape_html((row.get("comment") or "")[:200])
+    text = f"📥 Исполнитель сдал работу · заказ <code>{escape_html(order.id[:8])}</code>\nВерсия {row.get('version')} · файлов: {len(row.get('files', []))}\n{names}" + (f"\nКомментарий: {comment}" if comment else "")
+    url = (settings.webapp_public_url or "").strip()
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📱 Открыть панель", web_app=WebAppInfo(url=url))]]) if url.startswith("https://") else None
+    try:
+        await bot.send_message(order.manager_telegram_id, text, reply_markup=kb)
+        row["manager_notice_pending"] = False
+        st.save()
+    except Exception:
+        log.exception("Submission notification failed")
 
 
 _revision_notification_lock = None

@@ -147,7 +147,7 @@ async def offer_callback(callback: CallbackQuery) -> None:
             await callback.answer(err or "Ошибка", show_alert=True)
             return
         await callback.answer("Заказ принят")
-        if order.manager_telegram_id:
+        if order.manager_telegram_id and order.manager_telegram_id != uid:
             try:
                 await callback.bot.send_message(order.manager_telegram_id, f"✅ Исполнитель принял заказ <code>{order.id[:8]}</code>. Заказ в работе. Откройте карточку заказа в панели.")
             except Exception:
@@ -269,6 +269,11 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
         buttons.append([InlineKeyboardButton(text="📤 Сдать работу", callback_data=f"exec:submit:{order.id}")])
     await callback.answer()
     await callback.message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    shown_events = {r["id"] for r in unread if r.get("sender") == "system" and r.get("id")}
+    if shown_events:
+        store.mark_executor_messages_read(callback.from_user.id, order.id, shown_events)
+        from bot.executor_notify import refresh_executor_menu
+        await refresh_executor_menu(callback.bot, callback.from_user.id)
 
 
 def _executor_material_entries(order, section: str) -> list[tuple[str, dict]]:
@@ -587,7 +592,7 @@ async def _show_executor_history(callback: CallbackQuery, order, page: int, *, e
         panel = await callback.message.edit_text(text, reply_markup=keyboard)
     else:
         panel = await callback.message.answer(text, reply_markup=keyboard)
-    shown = {r["id"] for r in rows if r.get("sender") == "manager" and r.get("id")}
+    shown = {r["id"] for r in rows if (r.get("sender") == "manager" or r.get("executor_attention")) and r.get("id")}
     store.mark_executor_messages_read(uid, order.id, shown)
     remaining = store.executor_unread_messages(uid, order.id)
     if not remaining and order.executor_notice_message_id:

@@ -45,6 +45,7 @@ async def main():
         await executor.submission_draft_action(stale,state)
         assert len(state.data['submission_files'])==1 and 'изменился' in stale.answers[-1].lower()
         row, error=st.submit_executor_work('order',3,files,'готово'); assert row and row['manager_notice_pending']
+        assert any(r['sender']=='system' and 'сдал работу' in r['text'] for r in st.executor_conversation('order'))
         class Bot:
             fail=True
             sent=[]
@@ -57,6 +58,10 @@ async def main():
         assert len(bot.sent)==1 and 'one.pdf' in bot.sent[0][1]
         st.manager_may_act_on_order=lambda oid, mid: (mid==2, 'denied')
         reviewed, error=st.review_executor_work('order',2,'accept','принято'); assert reviewed and reviewed['executor_review_notice_pending']
+        unread=st.executor_unread_messages(3,'order')
+        assert len(unread)==1 and 'принята' in unread[0]['text']
+        st.mark_executor_messages_read(3,'order',{unread[0]['id']})
+        assert not st.executor_unread_messages(3,'order')
         await retry_work_notifications(bot,data_store=st); assert bot.sent[-1][0]==3
         async def with_bot(fn): return await fn(bot)
         api._with_bot=with_bot

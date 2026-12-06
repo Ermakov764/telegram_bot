@@ -1057,7 +1057,7 @@ class MemoryStore:
         return [r for r in self.executor_conversation(order_id) if r.get("assignment_version", 0) == order.assignment_version]
 
     def executor_unread_messages(self, executor_id: int, order_id: str | None = None) -> list[dict]:
-        return [r for r in self.executor_messages if r.get("sender") == "manager" and not r.get("executor_read")
+        return [r for r in self.executor_messages if (r.get("sender") == "manager" or (r.get("sender") == "system" and r.get("executor_attention"))) and not r.get("executor_read")
                 and (order := self.orders.get(r.get("order_id", ""))) is not None
                 and order.executor_telegram_id == executor_id
                 and r.get("assignment_version", 0) == order.assignment_version
@@ -1104,6 +1104,7 @@ class MemoryStore:
         if not updated:
             self.work_submissions.remove(row)
             return None, err
+        self.add_executor_message(order_id, sender="system", sender_id=executor_id, text=f"Исполнитель сдал работу на проверку · версия {row['version']}", attachment=None)
         return row, None
 
     def review_executor_work(self, order_id: str, manager_id: int, decision: str, comment: str) -> tuple[dict | None, str | None]:
@@ -1129,6 +1130,9 @@ class MemoryStore:
             order.status = "in_progress"
             self.complete_tasks(order_id, task_types={"quality"})
             self.save()
+        event = self.add_executor_message(order_id, sender="system", sender_id=manager_id, text=(f"Работа принята · версия {row['version']}" if decision == "accept" else f"Работа возвращена на доработку · версия {row['version']}: {row['review_comment']}"), attachment=None)
+        event.update(executor_attention=True, executor_read=False, executor_notified=True)
+        self.save()
         return row, None
 
     def pending_offers_for_executor(self, executor_id: int) -> list[dict]:
@@ -1195,6 +1199,7 @@ class MemoryStore:
         order.status = "in_progress"
         order.executor_accepted_at = now
         order.executor_acceptance_seen = False
+        self.add_executor_message(order.id, sender="system", sender_id=executor_id, text="Исполнитель принял заказ. Работа началась.", attachment=None)
         self.complete_tasks(order.id, task_types={"matching", "assignment_sla"})
         self.save()
         return order, None

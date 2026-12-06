@@ -1452,6 +1452,7 @@ function mediaCaptionOnly(text) {
 }
 
 function isSystemMessage(m) {
+  if (m.is_system) return true;
   if (isExecutorPanel()) return false;
   return (
     m.is_system ||
@@ -2201,12 +2202,13 @@ function addPendingFiles(fileList) {
   if (input && !input.disabled) input.focus();
 }
 
+let composerSending = false;
 function syncComposer() {
   const app = selectedApp();
   const canChat = !!(selectedId && app?.can_act && !(isExecutorPanel() && app?.is_archived));
   const hasText = !!(input?.value.trim());
   const hasFile = pendingAttachments.length > 0;
-  if (btnSend) btnSend.disabled = !canChat || (!hasText && !hasFile);
+  if (btnSend) btnSend.disabled = composerSending || !canChat || (!hasText && !hasFile);
 }
 
 function hookMainButton() {
@@ -2395,7 +2397,7 @@ function renderAppList() {
     const foot = [];
     if (a.entity === "order" && a.executor_acceptance_unread) foot.push('<span class="badge badge--unread">Исполнитель принял заказ</span>');
     if (a.entity === "order" && a.executor_unread) foot.push(`<span class="badge badge--unread">Исполнитель: ${Number(a.executor_unread)} новых</span>`);
-    if (action) {
+    if (action && !(a.executor_acceptance_unread && action === "Исполнитель принял заказ")) {
       foot.push(`<span class="badge badge--action">${escapeHtml(action)}</span>`);
     }
     if (wait) {
@@ -3863,7 +3865,7 @@ async function loadMessages(appId, { scrollToEnd = true, force = false } = {}) {
     const msgBase = isOrderPanel() ? "/api/manager/orders" : "/api/manager/applications";
     const data = await api(executorMode ? `${msgBase}/${appId}/executor-chat` : `${msgBase}/${appId}/messages`);
     if (selectedId !== appId || executorMode !== isExecutorPanel()) return;
-    const msgs = executorMode ? (data.messages || []).map(m => ({who: m.sender === "executor" ? "client" : "manager", text: m.text || "", at: m.at, msg_id: m.id, reply_to_msg_id: m.reply_to_msg_id, media_group_id: m.media_group_id, file_id: m.attachment?.file_id, file_name: m.attachment?.name, content_kind: m.attachment?.kind === "photo" ? "photo" : m.attachment ? "file" : "text", content_url: m.attachment ? `/api/manager/orders/${appId}/executor-chat/files/${m.id}` : null})) : (data.messages || []);
+    const msgs = executorMode ? (data.messages || []).map(m => ({who: m.sender === "executor" ? "client" : "manager", is_system: m.sender === "system", text: m.text || "", at: m.at, msg_id: m.id, reply_to_msg_id: m.reply_to_msg_id, media_group_id: m.media_group_id, file_id: m.attachment?.file_id, file_name: m.attachment?.name, content_kind: m.attachment?.kind === "photo" ? "photo" : m.attachment ? "file" : "text", content_url: m.attachment ? `/api/manager/orders/${appId}/executor-chat/files/${m.id}` : null})) : (data.messages || []);
     if (executorMode) {
       const byId = new Map(msgs.map(m => [m.msg_id, m]));
       msgs.forEach(m => { if (m.reply_to_msg_id) m.reply_to = byId.get(m.reply_to_msg_id); });
@@ -3958,16 +3960,17 @@ async function postAction(path, body) {
 }
 
 async function sendAttachments(files, caption) {
-  if (!selectedId || !files?.length) return;
+  if (!selectedId || !files?.length || composerSending) return;
   const app = selectedApp();
   if (!app?.can_act) {
     toast(app?.act_tip || "Нет доступа к переписке");
     return;
   }
   const cap = (caption ?? input?.value?.trim() ?? "") || "";
+  if (isExecutorPanel() && cap.length > 900) { toast("Подпись к файлу — не более 900 символов"); return; }
+  composerSending = true; syncComposer();
   if (isExecutorPanel()) {
     const orderId = selectedId;
-    if (cap.length > 900) { toast("Подпись к файлу — не более 900 символов"); return; }
     const group = files.length > 1 && $("#attachGroup")?.checked;
     let sentCount = 0;
     if (btnSend) btnSend.disabled = true;
@@ -4002,7 +4005,7 @@ async function sendAttachments(files, caption) {
         lastMessagesKey = ""; await loadMessages(orderId, {force: true});
       }
       toast("Файлы отправлены исполнителю");
-    } catch (err) { if (sentCount) toast(`Отправлено: ${sentCount}. Остальные файлы сохранены для повторной отправки.`, 5000); else showActionError(err); } finally { syncComposer(); }
+    } catch (err) { if (sentCount) toast(`Отправлено: ${sentCount}. Остальные файлы сохранены для повторной отправки.`, 5000); else showActionError(err); } finally { composerSending = false; syncComposer(); }
     return;
   }
   const appId = chatAppId(app);
@@ -4053,12 +4056,13 @@ async function sendAttachments(files, caption) {
   } catch (err) {
     showActionError(err);
   } finally {
+    composerSending = false;
     syncComposer();
   }
 }
 
 async function sendMessage() {
-  if (!selectedId) return;
+  if (!selectedId || composerSending) return;
   const app = selectedApp();
   if (!app?.can_act) {
     toast(app?.act_tip || "Нет доступа к переписке");
@@ -4073,6 +4077,7 @@ async function sendMessage() {
     return;
   }
   if (!text) return;
+  composerSending = true;
   const orderId = selectedId;
   const executorMode = isExecutorPanel();
   input.value = "";
@@ -4097,6 +4102,7 @@ async function sendMessage() {
     if (selectedId === orderId && executorMode === isExecutorPanel()) { input.value = text; syncComposer(); }
     throw err;
   } finally {
+    composerSending = false; syncComposer();
     setBusy(false);
   }
 }
@@ -5161,10 +5167,9 @@ async function loadWorkReview() {
       if (row.status === "accepted" && row.id === data.submissions.at(-1)?.id && data.status === "quality_accepted" && !delivered) { const choice = document.createElement("input"); choice.type = "checkbox"; choice.dataset.workIndex = index; choice.setAttribute("aria-label", `Передать ${item.name || "файл"} заказчику`); line.append(choice); }
       const b = document.createElement("button"); b.type = "button"; b.className = "executor-chat-file";
       const size = item.size ? ` · ${(item.size / 1048576).toFixed(2)} МБ` : "";
-      const type = item.mime ? ` · ${item.mime}` : "";
-      b.textContent = `📎 ${item.name || "Файл"}${size}${type}${delivered ? " · передан" : ""}`;
+      b.textContent = `📎 ${item.name || "Файл"}${size}${delivered ? " · передан" : ""} · Просмотреть`;
       const meta = {name: item.name || "Файл", kind: item.kind, content_url: `/api/manager/orders/${orderId}/work-submissions/${row.id}/files/${index}`};
-      b.addEventListener("click", () => openFileViewer(meta).catch(showActionError)); line.append(b); section.append(line);
+      b.addEventListener("click", () => { $("#workReviewDialog").appendChild($("#fileLightbox")); openFileViewer(meta).catch(showActionError); }); line.append(b); section.append(line);
     });
     if (row.review_comment) { const p = document.createElement("p"); p.textContent = `Комментарий менеджера: ${row.review_comment}`; section.append(p); }
     if (row.status === "accepted" && row.id === data.submissions.at(-1)?.id && data.status === "quality_accepted") {
@@ -5187,7 +5192,7 @@ $("#btnWorkReview")?.addEventListener("click", async () => {
   try { await loadWorkReview(); } catch (e) { showActionError(e); }
 });
 $("#workReviewClose")?.addEventListener("click", () => $("#workReviewDialog").close());
-$("#workReviewDialog")?.addEventListener("close", () => { workReviewOrderId = null; });
+$("#workReviewDialog")?.addEventListener("close", () => { workReviewOrderId = null; closeFileLightbox(); document.body.appendChild($("#fileLightbox")); });
 async function reviewWork(decision) {
   const orderId = workReviewOrderId, comment = $("#workReviewComment").value.trim();
   if (!orderId) return;
@@ -5196,7 +5201,8 @@ async function reviewWork(decision) {
   try {
     const result = await api(`/api/manager/orders/${orderId}/work-submissions/review`, {method: "POST", body: JSON.stringify({decision, comment})});
     toast(result.executor_notified ? "Решение сохранено, исполнитель уведомлён" : "Решение сохранено; уведомление не доставлено");
-    if (orderId === workReviewOrderId) await loadWorkReview();
+    if (orderId === workReviewOrderId) $("#workReviewDialog").close();
+    if (selectedId === orderId && isExecutorPanel()) { lastMessagesKey = ""; await loadMessages(orderId, {force: true}); }
     await loadApps();
   } catch (e) { showActionError(e); } finally { buttons.forEach(b => b.disabled = false); }
 }

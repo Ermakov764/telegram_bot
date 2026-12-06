@@ -73,16 +73,17 @@ async def main():
             async def read(self, size): return b"test"
         await api.executor_chat_upload(order.id, FakeUpload(), "подпись", incoming["id"], owner)
         history = await api.executor_chat_history(order.id, owner)
-        assert [x["text"] for x in history["messages"]] == ["Вопрос", "Ответ <тест>", "подпись"]
-        assert all(x["reply_to_msg_id"] == incoming["id"] for x in history["messages"][1:])
-        assert history["messages"][0]["manager_read"]
+        messages = [x for x in history["messages"] if x["sender"] != "system"]
+        assert [x["text"] for x in messages] == ["Вопрос", "Ответ <тест>", "подпись"]
+        assert all(x["reply_to_msg_id"] == incoming["id"] for x in messages[1:])
+        assert messages[0]["manager_read"]
         sent_before = len(sent)
         result = await api.executor_chat_upload_group(order.id, [FakeUpload(), FakeUpload()], "группа", "", "test-batch", owner)
         assert result["count"] == 2
         await api.executor_chat_upload_group(order.id, [FakeUpload(), FakeUpload()], "группа", "", "test-batch", owner)
         assert sum(1 for x in sent[sent_before:] if x[1] == "album") == 1
         st = storage.MemoryStore()
-        assert len(st.executor_conversation(order.id)) == 5
+        assert len([r for r in st.executor_conversation(order.id) if r['sender'] != 'system']) == 5
         assert not st.manager_inbox and not st.customer_inbox
         st.orders[order.id].status = "closed"
         api.store = st
