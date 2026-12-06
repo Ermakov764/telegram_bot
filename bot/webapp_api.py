@@ -439,6 +439,9 @@ def _app_item(
         ),
         "customer_label": f"Заказчик · #{a.id[:8]}",
         "parts_count": a.parts_count,
+        "discipline": a.discipline,
+        "customer_deadline_at": a.customer_deadline_at,
+        "work_details": a.work_details,
         "client_message_count": len(msgs),
         "last_preview": preview or "—",
         "queue_badges": list(entry.get("badges") or []),
@@ -548,6 +551,9 @@ def _order_item(
         "status_label": order_status_label(o.status),
         "customer_label": f"Заказчик · заказ #{o.id[:8]}",
         "parts_count": o.parts_count,
+        "discipline": app.discipline if app else "",
+        "customer_deadline_at": app.customer_deadline_at if app else None,
+        "work_details": app.work_details if app else {},
         "client_message_count": len(msgs),
         "last_preview": preview or "—",
         "queue_badges": list(entry.get("badges") or []),
@@ -964,8 +970,10 @@ async def reassign_order(order_id: str, user: WebAppUser = Depends(get_webapp_us
     updated, error = store.reassign_executor(order.id, user.telegram_id)
     if not updated: raise HTTPException(409, error or "Переназначение недоступно")
     from bot.executor_offers import notify_pending_offers
+    from bot.executor_difficulty import notify_difficulties
     try:
         async def notify(bot: Bot):
+            await notify_difficulties(bot)
             await notify_pending_offers(bot, [o for o in store.executor_offers if o.get("order_id") == order.id and o.get("status") == "pending" and not o.get("notified_at")])
         await _with_bot(notify)
     except Exception:
@@ -981,6 +989,11 @@ async def resume_order_executor(order_id: str, user: WebAppUser = Depends(get_we
     if not allowed: raise HTTPException(403, tip)
     updated, error = store.resume_executor(order.id, user.telegram_id)
     if not updated: raise HTTPException(409, error or "Действие недоступно")
+    try:
+        from bot.executor_difficulty import notify_difficulties
+        await _with_bot(notify_difficulties)
+    except Exception:
+        pass
     return {"ok": True}
 
 
@@ -1245,7 +1258,8 @@ async def deliver_work_files(order_id: str, body: WorkDeliveryIn, user: WebAppUs
         app = store.applications.get(order.application_id)
         if any(d.get("status") == "open" for d in order.disputes):
             raise HTTPException(409, "По заказу открыт спор: выдача приостановлена")
-        if not row or row.get("status") != "accepted" or order.status != "quality_accepted" or not app or app.status != "in_progress":
+        all_submissions = store.submissions_for_order(order.id)
+        if not row or not all_submissions or row.get("id") != all_submissions[-1].get("id") or row.get("status") != "accepted" or order.status != "quality_accepted" or not app or app.status != "in_progress":
             raise HTTPException(409, "Передача доступна для принятой работы после подтверждения оплаты заказчика")
         files = row.get("files") or []
         indices = list(dict.fromkeys(body.indices))

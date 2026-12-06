@@ -4,6 +4,13 @@ from aiogram.fsm.state import State, StatesGroup
 class NewApplication(StatesGroup):
     work_type = State()
     topic = State()
+    discipline = State()
+    customer_deadline = State()
+    complexity = State()
+    positions = State()
+    page_count = State()
+    journal = State()
+    part_titles = State()
     description = State()
     parts_count = State()
     attachments = State()

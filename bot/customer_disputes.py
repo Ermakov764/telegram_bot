@@ -27,7 +27,7 @@ async def open_dispute(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await callback.message.answer('Опишите спор или жалобу одним сообщением. Для отмены используйте /cancel.')
 
-@router.message(DisputeFlow.reason, F.text)
+@router.message(DisputeFlow.reason, F.text, ~F.text.startswith("/"))
 async def dispute_reason(message: Message, state: FSMContext):
     uid = message.from_user.id
     order = store.orders.get((await state.get_data()).get('dispute_order'))

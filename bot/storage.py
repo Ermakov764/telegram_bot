@@ -29,6 +29,10 @@ class ApplicationDraft:
     work_type_name: str = ""
     topic: str = ""
     description: str = ""
+    discipline: str = ""
+    customer_deadline_at: str | None = None
+    work_details: dict[str, Any] = field(default_factory=dict)
+    detailed_form: bool = False
     parts_count: int = 0
     status: str = "draft"
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
@@ -77,6 +81,8 @@ class OrderDraft:
     reassignment_reason: str = ""
     reassignment_requested_at: str | None = None
     reassignment_notice_pending: bool = False
+    resume_notice_pending: bool = False
+    reassignment_updates: list[dict[str, Any]] = field(default_factory=list)
     previous_executor_ids: list[int] = field(default_factory=list)
     assignment_version: int = 0
 
@@ -610,6 +616,11 @@ class MemoryStore:
     def submit_application(self, app_id: str) -> ApplicationDraft | None:
         app = self.applications.get(app_id)
         if not app:
+            return None
+        from bot.application_details import validate_application_details
+        if app.status != "draft" or validate_application_details(app):
+            return None
+        if app.detailed_form and sum(1 for other in self.applications.values() if other.id != app.id and other.customer_telegram_id == app.customer_telegram_id and other.status in ("awaiting_price", "awaiting_payment", "payment_verification")) >= 5:
             return None
         app.status = "awaiting_price"
         self._create_work_task(
@@ -1212,6 +1223,7 @@ class MemoryStore:
         if len(reason.strip()) < 5:
             return None, "Опишите причину подробнее"
         order.status = "reassignment_pending"
+        order.resume_notice_pending = False
         order.reassignment_reason = reason.strip()[:2000]
         order.reassignment_requested_at = utc_now_iso()
         order.reassignment_notice_pending = bool(order.manager_telegram_id)
@@ -1225,6 +1237,7 @@ class MemoryStore:
             return None, tip or "Возобновление недоступно"
         order.status = "in_progress"
         order.reassignment_notice_pending = False
+        order.resume_notice_pending = bool(order.executor_telegram_id)
         self.save()
         return order, None
 
@@ -1236,10 +1249,14 @@ class MemoryStore:
         if any(d.get("status") == "open" for d in order.disputes):
             return None, "Сначала рассмотрите спор по заказу"
         previous = order.executor_telegram_id
+        if previous:
+            order.reassignment_updates.append({"recipient": previous, "kind": "former_executor", "pending": True})
+        order.reassignment_updates.append({"recipient": order.customer_telegram_id, "kind": "customer", "pending": True})
         if previous and previous not in order.previous_executor_ids:
             order.previous_executor_ids.append(previous)
         order.executor_telegram_id = None
         order.reassignment_notice_pending = False
+        order.resume_notice_pending = False
         order.assignment_version += 1
         order.executor_accepted_at = None
         order.executor_acceptance_seen = True

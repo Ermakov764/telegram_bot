@@ -66,13 +66,13 @@ async def refresh_attachments_prompt(
                 text,
                 chat_id=chat_id,
                 message_id=mid,
-                reply_markup=attachments_kb(),
+                reply_markup=attachments_kb(app),
             )
             return
         except TelegramBadRequest:
             pass
     sent = await bot.send_message(
-        chat_id, text, reply_markup=attachments_kb()
+        chat_id, text, reply_markup=attachments_kb(app)
     )
     await state.update_data(att_step_msg_id=sent.message_id)
     await draft_track_msg(state, sent)
@@ -83,7 +83,7 @@ async def send_attachments_prompt(message: Message, state: FSMContext, app_id: s
     if not app:
         return
     sent = await message.answer(
-        attachments_step_text(app), reply_markup=attachments_kb()
+        attachments_step_text(app), reply_markup=attachments_kb(app)
     )
     await state.update_data(att_step_msg_id=sent.message_id)
     await draft_track_msg(state, sent)

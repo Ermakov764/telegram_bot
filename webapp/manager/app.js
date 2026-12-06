@@ -2526,6 +2526,7 @@ function renderAppDetails(app) {
     : "";
   const parts =
     app.parts_count > 1 ? `<dt>Частей</dt><dd>${app.parts_count}</dd>` : "";
+  const disputeHistory = (app.disputes || []).filter(d => d.status === "resolved").map(d => `<li>${escapeHtml(d.reason || "")} — решение: ${escapeHtml(d.decision || "")}</li>`).join("");
   const desc = (app.description || "").trim();
   const descBlock = desc
     ? `<dt>Описание</dt><dd>${escapeHtml(desc)}</dd>`
@@ -2550,7 +2551,15 @@ function renderAppDetails(app) {
       ${payPrice}
       ${payReq}
       ${parts}
+      ${app.discipline ? `<dt>Дисциплина</dt><dd>${escapeHtml(app.discipline)}</dd>` : ""}
+      ${app.customer_deadline_at ? `<dt>Срок заказчика</dt><dd>${escapeHtml(formatMoscowDeadline(app.customer_deadline_at))}</dd>` : ""}
+      ${app.work_details?.complexity ? `<dt>Сложность</dt><dd>${escapeHtml(app.work_details.complexity)}</dd>` : ""}
+      ${app.work_details?.page_count ? `<dt>Страниц</dt><dd>${Number(app.work_details.page_count)}</dd>` : ""}
+      ${app.work_details?.journal_target ? `<dt>Журнал</dt><dd>${escapeHtml(app.work_details.journal_target)}</dd>` : ""}
+      ${app.work_details?.positions?.length ? `<dt>Позиции</dt><dd>${app.work_details.positions.map(p => `${escapeHtml(p.topic)} — ${escapeHtml(p.discipline)}`).join("<br>")}</dd>` : ""}
+      ${app.work_details?.parts?.length ? `<dt>Части</dt><dd>${app.work_details.parts.map(p => escapeHtml(p)).join("<br>")}</dd>` : ""}
       ${descBlock}
+      ${disputeHistory ? `<dt>Рассмотренные споры</dt><dd><ul>${disputeHistory}</ul></dd>` : ""}
       ${rejectBlock}
     </dl>
     <div class="copy-row">
@@ -5149,7 +5158,7 @@ async function loadWorkReview() {
     (row.files || []).forEach((item, index) => {
       const line = document.createElement("div");
       const delivered = (row.customer_delivered_indices || []).includes(index);
-      if (row.status === "accepted" && data.status === "quality_accepted" && !delivered) { const choice = document.createElement("input"); choice.type = "checkbox"; choice.dataset.workIndex = index; choice.setAttribute("aria-label", `Передать ${item.name || "файл"} заказчику`); line.append(choice); }
+      if (row.status === "accepted" && row.id === data.submissions.at(-1)?.id && data.status === "quality_accepted" && !delivered) { const choice = document.createElement("input"); choice.type = "checkbox"; choice.dataset.workIndex = index; choice.setAttribute("aria-label", `Передать ${item.name || "файл"} заказчику`); line.append(choice); }
       const b = document.createElement("button"); b.type = "button"; b.className = "executor-chat-file";
       const size = item.size ? ` · ${(item.size / 1048576).toFixed(2)} МБ` : "";
       const type = item.mime ? ` · ${item.mime}` : "";
@@ -5158,7 +5167,7 @@ async function loadWorkReview() {
       b.addEventListener("click", () => openFileViewer(meta).catch(showActionError)); line.append(b); section.append(line);
     });
     if (row.review_comment) { const p = document.createElement("p"); p.textContent = `Комментарий менеджера: ${row.review_comment}`; section.append(p); }
-    if (row.status === "accepted" && data.status === "quality_accepted") {
+    if (row.status === "accepted" && row.id === data.submissions.at(-1)?.id && data.status === "quality_accepted") {
       const send = document.createElement("button"); send.type = "button"; send.className = "pill-btn"; send.textContent = "Передать выбранные файлы заказчику";
       send.addEventListener("click", async () => {
         const indices = [...section.querySelectorAll("input[data-work-index]:checked")].map(el => Number(el.dataset.workIndex));

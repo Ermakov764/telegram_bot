@@ -42,8 +42,10 @@ def draft_limit_overflow_note(
 def attachments_step_text(app: ApplicationDraft, *, footnote: str = "") -> str:
     limit = draft_attachments_limit()
     n = len(app.draft_attachments)
+    from bot.application_details import required_attachments
+    requirement = f"обязательно: минимум {required_attachments(app)}" if app.detailed_form else "необязательно"
     lines = [
-        "📎 <b>Материалы к заявке</b> (необязательно)",
+        f"📎 <b>Материалы к заявке</b> ({requirement})",
         "Методичка, задание, ТЗ — <b>документом</b> (📎 Файл).",
         f"До <b>{limit}</b> файлов в шаге. При отправке заявки все уходят менеджеру.",
         "",
@@ -57,7 +59,7 @@ def attachments_step_text(app: ApplicationDraft, *, footnote: str = "") -> str:
     lines.extend(
         [
             "",
-            "«Готово» — к проверке заявки · «Пропустить» — без файлов.",
+            "«Готово» — к проверке заявки." if app.detailed_form else "«Готово» — к проверке заявки · «Пропустить» — без файлов.",
         ]
     )
     if footnote:
@@ -65,14 +67,14 @@ def attachments_step_text(app: ApplicationDraft, *, footnote: str = "") -> str:
     return "\n".join(lines)
 
 
-def attachments_kb() -> "InlineKeyboardMarkup":
+def attachments_kb(app: ApplicationDraft | None = None) -> "InlineKeyboardMarkup":
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(text="✓ Готово", callback_data="app:att:done"),
-                InlineKeyboardButton(text="Пропустить", callback_data="app:att:skip"),
+                *([] if app and app.detailed_form else [InlineKeyboardButton(text="Пропустить", callback_data="app:att:skip")]),
             ],
             [InlineKeyboardButton(text="Отмена", callback_data="app:cancel")],
         ]

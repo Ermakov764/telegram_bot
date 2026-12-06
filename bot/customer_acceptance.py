@@ -8,7 +8,8 @@ from uuid import uuid4
 
 log = logging.getLogger(__name__)
 REVIEW_DAYS = {'lab': 3, 'practice': 3, 'formatting': 3, 'article_rinc': 3,
-               'coursework': 7, 'thesis_higher': 10, 'thesis_spo': 10}
+               'coursework': 7, 'thesis_higher': 10, 'thesis_spo': 10,
+               'article_vak3': 7, 'article_vak2': 10, 'article_vak1': 10}
 
 
 def ensure_delivery_token(order, st=store):

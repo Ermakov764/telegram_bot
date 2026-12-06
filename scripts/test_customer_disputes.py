@@ -8,6 +8,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
 import bot.storage as storage
 import bot.customer_disputes as disputes
 import bot.webapp_api as api
+import bot.manager_chat as manager_chat
 from bot.webapp_auth import WebAppUser
 from fastapi import HTTPException
 
@@ -19,6 +20,15 @@ async def main():
         order=storage.OrderDraft(id='order',application_id='app',customer_telegram_id=1,manager_telegram_id=2,executor_telegram_id=3,status='delivered',review_deadline_at=(now-timedelta(hours=1)).isoformat())
         d={'id':'d','status':'open','reason':'Проблема','opened_at':(now-timedelta(hours=2)).isoformat()}; order.disputes=[d]; st.orders[order.id]=order
         assert st.terminalize_order('order',status='closed')[0] is None
+        original_store = storage.store
+        storage.store = st
+        class Bot:
+            async def send_media_group(self,*args,**kwargs): raise AssertionError('group delivery bypassed hold')
+            async def send_document(self,*args,**kwargs): raise AssertionError('file delivery bypassed hold')
+        bot=Bot()
+        assert await manager_chat.deliver_attachment_to_customer(bot,application_id='app',customer_id=1,manager_id=2,file_bytes=b'f',filename='f.pdf',mime='application/pdf') == (False,False)
+        assert await manager_chat.deliver_attachments_batch(bot,application_id='app',customer_id=1,manager_id=2,items=[(b'a','a.pdf','application/pdf'),(b'b','b.pdf','application/pdf')]) == (False,False)
+        storage.store = original_store
         try: await api.resolve_customer_dispute('order','d',api.DisputeResolveIn(decision='Решение'),WebAppUser(4,None))
         except HTTPException as e: assert e.status_code==403
         else: raise AssertionError('unauthorized')

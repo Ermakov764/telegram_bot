@@ -70,14 +70,10 @@ def draft_flow_cancel_kb() -> InlineKeyboardMarkup:
 
 
 def parts_count_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="2 главы", callback_data="parts:2")],
-            [InlineKeyboardButton(text="3 главы", callback_data="parts:3")],
-            [InlineKeyboardButton(text="4 главы", callback_data="parts:4")],
-            [InlineKeyboardButton(text="Отмена", callback_data="app:cancel")],
-        ]
-    )
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=str(n), callback_data=f"parts:{n}") for n in group]
+        for group in ((2, 3, 4), (5, 6, 7), (8, 9, 10))
+    ] + [[InlineKeyboardButton(text="Отмена", callback_data="app:cancel")]])
 
 
 def manager_chat_room_kb() -> ReplyKeyboardMarkup:

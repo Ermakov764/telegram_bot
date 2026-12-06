@@ -381,6 +381,10 @@ async def deliver_attachments_batch(
     from bot.forum_topics import topic_is_open
     from bot.customer_notify import notify_customer_manager_reply
 
+    from bot.storage import store
+    order = store.active_order_for_application(application_id)
+    if order and any(d.get("status") == "open" for d in order.disputes):
+        return False, False
     if not items:
         return False, False
     cap = (caption or "").strip()[:1024]

@@ -23,6 +23,9 @@ def offer_format(order, app, offer: dict) -> str:
         amount = compensation_kopecks(app.price_rub if app else None)
     price = f"\nВознаграждение: <b>{format_compensation(amount)}</b>" if amount is not None else "\nВознаграждение: уточните у менеджера"
     desc = (order.description or (app.description if app else "") or "").strip()
+    from bot.application_details import format_application_details
+    details = format_application_details(app).strip() if app else ""
+    subject = f"\n\n{details}" if details else ""
     if len(desc) > 400:
         desc = desc[:397] + "…"
     parts = (
@@ -36,7 +39,7 @@ def offer_format(order, app, offer: dict) -> str:
         f"📋 <b>Предложение по заказу</b> <code>{order.id[:8]}</code>\n"
         f"{escape_html(order.work_type_name)} — {escape_html(order.topic[:80])}\n"
         f"Статус: {escape_html(order_status_label(order.status))}"
-        f"{price}{parts}"
+        f"{price}{parts}{subject}"
         + (f"\n\n{escape_html(desc)}" if desc else "")
         + files
         + "\n\n<i>Заказчик недоступен — вопросы только менеджеру.</i>"

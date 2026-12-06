@@ -367,6 +367,9 @@ async def new_application(message: Message, state: FSMContext) -> None:
         await message.answer("Доступно только заказчику. Нажмите «Сменить роль».")
         return
     uid = message.from_user.id  # type: ignore[union-attr]
+    unpaid = sum(1 for app in store.applications.values() if app.customer_telegram_id == uid and app.status in ("awaiting_price", "awaiting_payment", "payment_verification"))
+    if unpaid >= 5:
+        return await message.answer("У вас уже 5 неоплаченных заявок. Дождитесь оплаты или завершения одной из них.")
     if message.bot:
         await purge_other_list_plaques(
             message.bot, message.chat.id, uid, keep=None
@@ -378,6 +381,8 @@ async def new_application(message: Message, state: FSMContext) -> None:
         )
     await consume_user_nav(message)
     app = store.create_application(message.from_user.id)  # type: ignore[union-attr]
+    app.detailed_form = True
+    store.save()
     await state.set_state(NewApplication.work_type)
     await state.update_data(app_id=app.id, draft_cleanup_ids=[])
     sent = await message.answer("Выберите вид работы:", reply_markup=work_types_kb())
@@ -450,12 +455,107 @@ async def on_topic(message: Message, state: FSMContext) -> None:
     if app:
         app.topic = topic[:500]
         store.save()
-    await state.set_state(NewApplication.description)
-    prompt = await message.answer(
-        "Краткое описание / пожелания (можно «—»):",
-        reply_markup=draft_flow_cancel_kb(),
-    )
+    if app and app.detailed_form:
+        await state.set_state(NewApplication.discipline)
+        prompt = await message.answer("Укажите дисциплину или предмет:", reply_markup=draft_flow_cancel_kb())
+    else:
+        await state.set_state(NewApplication.description)
+        prompt = await message.answer("Краткое описание / пожелания (можно «—»):", reply_markup=draft_flow_cancel_kb())
     await draft_track_msg(state, prompt)
+
+
+@router.message(NewApplication.discipline)
+async def on_discipline(message: Message, state: FSMContext) -> None:
+    value = (message.text or "").strip()
+    if len(value) < 2: return await message.answer("Укажите дисциплину: не менее 2 символов.")
+    app = store.applications.get((await state.get_data()).get("app_id", ""))
+    if not app: return await message.answer("Черновик не найден.")
+    app.discipline = value[:200]; store.save()
+    await state.set_state(NewApplication.customer_deadline)
+    await message.answer("Укажите срок для заказчика по московскому времени: ДД.ММ.ГГГГ ЧЧ:ММ. Не раньше чем через 24 часа.", reply_markup=draft_flow_cancel_kb())
+
+
+@router.message(NewApplication.customer_deadline)
+async def on_customer_deadline(message: Message, state: FSMContext) -> None:
+    from bot.application_details import parse_customer_deadline
+    try: value = parse_customer_deadline(message.text or "")
+    except ValueError: return await message.answer("Укажите срок не раньше чем через 24 часа в формате ДД.ММ.ГГГГ ЧЧ:ММ (Москва).")
+    app = store.applications.get((await state.get_data()).get("app_id", ""))
+    if not app: return await message.answer("Черновик не найден.")
+    app.customer_deadline_at = value; store.save()
+    await state.set_state(NewApplication.description)
+    await message.answer("Краткое описание / пожелания (можно «—»):", reply_markup=draft_flow_cancel_kb())
+
+
+async def _next_type_details(message: Message, state: FSMContext, app) -> None:
+    code = app.work_type_code
+    if code in ("lab", "practice") and not app.work_details.get("complexity"):
+        await state.set_state(NewApplication.complexity)
+        return await message.answer("Укажите сложность: простая, средняя или сложная.", reply_markup=draft_flow_cancel_kb())
+    if code in ("lab", "practice") and not app.work_details.get("positions"):
+        await state.set_state(NewApplication.positions)
+        return await message.answer("Укажите от 1 до 5 позиций, каждую с новой строки в формате «Тема — дисциплина».", reply_markup=draft_flow_cancel_kb())
+    if code == "formatting" and not app.work_details.get("page_count"):
+        await state.set_state(NewApplication.page_count)
+        return await message.answer("Укажите количество страниц числом.", reply_markup=draft_flow_cancel_kb())
+    if code == "article_rinc" and "journal_target" not in app.work_details:
+        await state.set_state(NewApplication.journal)
+        return await message.answer("Укажите название журнала или отправьте - если он ещё не выбран.", reply_markup=draft_flow_cancel_kb())
+    if code in ("thesis_higher", "thesis_spo", "article_vak1") and not app.parts_count:
+        await state.set_state(NewApplication.parts_count)
+        return await message.answer("Сколько частей (глав)?", reply_markup=parts_count_kb())
+    if code in ("thesis_higher", "thesis_spo", "article_vak1") and len(app.work_details.get("parts") or []) != app.parts_count:
+        await state.set_state(NewApplication.part_titles)
+        return await message.answer(f"Укажите названия {app.parts_count} частей: каждое с новой строки.", reply_markup=draft_flow_cancel_kb())
+    await _begin_attachments_step(message, state)
+
+
+@router.message(NewApplication.complexity)
+async def on_complexity(message: Message, state: FSMContext) -> None:
+    value = (message.text or "").strip().lower().replace("ё", "е")
+    if value not in ("простая", "средняя", "сложная"): return await message.answer("Выберите: простая, средняя или сложная.")
+    app = store.applications.get((await state.get_data()).get("app_id", ""))
+    if not app: return await message.answer("Черновик не найден.")
+    app.work_details["complexity"] = value; store.save(); await _next_type_details(message, state, app)
+
+
+@router.message(NewApplication.positions)
+async def on_positions(message: Message, state: FSMContext) -> None:
+    lines = [x.strip() for x in (message.text or "").splitlines() if x.strip()]
+    pairs = [line.replace("—", "|").replace("–", "|").replace(" - ", "|").split("|", 1) for line in lines]
+    if not 1 <= len(pairs) <= 5 or any(len(p) != 2 or not all(x.strip() for x in p) for p in pairs):
+        return await message.answer("Нужно от 1 до 5 строк формата «Тема — дисциплина».")
+    app = store.applications.get((await state.get_data()).get("app_id", ""))
+    if not app: return await message.answer("Черновик не найден.")
+    app.work_details["positions"] = [{"topic": p[0].strip()[:200], "discipline": p[1].strip()[:200]} for p in pairs]
+    store.save(); await _next_type_details(message, state, app)
+
+
+@router.message(NewApplication.page_count)
+async def on_page_count(message: Message, state: FSMContext) -> None:
+    text = (message.text or "").strip()
+    if not text.isdigit() or not 1 <= int(text) <= 10000: return await message.answer("Введите количество страниц от 1 до 10000.")
+    app = store.applications.get((await state.get_data()).get("app_id", ""))
+    if not app: return await message.answer("Черновик не найден.")
+    app.work_details["page_count"] = int(text); store.save(); await _next_type_details(message, state, app)
+
+
+@router.message(NewApplication.journal)
+async def on_journal(message: Message, state: FSMContext) -> None:
+    value = (message.text or "").strip()
+    if not value: return await message.answer("Укажите журнал или отправьте -.")
+    app = store.applications.get((await state.get_data()).get("app_id", ""))
+    if not app: return await message.answer("Черновик не найден.")
+    app.work_details["journal_target"] = "" if value == "-" else value[:200]; store.save(); await _next_type_details(message, state, app)
+
+
+@router.message(NewApplication.part_titles)
+async def on_part_titles(message: Message, state: FSMContext) -> None:
+    app = store.applications.get((await state.get_data()).get("app_id", ""))
+    if not app: return await message.answer("Черновик не найден.")
+    lines = [x.strip()[:200] for x in (message.text or "").splitlines() if x.strip()]
+    if len(lines) != app.parts_count: return await message.answer(f"Нужно ровно {app.parts_count} названий, каждое с новой строки.")
+    app.work_details["parts"] = lines; store.save(); await _next_type_details(message, state, app)
 
 
 @router.message(NewApplication.description)
@@ -466,6 +566,8 @@ async def on_description(message: Message, state: FSMContext) -> None:
     if app:
         app.description = (message.text or "—").strip()[:2000]
         store.save()
+    if app and app.detailed_form:
+        return await _next_type_details(message, state, app)
     if data.get("requires_parts"):
         await state.set_state(NewApplication.parts_count)
         prompt = await message.answer(
@@ -478,7 +580,10 @@ async def on_description(message: Message, state: FSMContext) -> None:
 
 @router.callback_query(NewApplication.parts_count, F.data.startswith("parts:"))
 async def on_parts(callback: CallbackQuery, state: FSMContext) -> None:
-    n = int(callback.data.split(":")[1])
+    raw = callback.data.split(":")[1]
+    if not raw.isdigit() or not 2 <= int(raw) <= 10:
+        return await callback.answer("Выберите от 2 до 10 частей.", show_alert=True)
+    n = int(raw)
     data = await state.get_data()
     app = store.applications.get(data["app_id"])
     if app:
@@ -487,6 +592,8 @@ async def on_parts(callback: CallbackQuery, state: FSMContext) -> None:
     await draft_track_msg(state, callback.message)
     await callback.message.edit_text(f"Частей: {n}")
     await callback.answer()
+    if app and app.detailed_form:
+        return await _next_type_details(callback.message, state, app)
     await _begin_attachments_step(callback.message, state)  # type: ignore[arg-type]
 
 
@@ -509,6 +616,8 @@ async def _show_confirm(message: Message, state: FSMContext) -> None:
         await message.answer("Черновик не найден. Начните с «Новая заявка».")
         await state.clear()
         return
+    from bot.application_details import format_application_details
+    details = format_application_details(app)
     parts = f"\n• Частей: {app.parts_count}" if app.parts_count else ""
     overflow = (data.get("att_overflow_note") or "").strip()
     mats = draft_attachments_confirm_block(app, overflow_note=overflow)
@@ -516,7 +625,7 @@ async def _show_confirm(message: Message, state: FSMContext) -> None:
         f"<b>Проверьте заявку</b>\n"
         f"• Услуга: {escape_html(app.work_type_name)}\n"
         f"• Тема: {escape_html(app.topic)}\n"
-        f"• Описание: {escape_html(app.description)}{parts}\n"
+        f"• Описание: {escape_html(app.description)}{parts}\n{details}"
         f"{mats}\n\n"
         "После отправки менеджер свяжется с вами здесь, в боте."
     )
@@ -552,6 +661,13 @@ async def on_application_attachment_other(message: Message, state: FSMContext) -
 
 @router.callback_query(NewApplication.attachments, F.data.in_(("app:att:done", "app:att:skip")))
 async def on_attachments_done(callback: CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    app = store.applications.get(data.get("app_id", ""))
+    if app and app.detailed_form:
+        from bot.application_details import required_attachments
+        need = required_attachments(app)
+        if len(app.draft_attachments or []) < need:
+            return await callback.answer(f"Прикрепите не менее {need} файл(ов).", show_alert=True)
     await callback.answer()
     if not callback.message:
         return
@@ -580,6 +696,17 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("Ошибка", show_alert=True)
         return
 
+    app = store.applications.get(app_id)
+    if not app or app.customer_telegram_id != callback.from_user.id:
+        return await callback.answer("Заявка недоступна.", show_alert=True)
+    from bot.application_details import validate_application_details
+    error = validate_application_details(app)
+    if error:
+        if "срок" in error.lower():
+            await state.set_state(NewApplication.customer_deadline)
+            if callback.message:
+                await callback.message.answer("Срок устарел. Укажите новый: ДД.ММ.ГГГГ ЧЧ:ММ (Москва), не раньше чем через 24 часа.")
+        return await callback.answer(error, show_alert=True)
     await callback.answer("⏳ Идёт обработка — подождите")
     msg = callback.message
     if msg:
@@ -684,12 +811,20 @@ async def resume_draft(callback: CallbackQuery, state: FSMContext) -> None:
             "Тема работы (3–500 символов):",
             reply_markup=draft_flow_cancel_kb(),
         )
+    elif app.detailed_form and not app.discipline:
+        await state.set_state(NewApplication.discipline)
+        sent = await target.answer("Укажите дисциплину:", reply_markup=draft_flow_cancel_kb())
+    elif app.detailed_form and not app.customer_deadline_at:
+        await state.set_state(NewApplication.customer_deadline)
+        sent = await target.answer("Укажите срок: ДД.ММ.ГГГГ ЧЧ:ММ по Москве.", reply_markup=draft_flow_cancel_kb())
     elif not app.description:
         await state.set_state(NewApplication.description)
         sent = await target.answer(
             "Краткое описание / пожелания:",
             reply_markup=draft_flow_cancel_kb(),
         )
+    elif app.detailed_form:
+        await _next_type_details(target, state, app)
     elif wt and wt[2] and not app.parts_count:
         await state.set_state(NewApplication.parts_count)
         sent = await target.answer(

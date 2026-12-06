@@ -330,6 +330,7 @@ def customer_order_screen(order_id: str) -> str:
         "awaiting_executor": "Менеджер запускает работу по заказу.",
         "in_progress": "Заказ выполняется.",
         "quality_review": "Работа на проверке у менеджера.",
+        "reassignment_pending": "Менеджер решает вопрос с исполнителем.",
         "delivered": "Работа выдана. Ожидается закрытие заказа.",
         "payout_pending": "Работа принята, завершаем расчёт с исполнителем.",
         "closed": "Заказ выполнен и закрыт.",
@@ -338,12 +339,16 @@ def customer_order_screen(order_id: str) -> str:
     app_line = ""
     if app:
         app_line = f"Заявка <code>{order.application_id[:8]}</code>\n"
+    last_dispute = order.disputes[-1] if order.disputes else None
+    dispute_line = ""
+    if last_dispute:
+        dispute_line = ("\n⚠️ Спор открыт и рассматривается." if last_dispute.get("status") == "open" else "\n✅ Спор рассмотрен: " + escape_html((last_dispute.get("decision") or "")[:500]))
     return (
         f"📦 <b>Заказ {order.id[:8]}</b> · {escape_html(order.work_type_name or '—')}\n"
         f"{escape_html((order.topic or '')[:90])}\n"
         f"{app_line}"
         f"Статус: <b>{order_status_label(order.status)}</b>\n"
-        f"<i>{escape_html(hint)}</i>"
+        f"<i>{escape_html(hint)}</i>{dispute_line}"
     )
 
 
@@ -361,7 +366,7 @@ def customer_order_kb(order_id: str) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text=hist_label, callback_data=f"cust:hist:{p_app}:0")],
     ]
     if order.status not in store._TERMINAL_ORDER_STATUSES:
-        rows.insert(0, [InlineKeyboardButton(text="⚠️ Спор или жалоба", callback_data=f"dispute:open:{p_ord}")])
+        rows.insert(0, [InlineKeyboardButton(text="🟠 Спор открыт" if any(d.get("status") == "open" for d in order.disputes) else "⚠️ Спор или жалоба", callback_data=f"dispute:open:{p_ord}")])
     if order.status == "delivered" and not any(d.get("status") == "open" for d in order.disputes):
         from bot.customer_acceptance import acceptance_keyboard
         rows.insert(0, acceptance_keyboard(order).inline_keyboard[0])
