@@ -17,7 +17,7 @@ def customer_payment_payload(app: ApplicationDraft) -> dict[str, Any]:
         store.save()
     receipt = app.payment_receipt if isinstance(app.payment_receipt, dict) else None
     pending = store.has_open_payment_verify(app.id)
-    price = app.price_rub
+    price = app.amount_due()
     requisites = (app.payment_requisites or "").strip()
     can_pay = (
         app.status == "awaiting_payment"
@@ -33,6 +33,9 @@ def customer_payment_payload(app: ApplicationDraft) -> dict[str, Any]:
         "work_type": app.work_type_name,
         "parts_count": app.parts_count or 0,
         "price_rub": price,
+        "total_price_rub": app.price_rub,
+        "payment_stages": app.payment_stages,
+        "current_stage": app.current_stage,
         "payment_requisites": requisites,
         "transfer_comment_hint": f"#{app.id[:8]}",
         "status": app.status,

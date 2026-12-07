@@ -281,9 +281,9 @@ def _require_customer_user(user_id: int) -> bool:
     return store.get_role(user_id) == "customer"
 
 
-def _deny_unless_customer(callback: CallbackQuery) -> bool:
+async def _deny_unless_customer(callback: CallbackQuery) -> bool:
     if not _require_customer_user(callback.from_user.id):
-        callback.answer(
+        await callback.answer(
             "Кнопки заказчика. Сначала «Сменить роль» → Заказчик.",
             show_alert=True,
         )
@@ -420,7 +420,7 @@ async def on_work_type(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "app:cancel")
 async def cancel_app_draft(callback: CallbackQuery, state: FSMContext) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     st = await state.get_state()
     if not st or not str(st).startswith("NewApplication"):
@@ -788,7 +788,7 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "app:resume_draft")
 async def resume_draft(callback: CallbackQuery, state: FSMContext) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     uid = callback.from_user.id
     drafts = [a for a in store.customer_applications(uid) if a.status == "draft"]
@@ -910,7 +910,7 @@ async def manager_messages_redirect(message: Message, state: FSMContext) -> None
 async def customer_orders_list_cb(
     callback: CallbackQuery, state: FSMContext
 ) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     from bot.customer_orders_list import (
         navigate_customer_orders_list,
@@ -956,7 +956,7 @@ async def customer_orders_list_cb(
 
 @router.callback_query(F.data.startswith("cust:orderopen:"))
 async def customer_open_order(callback: CallbackQuery, state: FSMContext) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     from bot.customer_dialogue import customer_order_kb, customer_order_screen
 
@@ -987,7 +987,7 @@ async def customer_open_order(callback: CallbackQuery, state: FSMContext) -> Non
 async def customer_list_page_cb(
     callback: CallbackQuery, state: FSMContext
 ) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     data = callback.data or ""
     if data == "cust:list":
@@ -1065,7 +1065,7 @@ async def customer_history_page(
     except ValueError:
         await callback.answer("Ошибка страницы", show_alert=True)
         return
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     app = store.find_by_id_prefix(prefix)
     if not app or app.customer_telegram_id != callback.from_user.id:
@@ -1155,7 +1155,7 @@ async def _purge_customer_chat_transcript(
 
 @router.callback_query(F.data.startswith("cust:open:"))
 async def customer_open_app(callback: CallbackQuery, state: FSMContext) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     prefix = callback.data.split(":", 2)[2]
     app = store.find_by_id_prefix(prefix)
@@ -1258,7 +1258,7 @@ async def customer_open_app(callback: CallbackQuery, state: FSMContext) -> None:
     F.data.startswith("cust:edit:") & ~F.data.startswith("cust:editfld:")
 )
 async def customer_edit_menu(callback: CallbackQuery, state: FSMContext) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     await state.clear()
     prefix = callback.data.split(":", 2)[2]
@@ -1284,7 +1284,7 @@ async def customer_edit_menu(callback: CallbackQuery, state: FSMContext) -> None
 async def customer_edit_pick_field(
     callback: CallbackQuery, state: FSMContext
 ) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     parts = callback.data.split(":")
     if len(parts) < 4:
@@ -1380,7 +1380,7 @@ async def customer_edit_description(message: Message, state: FSMContext) -> None
 
 @router.callback_query(EditApplication.work_type, F.data.startswith("wt:"))
 async def customer_edit_work_type(callback: CallbackQuery, state: FSMContext) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     code = callback.data.split(":", 1)[1]
     if code == "cancel":
@@ -1417,7 +1417,7 @@ async def customer_edit_work_type(callback: CallbackQuery, state: FSMContext) ->
 
 @router.callback_query(EditApplication.parts_count, F.data.startswith("parts:"))
 async def customer_edit_parts(callback: CallbackQuery, state: FSMContext) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     n = int(callback.data.split(":")[1])
     data = await state.get_data()
@@ -1442,7 +1442,7 @@ async def customer_edit_parts(callback: CallbackQuery, state: FSMContext) -> Non
 
 @router.callback_query(F.data.startswith("cust:chat:exit:"))
 async def customer_chat_exit_cb(callback: CallbackQuery, state: FSMContext) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     prefix = callback.data.split(":", 3)[3]
     app = store.find_by_id_prefix(prefix)
@@ -1482,7 +1482,7 @@ async def customer_chat_exit_cb(callback: CallbackQuery, state: FSMContext) -> N
 
 @router.callback_query(F.data.startswith("cust:chat:"))
 async def customer_chat_start(callback: CallbackQuery, state: FSMContext) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     if callback.data.startswith("cust:chat:exit:"):
         return
@@ -1521,7 +1521,7 @@ async def customer_msg_legacy(callback: CallbackQuery, state: FSMContext) -> Non
 
 @router.callback_query(F.data.startswith("cust:pay:req:"))
 async def customer_pay_requisites(callback: CallbackQuery) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     prefix = callback.data.split(":", 3)[3]
     app = store.find_by_id_prefix(prefix)
@@ -1530,8 +1530,10 @@ async def customer_pay_requisites(callback: CallbackQuery) -> None:
         return
     await callback.answer()
     price_line = ""
-    if app.price_rub:
-        price_line = f"\n<b>К оплате:</b> {app.price_rub} ₽"
+    if app.amount_due():
+        price_line = f"\n<b>К оплате:</b> {app.amount_due()} ₽"
+        if app.payment_stages:
+            price_line += f" · часть {app.current_stage + 1} из {len(app.payment_stages)}"
     req = (app.payment_requisites or "").strip()
     if req:
         req_block = f"\n\n<b>Реквизиты:</b>\n{escape_html(req)}"
@@ -1553,7 +1555,7 @@ async def customer_pay_requisites(callback: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("cust:pay:ok:"))
 async def customer_pay_reported(callback: CallbackQuery, state: FSMContext) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     prefix = callback.data.split(":", 3)[3]
     app = store.find_by_id_prefix(prefix)
@@ -1567,7 +1569,11 @@ async def customer_pay_reported(callback: CallbackQuery, state: FSMContext) -> N
         await callback.answer("Оплата уже на проверке", show_alert=True)
         return
     await state.set_state(PaymentReceipt.waiting_file)
-    await state.update_data(payment_app_id=app.id)
+    await state.update_data(
+        payment_app_id=app.id,
+        payment_stage=app.current_stage,
+        payment_receipt_version=app.payment_receipt_version,
+    )
     await callback.answer("Приложите чек")
     msg = callback.message
     if msg and msg.bot:
@@ -1637,6 +1643,13 @@ async def customer_payment_receipt(message: Message, state: FSMContext) -> None:
     if not app or app.customer_telegram_id != uid or app.status != "awaiting_payment":
         await state.clear()
         await message.answer("Заявка больше не ожидает оплату.")
+        return
+    if app.payment_stages and (
+        data.get("payment_stage") != app.current_stage
+        or data.get("payment_receipt_version") != app.payment_receipt_version
+    ):
+        await state.clear()
+        await message.answer("Платёж изменился. Откройте актуальную карточку заявки и приложите чек заново.")
         return
     document = message.document
     photo = message.photo[-1] if message.photo else None
@@ -2127,7 +2140,7 @@ def _customer_review_order(callback: CallbackQuery, prefix: str, token: str):
 
 @router.callback_query(F.data.startswith("cust:work:"))
 async def customer_work_files(callback: CallbackQuery) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     parts = (callback.data or "").split(":")
     order = _customer_review_order(callback, parts[2], parts[3]) if len(parts) == 4 else None
@@ -2151,7 +2164,7 @@ async def customer_work_files(callback: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("cust:workfile:"))
 async def customer_work_file(callback: CallbackQuery) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     parts = (callback.data or "").split(":")
     order = _customer_review_order(callback, parts[2], parts[3]) if len(parts) == 5 else None
@@ -2187,7 +2200,7 @@ async def customer_work_file(callback: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("cust:acceptwork:"))
 async def customer_accept_work(callback: CallbackQuery) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     parts = (callback.data or "").split(":")
     order = store.find_order_by_id_prefix(parts[2]) if len(parts) == 4 else None
@@ -2199,13 +2212,22 @@ async def customer_accept_work(callback: CallbackQuery) -> None:
         await callback.answer("Сначала откройте все файлы работы.", show_alert=True)
         return
     from bot.storage import utc_now_iso
-    order.customer_accepted_at = utc_now_iso()
-    updated, error = store.terminalize_order(order.id, status="closed")
+    app = store.applications.get(order.application_id)
+    staged = bool(app and app.payment_stages)
+    if staged:
+        updated, error = store.accept_order_stage(order.id)
+    else:
+        order.customer_accepted_at = utc_now_iso()
+        updated, error = store.terminalize_order(order.id, status="closed")
     if not updated:
         order.customer_accepted_at = None
         await callback.answer(error or "Не удалось закрыть заказ", show_alert=True)
         return
     await callback.answer("Работа принята")
+    if staged and updated.status == "awaiting_stage_payment":
+        from bot.customer_acceptance import notify_next_stage_payment
+        await notify_next_stage_payment(callback.bot, app, store)
+        return
     await callback.message.answer("✅ Работа принята. Спасибо! Заказ будет завершён после расчёта с исполнителем.")
     if not store.get_customer_active_dialog(callback.from_user.id):
         try:
@@ -2218,7 +2240,7 @@ async def customer_accept_work(callback: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("cust:revwork:"))
 async def customer_request_revision(callback: CallbackQuery) -> None:
-    if not _deny_unless_customer(callback):
+    if not await _deny_unless_customer(callback):
         return
     parts = (callback.data or "").split(":")
     order = store.find_order_by_id_prefix(parts[2]) if len(parts) == 4 else None

@@ -98,20 +98,21 @@ def manager_open_kb(app_id: str, *, show_queue: bool = False) -> InlineKeyboardM
     return manager_app_kb(app_id, in_chat=False)
 
 
-def manager_payment_review_kb(app_id: str) -> InlineKeyboardMarkup:
+def manager_payment_review_kb(app_id: str, receipt_version: str = "") -> InlineKeyboardMarkup:
     p = app_id[:8]
+    suffix = f":{receipt_version}" if receipt_version else ""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
                     text="✅ Оплата подтверждена",
-                    callback_data=f"mgr:payok:{p}",
+                    callback_data=f"mgr:payok:{p}{suffix}",
                 )
             ],
             [
                 InlineKeyboardButton(
                     text="❌ Оплата не подтверждена",
-                    callback_data=f"mgr:payno:{p}",
+                    callback_data=f"mgr:payno:{p}{suffix}",
                 )
             ],
             [

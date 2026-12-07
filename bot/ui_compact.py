@@ -72,6 +72,9 @@ def application_screen(application_id: str, *, mode: str = "view") -> str:
     if app.payment_receipt:
         receipt_name = escape_html(app.payment_receipt.get("name", "чек"))
         receipt_line = f"🧾 Чек к оплате: <b>{receipt_name}</b>\n"
+    if app.payment_stages:
+        stage = app.payment_stages[app.current_stage]
+        receipt_line += f"Часть {app.current_stage + 1} из {len(app.payment_stages)} · {stage['amount_rub']} ₽ · {escape_html(stage['description'])}\n"
     return (
         f"{header_icon} <b>{tag}</b> · {escape_html(app.work_type_name)}\n"
         f"{escape_html(app.topic[:90])}\n"
@@ -284,13 +287,13 @@ def manager_app_kb(
                 [
                     InlineKeyboardButton(
                         text="✅ Оплата подтверждена",
-                        callback_data=f"mgr:payok:{p}",
+                        callback_data=f"mgr:payok:{p}:{app.payment_receipt_version}" if app.payment_stages else f"mgr:payok:{p}",
                     )
                 ],
                 [
                     InlineKeyboardButton(
                         text="❌ Оплата не подтверждена",
-                        callback_data=f"mgr:payno:{p}",
+                        callback_data=f"mgr:payno:{p}:{app.payment_receipt_version}" if app.payment_stages else f"mgr:payno:{p}",
                     )
                 ],
             ]

@@ -15,6 +15,7 @@ STATUS_RU = {
 }
 
 ORDER_STATUS_RU = {
+    "awaiting_stage_payment": "ожидается оплата следующей части",
     "awaiting_executor": "ждёт исполнителя",
     "in_progress": "в работе",
     "quality_review": "на проверке",

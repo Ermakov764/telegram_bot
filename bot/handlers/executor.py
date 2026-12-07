@@ -251,6 +251,9 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
     text = (f"<b>Заказ {order.id[:8]}</b>\n{escape_html(order.work_type_name)} — {escape_html(order.topic)}\n"
             f"Статус: {escape_html(order_status_label(order.status))}\nСрок: {_deadline_label(order.deadline_at)}\n"
             f"Материалов: {files}{payout_line}{message_summary}\n\n{application_details}{escape_html((order.description or 'Описание не указано')[:1500])}{review}")
+    if app and app.payment_stages:
+        stage = app.payment_stages[app.current_stage]
+        text += f"\n\n<b>Часть {app.current_stage + 1} из {len(app.payment_stages)}</b>\n{escape_html(stage['description'])}"
     closed = order.status in store._TERMINAL_ORDER_STATUSES
     buttons = [[InlineKeyboardButton(text="📜 История переписки" if closed else "💬 Переписка с менеджером", callback_data=f"exec:hist:{order.id}:0" if closed else f"exec:chat:{order.id}")],
                [InlineKeyboardButton(text="📎 Материалы и файлы", callback_data=f"exec:materials:{order.id}")]]

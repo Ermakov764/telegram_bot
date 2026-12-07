@@ -214,10 +214,15 @@ def customer_application_screen(
         application_id,
         preview_new_from_manager=preview_new_from_manager and just_opened,
     )
+    stage_line = ""
+    if app.payment_stages:
+        stage = app.payment_stages[app.current_stage]
+        stage_line = f"Часть {app.current_stage + 1} из {len(app.payment_stages)}: {escape_html(stage['description'])} · {stage['amount_rub']} ₽\n"
     return (
         f"📋 <b>{app.id[:8]}</b> · {escape_html(app.work_type_name or 'черновик')}\n"
         f"{escape_html(app.topic[:90])}\n"
         f"Статус: <b>{shown_status}</b>\n"
+        f"{stage_line}"
         f"<i>{escape_html(next_step)}</i>\n"
         f"{unread_line}"
         f"{hint}"
@@ -335,6 +340,7 @@ def customer_order_screen(order_id: str) -> str:
 
     app = store.applications.get(order.application_id)
     hint = {
+        "awaiting_stage_payment": "Оплатите следующую часть и приложите чек в карточке заявки.",
         "awaiting_executor": "Менеджер запускает работу по заказу.",
         "in_progress": "Заказ выполняется.",
         "quality_review": "Работа на проверке у менеджера.",
@@ -347,6 +353,9 @@ def customer_order_screen(order_id: str) -> str:
     app_line = ""
     if app:
         app_line = f"Заявка <code>{order.application_id[:8]}</code>\n"
+        if app.payment_stages:
+            stage = app.payment_stages[app.current_stage]
+            app_line += f"Часть {app.current_stage + 1} из {len(app.payment_stages)}: {escape_html(stage['description'])}\n"
     last_dispute = order.disputes[-1] if order.disputes else None
     dispute_line = ""
     if last_dispute:

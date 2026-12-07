@@ -2442,7 +2442,9 @@ function renderOrderStrip(app) {
       ? `<span class="order-strip__item"><b>В ТЗ</b> ${app.attachments_count} файл(ов)</span>`
       : "";
   const parts =
-    app.parts_count > 1
+    app.payment_stages?.length
+      ? `<span class="order-strip__item"><b>Этап</b> ${app.current_stage + 1} из ${app.payment_stages.length} · ${escapeHtml(app.payment_stages[app.current_stage].description)}</span>`
+      : app.parts_count > 1
       ? `<span class="order-strip__item"><b>Частей</b> ${app.parts_count}</span>`
       : "";
   const wait = clientWaitLabel(app.last_client_at);
@@ -4676,7 +4678,7 @@ $("#btnPayOk")?.addEventListener("click", async () => {
   try {
     const data = await api(`/api/manager/applications/${appId}/payment/confirm`, {
       method: "POST",
-      body: "{}",
+      body: JSON.stringify({ receipt_version: selectedApp()?.payment_receipt_version || "" }),
     });
     if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
     await afterPaymentConfirmed(data, appId);
@@ -4827,7 +4829,15 @@ function updatePriceFormSaveState() {
   if (!btn) return;
   const price = parseInt(String($("#priceInput")?.value || "").replace(/\s/g, ""), 10);
   const req = ($("#requisitesInput")?.value || "").trim();
-  const ok = Number.isFinite(price) && price > 0 && req.length >= 3;
+  let ok = Number.isFinite(price) && price > 0 && req.length >= 3;
+  if ($("#stagedPayment")?.checked) {
+    const stages = [1, 2, 3].map((i) => ({
+      description: ($(`#stageDescription${i}`)?.value || "").trim(),
+      amount: Number($(`#stageAmount${i}`)?.value),
+    }));
+    ok = ok && stages.every((s) => s.description && Number.isInteger(s.amount) && s.amount > 0)
+      && stages.reduce((sum, s) => sum + s.amount, 0) === price;
+  }
   btn.disabled = !ok;
 }
 
@@ -4956,6 +4966,15 @@ $("#btnPrice")?.addEventListener("click", async () => {
   }
   $("#priceInput").value =
     app.price_rub != null && app.price_rub > 0 ? String(app.price_rub) : "";
+  $("#stagedPaymentOptions")?.classList.toggle("hidden", !app.needs_price || !["thesis_higher", "thesis_spo"].includes(app.work_type_code));
+  $("#stagedPayment").checked = false;
+  $("#stagedPaymentFields")?.classList.add("hidden");
+  for (const i of [1, 2, 3]) {
+    $(`#stageDescription${i}`).value = app.work_details?.parts?.[i - 1] || "";
+    $(`#stageDescription${i}`).disabled = true;
+    $(`#stageAmount${i}`).value = "";
+    $(`#stageAmount${i}`).disabled = true;
+  }
   await loadRequisitesTemplates();
   const reqEl = $("#requisitesInput");
   lastInsertedTemplateId = null;
@@ -5042,6 +5061,18 @@ $("#reqTplSave")?.addEventListener("click", async () => {
   }
 });
 $("#priceCancel")?.addEventListener("click", () => priceDialog.close());
+$("#stagedPayment")?.addEventListener("change", (e) => {
+  $("#stagedPaymentFields")?.classList.toggle("hidden", !e.target.checked);
+  for (const i of [1, 2, 3]) {
+    $(`#stageDescription${i}`).disabled = !e.target.checked;
+    $(`#stageAmount${i}`).disabled = !e.target.checked;
+  }
+  updatePriceFormSaveState();
+});
+for (const i of [1, 2, 3]) {
+  $(`#stageDescription${i}`)?.addEventListener("input", updatePriceFormSaveState);
+  $(`#stageAmount${i}`)?.addEventListener("input", updatePriceFormSaveState);
+}
 $("#priceForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const app = selectedApp();
@@ -5058,9 +5089,12 @@ $("#priceForm")?.addEventListener("submit", async (e) => {
     : `/api/manager/applications/${selectedId}/payment-form`;
   setBusy(true);
   try {
+    const payment_stages = $("#stagedPayment")?.checked
+      ? [1, 2, 3].map((i) => ({ description: $(`#stageDescription${i}`).value.trim(), amount_rub: Number($(`#stageAmount${i}`).value) }))
+      : null;
     await api(path, {
       method: "POST",
-      body: JSON.stringify({ price_rub: price, payment_requisites }),
+      body: JSON.stringify({ price_rub: price, payment_requisites, payment_stages }),
     });
     priceDialog.close();
     $("#priceInput").value = "";
@@ -5084,6 +5118,7 @@ $("#rejectForm")?.addEventListener("submit", async (e) => {
   try {
     await postAction(`/api/manager/applications/${selectedId}/payment/reject`, {
       note,
+      receipt_version: selectedApp()?.payment_receipt_version || "",
     });
     toast("Клиент уведомлён");
   } catch (err) {
@@ -5182,7 +5217,8 @@ async function loadWorkReview() {
     section.open = row.id === data.submissions.at(-1)?.id;
     const title = document.createElement("summary");
     const labels = {review: "на проверке", accepted: "принята", revision: "возвращена на доработку"};
-    title.textContent = `Версия ${row.version} · ${labels[row.status] || row.status} · ${formatTime(row.submitted_at)} · файлов: ${(row.files || []).length}`; section.append(title);
+    const stageLabel = Number.isInteger(row.stage) ? `Часть ${row.stage + 1} · ` : "";
+    title.textContent = `${stageLabel}Версия ${row.version} · ${labels[row.status] || row.status} · ${formatTime(row.submitted_at)} · файлов: ${(row.files || []).length}`; section.append(title);
     if (row.comment) { const p = document.createElement("p"); p.textContent = `Комментарий исполнителя: ${row.comment}`; section.append(p); }
     const canDeliver = row.status === "accepted" && row.id === data.submissions.at(-1)?.id && data.status === "quality_accepted";
     let selectAll = null;

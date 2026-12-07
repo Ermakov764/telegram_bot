@@ -2063,6 +2063,17 @@ textarea {
   box-sizing: border-box;
 }
 
+.dialog #stagedPayment {
+  width: auto;
+  margin-right: 0.4rem;
+}
+
+#stagedPaymentFields:not(.hidden) {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
 .dialog input[type="number"]::-webkit-outer-spin-button,
 .dialog input[type="number"]::-webkit-inner-spin-button {
   -webkit-appearance: none;

@@ -145,6 +145,8 @@ async def cancel_inactive_applications(bot, st: MemoryStore, now: datetime) -> N
     for app in list(st.applications.values()):
         if app.status != "awaiting_payment" or st.has_open_payment_verify(app.id):
             continue
+        if app.payment_stages and app.current_stage > 0:
+            continue
         if now - application_last_activity(st, app) < APP_INACTIVE_CANCEL:
             continue
         updated, err = st.terminalize_application(app.id, status="cancelled")
@@ -170,8 +172,8 @@ async def remind_unpaid_applications(bot, st: MemoryStore, now: datetime) -> Non
         left = max(0, (APP_INACTIVE_CANCEL - idle).days)
         text = (
             f"💳 Заявка <code>{app.id[:8]}</code> ждёт оплаты"
-            + (f" ({app.price_rub} ₽)" if app.price_rub else "")
-            + f". Без оплаты она будет отменена примерно через {left} дн."
+            + (f" ({app.amount_due()} ₽)" if app.amount_due() else "")
+            + (". Следующая часть начнётся после подтверждения оплаты." if app.payment_stages and app.current_stage > 0 else f". Без оплаты она будет отменена примерно через {left} дн.")
             + " Нажмите «Оплатить» в карточке заявки или напишите менеджеру."
         )
         if await _send(bot, app.customer_telegram_id, text):
@@ -233,9 +235,11 @@ async def remind_review_ending(bot, st: MemoryStore, now: datetime) -> None:
         deadline = _parse(order.review_deadline_at)
         if not deadline or not (now < deadline <= now + REVIEW_ENDING_BEFORE):
             continue
+        app = st.applications.get(order.application_id)
+        ending = "Откройте файлы и примите часть или отправьте её на доработку." if app and app.payment_stages else "Откройте файлы и примите работу или отправьте на доработку — иначе заказ закроется сам."
         text = (
             f"⏰ По заказу <code>{order.id[:8]}</code> срок проверки заканчивается в течение суток. "
-            "Откройте файлы и примите работу или отправьте на доработку — иначе заказ закроется сам."
+            + ending
         )
         if await _send(bot, order.customer_telegram_id, text):
             order.reminder_flags["review_ending"] = deadline.isoformat()

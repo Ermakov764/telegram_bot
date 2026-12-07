@@ -32,6 +32,7 @@ class ManagerQuote(StatesGroup):
     app_id = State()
     customer_id = State()
     price = State()
+    stages = State()
     requisites = State()
 
 

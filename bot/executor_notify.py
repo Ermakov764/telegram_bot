@@ -174,10 +174,31 @@ async def retry_revision_notifications(bot: Bot, *, data_store=None) -> None:
                         log.exception("Customer revision notification failed")
 
 
+async def retry_stage_notifications(bot: Bot, *, data_store=None) -> None:
+    st = data_store or store
+    for order in list(st.orders.values()):
+        app = st.applications.get(order.application_id)
+        if not app or not app.payment_stages or not order.executor_telegram_id:
+            continue
+        stage = app.payment_stages[app.current_stage]
+        if not stage.get("executor_notice_pending") or order.status != "in_progress":
+            continue
+        text = (f"✅ Оплата подтверждена. Приступайте к части {app.current_stage + 1} "
+                f"из {len(app.payment_stages)} по заказу <code>{escape_html(order.id[:8])}</code>.\n\n"
+                f"{escape_html(stage['description'])}")
+        try:
+            await bot.send_message(order.executor_telegram_id, text)
+            stage["executor_notice_pending"] = False
+            st.save()
+        except Exception:
+            log.exception("Stage notification failed for order %s", order.id[:8])
+
+
 async def notification_retry_loop(bot: Bot) -> None:
     import asyncio
     while True:
         try:
+            await retry_stage_notifications(bot)
             await retry_manager_notifications(bot)
             await retry_work_notifications(bot)
             await retry_revision_notifications(bot)

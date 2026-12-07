@@ -46,11 +46,17 @@ async def send_acceptance_notice(bot, order, st=store):
     if days is None:
         log.warning('Unknown review period for order %s', order.id)
         return
+    app = st.applications.get(order.application_id)
+    staged = bool(app and app.payment_stages)
+    intermediate = bool(staged and app.current_stage < len(app.payment_stages) - 1)
+    review_hint = ('После приёмки будет доступна оплата следующей части.' if intermediate else
+                   'После приёмки начнётся расчёт с исполнителем.' if staged else
+                   f'Срок проверки — {days} дн. Если ответа не будет, после окончания срока начнётся расчёт с исполнителем.')
     text = (f'📦 <b>Работа готова — проверьте результат</b>\n'
             f'Заказ <code>{order.id[:8]}</code>\n\n'
             'Нажмите «Открыть файлы работы», получите и проверьте результат. '
             'После этого можно принять работу или отправить на доработку.\n\n'
-            f'Срок проверки — {days} дн. Если ответа не будет, после окончания срока начнётся расчёт с исполнителем.')
+            f'{review_hint}')
     try:
         await bot.send_message(order.customer_telegram_id, text, reply_markup=acceptance_keyboard(order, st))
     except Exception:
@@ -80,13 +86,38 @@ async def notify_close(bot, order):
             log.exception('Order close notice failed')
 
 
+async def notify_next_stage_payment(bot, app, st=store):
+    if not app.payment_stages or app.status != 'awaiting_payment' or st.has_open_payment_verify(app.id):
+        return
+    stage = app.payment_stages[app.current_stage]
+    if not stage.get('customer_notice_pending'):
+        return
+    from bot.customer_payment_webapp import customer_quote_notify_kb
+    try:
+        await bot.send_message(
+            app.customer_telegram_id,
+            f"✅ Часть принята. Оплатите часть {app.current_stage + 1} из {len(app.payment_stages)} — {stage['amount_rub']} ₽. После проверки чека задание получит тот же исполнитель.",
+            reply_markup=customer_quote_notify_kb(app.id),
+        )
+    except Exception:
+        log.exception('Next stage payment notice failed for application %s', app.id)
+        return
+    stage['customer_notice_pending'] = False
+    st.save()
+
+
 async def process_acceptances(bot, st=store, now=None):
     now = now or datetime.now(timezone.utc)
+    for app in list(st.applications.values()):
+        await notify_next_stage_payment(bot, app, st)
     for order in list(st.orders.values()):
         if order.status != 'delivered' or any(d.get('status') == 'open' for d in order.disputes):
             continue
         if order.review_notice_pending:
             await send_acceptance_notice(bot, order, st)
+        app = st.applications.get(order.application_id)
+        if app and app.payment_stages:
+            continue
         if not order.review_deadline_at:
             continue
         try:

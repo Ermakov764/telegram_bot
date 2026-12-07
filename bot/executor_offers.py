@@ -23,6 +23,10 @@ def offer_format(order, app, offer: dict) -> str:
         amount = compensation_kopecks(app.price_rub if app else None)
     price = f"\nВознаграждение: <b>{format_compensation(amount)}</b>" if amount is not None else "\nВознаграждение: уточните у менеджера"
     desc = (order.description or (app.description if app else "") or "").strip()
+    stage_text = ""
+    if app and app.payment_stages:
+        stage = app.payment_stages[app.current_stage]
+        stage_text = f"\n\nТекущая часть {app.current_stage + 1} из {len(app.payment_stages)}: {escape_html(stage['description'])}"
     from bot.application_details import format_application_details
     details = format_application_details(app).strip() if app else ""
     subject = f"\n\n{details}" if details else ""
@@ -41,6 +45,7 @@ def offer_format(order, app, offer: dict) -> str:
         f"Статус: {escape_html(order_status_label(order.status))}"
         f"{price}{parts}{subject}"
         + (f"\n\n{escape_html(desc)}" if desc else "")
+        + stage_text
         + files
         + "\n\n<i>Заказчик недоступен — вопросы только менеджеру.</i>"
     )
@@ -64,7 +69,7 @@ def offer_keyboard(offer_id: str) -> InlineKeyboardMarkup:
     )
 
 
-def create_offers_for_order(st: MemoryStore, order_id: str) -> list[dict]:
+def create_offers_for_order(st: MemoryStore, order_id: str, *, save: bool = True) -> list[dict]:
     order = st.orders.get(order_id)
     if not order or order.status != "awaiting_executor":
         return []
@@ -94,7 +99,7 @@ def create_offers_for_order(st: MemoryStore, order_id: str) -> list[dict]:
         }
         st.executor_offers.append(row)
         created.append(row)
-    if created:
+    if created and save:
         st.save()
     return created
 

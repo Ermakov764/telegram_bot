@@ -49,7 +49,10 @@ async def send_payment_receipt_to_managers(bot: Bot, app, receipt: dict) -> None
         f"Клиент tg:<code>{app.customer_telegram_id}</code>\n"
         "<i>Проверьте фактическое поступление денег.</i>"
     )
-    kb = manager_payment_review_kb(app.id)
+    if app.payment_stages:
+        stage = app.payment_stages[app.current_stage]
+        caption += f"\nПлатёж {app.current_stage + 1} из {len(app.payment_stages)}: <b>{stage['amount_rub']} ₽</b>"
+    kb = manager_payment_review_kb(app.id, app.payment_receipt_version if app.payment_stages else "")
     delivered_to_forum = False
     if forum_enabled() and await ensure_application_forum_topic(bot, app):
         try:

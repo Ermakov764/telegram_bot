@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 
 def repeat_payment_thread_line(app: ApplicationDraft, *, reject_note: str) -> str | None:
-    price = app.price_rub
+    price = app.amount_due()
     req = (app.payment_requisites or "").strip()
     if price is None or price <= 0 or not req:
         return None
@@ -84,6 +84,6 @@ async def after_payment_rejected(
             bot,
             app,
             kind="quote",
-            hint=f"{app.price_rub} ₽ · повторная оплата",
+            hint=f"{app.amount_due()} ₽ · повторная оплата",
             manager_id=manager_id,
         )

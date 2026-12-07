@@ -64,7 +64,7 @@ async def notify_customer_payment_rejected(
     if not body:
         body = "Оплата не подтверждена. Проверьте реквизиты и приложите чек снова."
     topic = escape_html((app.topic or "—")[:120])
-    price = app.price_rub
+    price = app.amount_due()
     req = (app.payment_requisites or "").strip()
     price_line = ""
     if price and price > 0 and req and form_resent:
@@ -109,6 +109,6 @@ def customer_quote_message_html(
         )
     return (
         f"Цена по «{escape_html(topic[:120])}»:\n"
-        f"<b>{price_rub} ₽</b>{parts_note}\n"
+        f"<b>{price_rub} ₽</b>{escape_html(parts_note)}\n"
         f"{tail}"
     )

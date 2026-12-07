@@ -25,6 +25,8 @@ def order_action_hint(
     if order.status == "awaiting_executor" and can_act:
         eligible = any(o.get("order_id") == order.id and o.get("status") == "pending" and (settings.allow_self_assignment or o.get("executor_telegram_id") not in (order.customer_telegram_id, order.manager_telegram_id)) for o in store.executor_offers)
         return "Ожидается ответ исполнителя" if eligible else "Нет доступных исполнителей для этого заказа"
+    if order.status == "awaiting_stage_payment" and can_act:
+        return "Ожидается оплата следующей части. Чек появится в разделе заявок."
     if order.status == "quality_review" and can_act:
         return ORDER_ATTENTION_LABEL["quality"]
     if order.status == "in_progress" and can_act:
@@ -32,6 +34,9 @@ def order_action_hint(
             return "Заказчик запросил правки — уточните детали и сообщите исполнителю"
         return "Ожидается работа исполнителя" if order.executor_telegram_id else "Отправить на проверку"
     if order.status == "delivered" and can_act:
+        app = store.applications.get(order.application_id)
+        if app and app.payment_stages:
+            return "Ожидается приёмка части заказчиком"
         return "Ожидается приёмка заказчика или окончание срока правок"
     if order.status == "payout_pending" and can_act:
         return "Совершить оплату исполнителю — откройте уведомление бота"

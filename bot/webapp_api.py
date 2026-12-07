@@ -309,9 +309,15 @@ class SendMessageIn(BaseModel):
     reply_to_msg_id: str | None = Field(default=None, max_length=32)
 
 
+class PaymentStageIn(BaseModel):
+    description: str = Field(min_length=1, max_length=1000)
+    amount_rub: int = Field(gt=0, lt=50_000_000)
+
+
 class QuoteIn(BaseModel):
     price_rub: int = Field(gt=0, lt=50_000_000)
     payment_requisites: str = Field(min_length=3, max_length=2000)
+    payment_stages: list[PaymentStageIn] | None = None
 
 
 class RequisitesTemplateIn(BaseModel):
@@ -330,6 +336,11 @@ class TemplateOrderIn(BaseModel):
 
 class RejectPaymentIn(BaseModel):
     note: str = Field(default="", max_length=500)
+    receipt_version: str = ""
+
+
+class ConfirmPaymentIn(BaseModel):
+    receipt_version: str = ""
 
 
 def _resolve_app(app_id: str):
@@ -417,6 +428,7 @@ def _app_item(
         "executor_telegram_id": order.executor_telegram_id if order_allowed else None,
         "id_short": a.id[:8],
         "work_type": a.work_type_name,
+        "work_type_code": a.work_type_code,
         "topic": a.topic,
         "description": (a.description or "")[:300],
         "status": a.status,
@@ -449,6 +461,7 @@ def _app_item(
         "needs_payment_form": (
             a.status == "awaiting_payment"
             and not store.has_open_payment_verify(a.id)
+            and not a.payment_stages
         ),
         "needs_payment_verify": store.has_open_payment_verify(a.id),
         "claimed_by": claimed,
@@ -462,6 +475,7 @@ def _app_item(
         "created_at": a.created_at or "",
         "customer_telegram_id": a.customer_telegram_id,
         "payment_receipt_name": receipt_summary_name(receipt),
+        "payment_receipt_version": a.payment_receipt_version,
         "payment_receipt_primary_name": (
             receipt_file_entries(receipt)[0].get("name")
             if receipt and receipt_file_entries(receipt)
@@ -479,7 +493,10 @@ def _app_item(
             }
             for pr in receipt_file_entries(receipt)
         ],
-        "price_rub": a.price_rub,
+        "price_rub": a.amount_due(),
+        "total_price_rub": a.price_rub,
+        "payment_stages": a.payment_stages,
+        "current_stage": a.current_stage,
         "payment_requisites": (a.payment_requisites or "").strip() or None,
         "attachments_count": len(a.draft_attachments or []),
         "forum_enabled": forum_enabled(),
@@ -558,6 +575,8 @@ def _order_item(
         "status_label": work_delivery_label or order_status_label(o.status),
         "customer_label": f"Заказчик · заказ #{o.id[:8]}",
         "parts_count": o.parts_count,
+        "payment_stages": app.payment_stages if app else [],
+        "current_stage": app.current_stage if app else 0,
         "discipline": app.discipline if app else "",
         "customer_deadline_at": app.customer_deadline_at if app else None,
         "work_details": app.work_details if app else {},
@@ -1728,13 +1747,18 @@ async def post_quote(
     if app.status != "awaiting_price":
         raise HTTPException(400, "Цена уже согласована для этой заявки")
     req = body.payment_requisites.strip()
+    stages = [stage.model_dump() for stage in body.payment_stages] if body.payment_stages is not None else None
+    if stages is not None and (len(stages) != 3 or sum(stage["amount_rub"] for stage in stages) != body.price_rub or any(not stage["description"].strip() for stage in stages)):
+        raise HTTPException(422, "Укажите три части с суммами, равными общей стоимости")
     updated = store.set_quoted(
-        app.id, body.price_rub, payment_requisites=req
+        app.id, body.price_rub, payment_requisites=req, payment_stages=stages
     )
     if not updated:
         raise HTTPException(400, "Не удалось сохранить цену")
     parts_note = ""
-    if updated.parts_count:
+    if updated.payment_stages:
+        parts_note = "\n" + "\n".join(f"Часть {i + 1}: {s['description']} — {s['amount_rub']} ₽" for i, s in enumerate(updated.payment_stages)) + "\nСейчас оплачивается часть 1."
+    elif updated.parts_count:
         parts_note = f" (~{body.price_rub // updated.parts_count} ₽/часть)"
     thread_line = (
         f"Согласована цена: {body.price_rub} ₽{parts_note}.\n"
@@ -1761,7 +1785,7 @@ async def post_quote(
             bot,
             updated,
             kind="quote",
-            hint=f"{body.price_rub} ₽",
+            hint=(f"Платёж 1 из 3: {updated.amount_due()} ₽ · всего {body.price_rub} ₽" if updated.payment_stages else f"{body.price_rub} ₽"),
             manager_id=user.telegram_id,
         )
         return {
@@ -1946,11 +1970,14 @@ async def post_refuse(
 @app.post("/api/manager/applications/{app_id}/payment/confirm")
 async def post_payment_confirm(
     app_id: str,
+    body: ConfirmPaymentIn = ConfirmPaymentIn(),
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
     app = _resolve_app(app_id)
     if not app:
         raise HTTPException(404, "Заявка не найдена")
+    if app.payment_stages and (not body.receipt_version or body.receipt_version != app.payment_receipt_version):
+        raise HTTPException(409, "Чек изменился. Обновите карточку оплаты")
     ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
     if not ok_act:
         raise HTTPException(403, tip)
@@ -1978,6 +2005,8 @@ async def post_payment_reject(
     app = _resolve_app(app_id)
     if not app:
         raise HTTPException(404, "Заявка не найдена")
+    if app.payment_stages and (not body.receipt_version or body.receipt_version != app.payment_receipt_version):
+        raise HTTPException(409, "Чек изменился. Обновите карточку оплаты")
     ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
     if not ok_act:
         raise HTTPException(403, tip)
@@ -2199,6 +2228,7 @@ async def post_customer_report_paid(
     file: UploadFile | None = File(None),
     files: list[UploadFile] = File(default=[]),
     user: WebAppUser = Depends(get_customer_webapp_user),
+    payment_stage: int | None = Form(None),
 ) -> dict:
     app = _resolve_app(app_id)
     if not app or app.customer_telegram_id != user.telegram_id:
@@ -2207,6 +2237,9 @@ async def post_customer_report_paid(
         raise HTTPException(400, "Сейчас оплата не ожидается")
     if store.has_open_payment_verify(app.id):
         raise HTTPException(409, "Оплата уже на проверке")
+    if app.payment_stages and payment_stage != app.current_stage:
+        raise HTTPException(409, "Часть работы изменилась. Откройте актуальную карточку оплаты")
+    receipt_version = app.payment_receipt_version
     uploads: list[UploadFile] = []
     if file is not None:
         uploads.append(file)
@@ -2245,6 +2278,11 @@ async def post_customer_report_paid(
                 )
             )
         receipt = make_receipt_bundle(records)
+        if app.payment_stages and (
+            payment_stage != app.current_stage
+            or receipt_version != app.payment_receipt_version
+        ):
+            raise HTTPException(409, "Платёж изменился. Откройте актуальную карточку оплаты")
         updated = store.report_payment(app.id, receipt=receipt)
         if not updated:
             raise HTTPException(409, "Оплата уже на проверке")

@@ -628,10 +628,13 @@ async def payment_confirm_cb(callback: CallbackQuery) -> None:
     if not _is_manager(callback.from_user.id):
         await callback.answer("Только менеджер", show_alert=True)
         return
-    prefix = callback.data.split(":", 2)[2]
+    prefix = callback.data.split(":")[2]
     app = store.find_by_id_prefix(prefix)
     if not app:
         await callback.answer("Не найдено", show_alert=True)
+        return
+    if app.payment_stages and (len(callback.data.split(":")) != 4 or callback.data.split(":")[3] != app.payment_receipt_version):
+        await callback.answer("Чек изменился. Откройте актуальную карточку оплаты.", show_alert=True)
         return
     ok, tip = store.manager_may_act_on_application(app.id, callback.from_user.id)
     if not ok:
@@ -700,10 +703,13 @@ async def payment_reject_cb(callback: CallbackQuery) -> None:
     if not _is_manager(callback.from_user.id):
         await callback.answer("Только менеджер", show_alert=True)
         return
-    prefix = callback.data.split(":", 2)[2]
+    prefix = callback.data.split(":")[2]
     app = store.find_by_id_prefix(prefix)
     if not app:
         await callback.answer("Не найдено", show_alert=True)
+        return
+    if app.payment_stages and (len(callback.data.split(":")) != 4 or callback.data.split(":")[3] != app.payment_receipt_version):
+        await callback.answer("Чек изменился. Откройте актуальную карточку оплаты.", show_alert=True)
         return
     ok, tip = store.manager_may_act_on_application(app.id, callback.from_user.id)
     if not ok:
@@ -779,6 +785,7 @@ async def quote_start(callback: CallbackQuery, state: FSMContext) -> None:
         app_id=app.id,
         customer_id=app.customer_telegram_id,
         return_to_chat=back_to_chat,
+        payment_stages=None,
     )
     await callback.message.answer(  # type: ignore[union-attr]
         f"💰 <code>{app.id[:8]}</code> · {escape_html(app.work_type_name)}\n"
@@ -792,8 +799,8 @@ async def quote_send(message: Message, state: FSMContext) -> None:
     if not _is_manager(message.from_user.id):  # type: ignore[union-attr]
         return
     raw = (message.text or "").strip().replace(" ", "")
-    if not raw.isdigit():
-        await message.answer("Число, например 3000")
+    if not raw.isdigit() or int(raw) <= 0:
+        await message.answer("Положительная сумма в рублях, например 3000")
         return
     price = int(raw)
     data = await state.get_data()
@@ -809,12 +816,40 @@ async def quote_send(message: Message, state: FSMContext) -> None:
         await state.clear()
         return
     await state.update_data(price_rub=price)
+    if cur_app.work_type_code in ("thesis_higher", "thesis_spo"):
+        await state.set_state(ManagerQuote.stages)
+        await message.answer("Для оплаты в три этапа отправьте три строки в формате «сумма | описание части». Суммы должны составлять общую цену. Для полной оплаты отправьте 0.")
+        return
     await state.set_state(ManagerQuote.requisites)
     await message.answer(
         "Теперь отправьте <b>реквизиты для перевода</b> одним сообщением "
         "(СБП, карта, счёт, комментарий к переводу).\n/cancel — отмена."
     )
     return
+
+
+@router.message(ManagerQuote.stages)
+async def quote_stages(message: Message, state: FSMContext) -> None:
+    if not _is_manager(message.from_user.id):
+        return
+    raw = (message.text or "").strip()
+    stages = None
+    if raw != "0":
+        stages = []
+        for line in raw.splitlines():
+            amount, separator, description = line.partition("|")
+            amount = amount.strip().replace(" ", "")
+            if not separator or not amount.isdigit() or int(amount) <= 0 or not description.strip() or len(description.strip()) > 1000:
+                await message.answer("Отправьте три строки в формате «сумма | описание части» или 0 для полной оплаты.")
+                return
+            stages.append({"amount_rub": int(amount), "description": description.strip()})
+        data = await state.get_data()
+        if len(stages) != 3 or sum(stage["amount_rub"] for stage in stages) != data.get("price_rub"):
+            await message.answer("Нужно три части. Сумма платежей должна равняться общей цене.")
+            return
+    await state.update_data(payment_stages=stages)
+    await state.set_state(ManagerQuote.requisites)
+    await message.answer("Теперь отправьте реквизиты для перевода одним сообщением. /cancel — отмена.")
 
 
 @router.message(ManagerQuote.requisites)
@@ -846,7 +881,7 @@ async def quote_requisites(message: Message, state: FSMContext) -> None:
         await state.clear()
         return
     app = store.set_quoted(
-        data["app_id"], price, payment_requisites=requisites
+        data["app_id"], price, payment_requisites=requisites, payment_stages=data.get("payment_stages")
     )
     if not app:
         await state.clear()
@@ -854,7 +889,9 @@ async def quote_requisites(message: Message, state: FSMContext) -> None:
         return
     customer_id = int(data["customer_id"])
     parts_note = ""
-    if app.parts_count:
+    if app.payment_stages:
+        parts_note = "\n" + "\n".join(f"Часть {i + 1}: {s['description']} — {s['amount_rub']} ₽" for i, s in enumerate(app.payment_stages)) + "\nСейчас оплачивается часть 1."
+    elif app.parts_count:
         per = price // app.parts_count
         parts_note = f" (~{per} ₽/часть)"
     from bot.customer_payment_webapp import (
@@ -884,7 +921,7 @@ async def quote_requisites(message: Message, state: FSMContext) -> None:
         message.bot,
         app,
         kind="quote",
-        hint=text.split("\n", 1)[-1].strip()[:120],
+        hint=(f"Платёж 1 из 3: {app.amount_due()} ₽ · всего {price} ₽" if app.payment_stages else text.split("\n", 1)[-1].strip()[:120]),
         manager_id=message.from_user.id,  # type: ignore[union-attr]
     )
     await send_to_forum(

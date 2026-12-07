@@ -49,7 +49,7 @@ def manager_attention_entries(
         out.append((priority, app, kind))
 
     for app in store.manager_in_progress_applications(manager_telegram_id):
-        if store.active_order_for_application(app.id):
+        if store.active_order_for_application(app.id) and not (app.payment_stages and app.status == "awaiting_payment"):
             continue
         if store.has_open_payment_verify(app.id):
             add(app, 100, "payment")

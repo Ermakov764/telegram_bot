@@ -297,6 +297,18 @@
           required
           autocomplete="off"
         />
+        <div id="stagedPaymentOptions" class="hidden">
+          <label><input id="stagedPayment" type="checkbox" /> Разделить работу и оплату на три части</label>
+          <div id="stagedPaymentFields" class="hidden">
+            <p class="muted small">Опишите каждую часть и укажите сумму. Суммы должны совпадать с общей стоимостью.</p>
+            <label>Часть 1 <input id="stageDescription1" maxlength="1000" placeholder="Что входит в часть 1" /></label>
+            <input id="stageAmount1" type="number" min="1" placeholder="Сумма части 1, ₽" />
+            <label>Часть 2 <input id="stageDescription2" maxlength="1000" placeholder="Что входит в часть 2" /></label>
+            <input id="stageAmount2" type="number" min="1" placeholder="Сумма части 2, ₽" />
+            <label>Часть 3 <input id="stageDescription3" maxlength="1000" placeholder="Что входит в часть 3" /></label>
+            <input id="stageAmount3" type="number" min="1" placeholder="Сумма части 3, ₽" />
+          </div>
+        </div>
         <div class="req-templates">
           <div class="req-templates__head">
             <span class="label">Шаблоны реквизитов</span>

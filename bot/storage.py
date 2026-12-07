@@ -45,12 +45,20 @@ class ApplicationDraft:
     customer_notify_message_id: int | None = None
     draft_attachments: list[dict[str, Any]] = field(default_factory=list)
     payment_receipt: dict[str, Any] | None = None
+    payment_receipt_version: str = ""
     price_rub: int | None = None
     payment_requisites: str = ""
     quoted_at: str | None = None
     payment_reject_note: str | None = None
     payment_reject_history: list[dict[str, Any]] = field(default_factory=list)
+    payment_stages: list[dict[str, Any]] = field(default_factory=list)
+    current_stage: int = 0
     reminder_flags: dict[str, str] = field(default_factory=dict)
+
+    def amount_due(self) -> int | None:
+        if self.payment_stages:
+            return self.payment_stages[self.current_stage]["amount_rub"]
+        return self.price_rub
 
 
 @dataclass
@@ -760,6 +768,7 @@ class MemoryStore:
         entity_id: str,
         *,
         task_types: set[str] | None = None,
+        save: bool = True,
     ) -> int:
         now = utc_now_iso()
         n = 0
@@ -771,7 +780,7 @@ class MemoryStore:
             t.status = "completed"
             t.updated_at = now
             n += 1
-        if n:
+        if n and save:
             self.save()
         return n
 
@@ -846,6 +855,10 @@ class MemoryStore:
         if not receipt.get("file_id") or receipt.get("kind") not in ("file", "photo"):
             return None
         app.payment_receipt = dict(receipt)
+        app.payment_receipt_version = uuid4().hex[:8]
+        if app.payment_stages:
+            app.payment_stages[app.current_stage]["receipt"] = dict(receipt)
+            app.payment_stages[app.current_stage]["customer_notice_pending"] = False
         app.payment_reject_note = None
         self.upsert_payment_verify_task(app_id)
         self.save()
@@ -864,7 +877,18 @@ class MemoryStore:
             return None, "NO_TASK"
         if not app.payment_receipt:
             return None, "NO_RECEIPT"
-        self.complete_tasks(app_id, task_types={"payment_verify"})
+        if app.payment_stages:
+            stage = app.payment_stages[app.current_stage]
+            if stage.get("status") != "awaiting_payment":
+                return None, "BAD_STATUS"
+            order = self.order_for_application(app_id)
+            if app.current_stage and (not order or order.status != "awaiting_stage_payment" or not order.executor_telegram_id):
+                return None, "BAD_STATUS"
+            stage.update(status="in_progress", paid_at=utc_now_iso())
+            if order:
+                order.status = "in_progress"
+                stage["executor_notice_pending"] = True
+        self.complete_tasks(app_id, task_types={"payment_verify"}, save=False)
         app.status = "in_progress"
         manager_id = self.application_claimed_by(app_id)
         self._create_order_from_application(app, manager_id=manager_id, save=False)
@@ -929,6 +953,8 @@ class MemoryStore:
             return None, "Заявка не найдена"
         if app.status in self._TERMINAL_APP_STATUSES:
             return None, "Заявка уже завершена"
+        if app.payment_stages and self.active_order_for_application(app_id):
+            return None, "У заявки есть действующий заказ. Управляйте им в карточке заказа."
         if status == "closed" and app.status not in self._MANAGER_MAY_COMPLETE_STATUSES:
             return (
                 None,
@@ -1027,8 +1053,8 @@ class MemoryStore:
         if settings.executor_ids():
             from bot.executor_offers import create_offers_for_order
 
-            create_offers_for_order(self, order.id)
-        else:
+            create_offers_for_order(self, order.id, save=save)
+        elif not app.payment_stages:
             order = self._auto_match_executor_stub(order.id, save=False) or order
         if save:
             self.save()
@@ -1108,6 +1134,9 @@ class MemoryStore:
                "version": len(self.submissions_for_order(order_id)) + 1,
                "files": files, "comment": comment[:4000], "submitted_at": utc_now_iso(),
                "status": "review", "review_comment": "", "manager_notice_pending": True}
+        app = self.applications.get(order.application_id)
+        if app and app.payment_stages:
+            row["stage"] = app.current_stage
         self.work_submissions.append(row)
         updated, err = self.advance_order(order_id, action="submit_review")
         if not updated:
@@ -1455,6 +1484,9 @@ class MemoryStore:
         order = self.orders.get(order_id)
         if not order:
             return None, "Заказ не найден"
+        app = self.applications.get(order.application_id)
+        if status == "closed" and app and app.payment_stages and any(stage.get("status") != "accepted" for stage in app.payment_stages):
+            return None, "Сначала заказчик должен принять все оплаченные части заказа."
         if order.status in self._TERMINAL_ORDER_STATUSES:
             return None, "Заказ уже завершён"
         if status == "closed" and order.status not in self._ORDER_MAY_CLOSE_STATUSES:
@@ -1967,7 +1999,7 @@ class MemoryStore:
             for a in self.applications.values()
             if a.status not in self._TERMINAL_APP_STATUSES
             and self.application_claimed_by(a.id) == manager_telegram_id
-            and not self.active_order_for_application(a.id)
+            and (not self.active_order_for_application(a.id) or (a.payment_stages and a.status == "awaiting_payment"))
         ]
         apps.sort(key=lambda a: a.created_at, reverse=True)
         return apps
@@ -2134,6 +2166,8 @@ class MemoryStore:
             return None
         if self.has_open_payment_verify(app_id):
             return None
+        if app.payment_stages:
+            return None
         app.price_rub = int(price_rub)
         app.payment_requisites = (payment_requisites or "").strip()[:2000]
         app.quoted_at = utc_now_iso()
@@ -2147,10 +2181,31 @@ class MemoryStore:
         price_rub: int,
         *,
         payment_requisites: str = "",
+        payment_stages: list[dict[str, Any]] | None = None,
     ) -> ApplicationDraft | None:
         app = self.applications.get(app_id)
         if not app:
             return None
+        if payment_stages is not None:
+            valid_stages = all(
+                isinstance(stage.get("amount_rub"), int)
+                and stage["amount_rub"] > 0
+                and str(stage.get("description", "")).strip()
+                for stage in payment_stages
+            )
+            if len(payment_stages) != 3 or not valid_stages:
+                return None
+            if sum(stage["amount_rub"] for stage in payment_stages) != price_rub:
+                return None
+            app.payment_stages = [
+                {
+                    "description": str(stage["description"]).strip()[:1000],
+                    "amount_rub": stage["amount_rub"],
+                    "status": "awaiting_payment" if index == 0 else "pending",
+                }
+                for index, stage in enumerate(payment_stages)
+            ]
+            app.current_stage = 0
         app.status = "awaiting_payment"
         app.price_rub = int(price_rub)
         app.payment_requisites = (payment_requisites or "").strip()[:2000]
@@ -2160,10 +2215,42 @@ class MemoryStore:
         self.save()
         return app
 
+    def accept_order_stage(self, order_id: str) -> tuple[OrderDraft | None, str | None]:
+        order = self.orders.get(order_id)
+        app = self.applications.get(order.application_id) if order else None
+        if not order or not app or not app.payment_stages or order.status != "delivered":
+            return None, "Приёмка части недоступна"
+        if any(d.get("status") == "open" for d in order.disputes):
+            return None, "По заказу открыт спор"
+        stage = app.payment_stages[app.current_stage]
+        if stage.get("status") != "in_progress":
+            return None, "Часть уже принята"
+        stage.update(status="accepted", accepted_at=utc_now_iso())
+        if app.current_stage == len(app.payment_stages) - 1:
+            order.customer_accepted_at = utc_now_iso()
+            return self.terminalize_order(order.id, status="closed")
+        app.current_stage += 1
+        app.payment_stages[app.current_stage]["status"] = "awaiting_payment"
+        app.payment_stages[app.current_stage]["customer_notice_pending"] = True
+        app.payment_receipt = None
+        app.payment_reject_note = None
+        app.status = "awaiting_payment"
+        app.quoted_at = utc_now_iso()
+        app.reminder_flags = {}
+        order.status = "awaiting_stage_payment"
+        order.review_deadline_at = None
+        order.review_notice_pending = False
+        order.review_requested_at = None
+        order.review_delivery_token = None
+        order.review_opened_token = None
+        order.review_opened_indices = []
+        self.save()
+        return order, None
+
     # --- Отмена и возврат после оплаты -------------------------------------
 
     _ORDER_MAY_CANCEL_PAID = frozenset(
-        {"awaiting_executor", "in_progress", "reassignment_pending", "quality_review"}
+        {"awaiting_executor", "in_progress", "reassignment_pending", "quality_review", "awaiting_stage_payment"}
     )
 
     @staticmethod
@@ -2261,7 +2348,8 @@ class MemoryStore:
         if len(reason) < 3:
             return None, "Укажите причину отмены"
         app = self.applications.get(order.application_id)
-        amount = refund_rub if refund_rub is not None else (app.price_rub if app else None)
+        paid_amount = sum(s["amount_rub"] for s in app.payment_stages if s.get("paid_at")) if app and app.payment_stages else (app.price_rub if app else None)
+        amount = refund_rub if refund_rub is not None else paid_amount
         if amount is not None and amount < 0:
             return None, "Сумма возврата не может быть отрицательной"
         now = utc_now_iso()
@@ -2286,6 +2374,10 @@ class MemoryStore:
             "executor_notified": executor_id is None,
         }
         order.status = "refund_pending"
+        if app and app.payment_stages:
+            app.status = "in_progress"
+            app.payment_stages[app.current_stage]["customer_notice_pending"] = False
+            self.cancel_tasks_for_entity(app.id)
         self.cancel_tasks_for_entity(order_id)
         task = self._create_work_task(
             "refund",

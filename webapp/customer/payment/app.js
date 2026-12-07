@@ -211,8 +211,10 @@ function renderView(data) {
 
   const priceStr = formatRub(data.price_rub);
   $("priceRub").textContent = priceStr || "Сумма уточняется";
-  setVisible($("partsHint"), data.parts_count > 1);
-  if (data.parts_count > 1) {
+  setVisible($("partsHint"), data.payment_stages?.length > 0 || data.parts_count > 1);
+  if (data.payment_stages?.length) {
+    $("partsHint").textContent = `Платёж ${data.current_stage + 1} из ${data.payment_stages.length} · ${data.payment_stages[data.current_stage].description} · всего ${formatRub(data.total_price_rub)}`;
+  } else if (data.parts_count > 1) {
     $("partsHint").textContent = `Оплата за весь заказ (${data.parts_count} частей)`;
   }
 
@@ -292,6 +294,9 @@ async function apiGet(path) {
 
 async function apiPostFiles(path, files) {
   const fd = new FormData();
+  if (view?.payment_stages?.length) {
+    fd.append("payment_stage", String(view.current_stage));
+  }
   for (const file of files) {
     fd.append("files", file, file.name);
   }
