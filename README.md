@@ -68,9 +68,9 @@ WEBAPP_LISTEN=1
 
 ---
 
-## Mini App менеджера
+## Mini App менеджера (V2)
 
-API и статика: `http://127.0.0.1:8787` (при `WEBAPP_LISTEN=1`).
+API и статика: `http://127.0.0.1:8787` (при `WEBAPP_LISTEN=1`). Точка входа Mini App — корень `/` (разметка `webapp/manager_v2`).
 
 Панель содержит очередь задач, заявки, заказы и финансы. В карточке доступны
 переписки с заказчиком и исполнителем, материалы, проверка оплаты и результатов.
@@ -114,6 +114,10 @@ TUNNEL_PROTOCOL=http2 sh scripts/miniapp_tunnel_vpn_bypass.sh
 ```
 
 Скопируйте HTTPS URL в `.env` как `WEBAPP_PUBLIC_URL`, перезапустите бота. В менеджере появится **📱 Панель**.
+
+### Продакшен Mini App
+
+См. [docs/PRODUCTION.md](docs/PRODUCTION.md). Кратко: `WEBAPP_PRODUCTION=1`, `WEBAPP_DEV_BYPASS=0`, HTTPS `WEBAPP_PUBLIC_URL`, вход только через **📱 Панель** в Telegram.
 
 ### Локальная отладка без Telegram
 

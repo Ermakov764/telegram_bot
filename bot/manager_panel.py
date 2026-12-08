@@ -18,6 +18,13 @@ from bot.payment_receipt_util import receipt_file_entries
 from bot.storage import ApplicationDraft, MemoryStore, utc_now_iso
 
 MOSCOW = ZoneInfo("Europe/Moscow")
+panel_sequence = 0
+
+
+def bump_panel_sequence() -> int:
+    global panel_sequence
+    panel_sequence += 1
+    return panel_sequence
 
 
 def local_time(value: str | None) -> str:
@@ -145,16 +152,72 @@ def row_status(st, app, order):
         return "verify" if st.has_open_payment_verify(app.id) else "wait"
     if not order:
         return "quote"
+    if order.status == "awaiting_executor":
+        return "found" if order.executor_telegram_id or order.executor_accepted_at else "assign"
     if order.status == "in_progress" and order.review_requested_at:
         return "revision"
     if order.status == "in_progress" and st.submissions_for_order(order.id):
         if st.submissions_for_order(order.id)[-1].get("status") == "revision":
             return "revision"
     return {
-        "awaiting_executor": "assign", "in_progress": "work", "quality_review": "review",
+        "in_progress": "work", "quality_review": "review",
         "quality_accepted": "ready", "delivered": "delivered", "payout_pending": "payout",
         "refund_pending": "refund", "awaiting_stage_payment": "wait", "reassignment_pending": "agree",
     }.get(order.status, "work")
+
+
+def _catalog_ids_for_telegram_file(catalog: dict[str, dict], telegram_file_id: str) -> list[str]:
+    return [file_id for file_id, item in catalog.items() if item.get("file_id") == telegram_file_id]
+
+
+def chat_message_rows(st, app, order, catalog: dict[str, dict]) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {}
+    for role in ("customer", "executor"):
+        if role == "customer":
+            records = st.conversation_for_application(app.id, limit=150)
+            rows_out = []
+            for record in records[-150:]:
+                item = {
+                    "text": record.get("text", ""),
+                    "me": record.get("who") == "manager",
+                    "time": local_time(record.get("at")),
+                    "manager": "Менеджер",
+                }
+                if record.get("file_id"):
+                    ids = _catalog_ids_for_telegram_file(catalog, record["file_id"])
+                    if ids:
+                        item["fileIds"] = ids
+                    else:
+                        item["file"] = record.get("file_name") or "Вложение"
+                if record.get("msg_id"):
+                    item["msgId"] = record["msg_id"]
+                rows_out.append(item)
+            out[role] = rows_out
+            continue
+        if not order:
+            out[role] = []
+            continue
+        rows_out = []
+        for record in st.executor_conversation(order.id)[-150:]:
+            item = {
+                "text": record.get("text", ""),
+                "me": record.get("sender") == "manager",
+                "time": local_time(record.get("at")),
+                "manager": "Менеджер",
+            }
+            attachment = record.get("attachment") or {}
+            telegram_id = attachment.get("file_id")
+            if telegram_id:
+                ids = _catalog_ids_for_telegram_file(catalog, telegram_id)
+                if ids:
+                    item["fileIds"] = ids
+                else:
+                    item["file"] = attachment.get("name") or "Файл"
+            if record.get("id"):
+                item["msgId"] = record["id"]
+            rows_out.append(item)
+        out[role] = rows_out
+    return out
 
 
 def row_projection(st, app, manager_id):
@@ -247,16 +310,13 @@ def row_projection(st, app, manager_id):
                 "resultVersions224": result_versions(st, order, catalog, index),
             })
         base.update(paymentStages=stages, stageIndex=app.current_stage)
-    messages = {}
-    for role in ("customer", "executor"):
-        records = st.conversation_for_application(app.id, limit=150) if role == "customer" else st.executor_conversation(order.id) if order else []
-        messages[role] = [{"text": record.get("text", ""), "me": record.get("who") == "manager" or record.get("sender") == "manager",
-                           "time": local_time(record.get("at")), "manager": "Менеджер"} for record in records[-150:]]
+    messages = chat_message_rows(st, app, order, catalog)
     return base, catalog, messages, meta.get("notes", [])
 
 
 def bootstrap(st: MemoryStore, manager_id: int) -> dict:
     result = {"manager": {"id": str(manager_id), "name": str(manager_id)},
+              "sequence": panel_sequence,
               "managers": [{"id": str(uid), "name": f"Менеджер {uid}"} for uid in sorted(settings.manager_ids())],
               "rows": [], "messages": {}, "unreadByRole": {}, "notes": {}, "files": {}, "quoteDrafts": {}}
     for app in sorted(st.applications.values(), key=lambda value: value.created_at, reverse=True):

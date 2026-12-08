@@ -1,11 +1,14 @@
 /* Server-backed behaviour for the supplied Manager Mini App layout. */
 const serverApi = window.ManagerAPI;
+const productionMode = document.querySelector('meta[name="webapp-production"]')?.content === "1";
 let serverConnected = false;
+document.body.classList.add("server-required");
 let requestBusy = false;
 let pendingSnapshot = null;
+let panelSequence = 0;
 const commandIds = new Map();
-const chatFrames = new Map();
 const uploadIds = new Map();
+const nativeRenderChat = renderChat;
 
 function setConnection(message, error = false) {
   const banner = $("connectionBanner");
@@ -26,18 +29,16 @@ function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
   replaceValues(managers, Object.fromEntries([snapshot.manager, ...(snapshot.managers || [])].map(item => [item.id, item.name])));
   const existing = new Map(rows.map(row => [row.id, row]));
   rows = snapshot.rows.map(row => Object.assign(existing.get(row.id) || {}, row));
+  const priorChatKey = selected && tab === "chat" ? chatKey(rows.find(row => row.id === selected) || {id: selected}, chatRole) : "";
+  const priorThread = $("thread");
+  const keepScroll = priorThread && tab === "chat" ? priorThread.scrollHeight - priorThread.scrollTop - priorThread.clientHeight < 90 : false;
   replaceValues(logs, snapshot.messages);
+  panelSequence = snapshot.sequence || panelSequence;
   replaceValues(notesByOrder, snapshot.notes);
   replaceValues(unreadByRole, snapshot.unreadByRole);
   replaceValues(quoteDrafts, snapshot.quoteDrafts);
   reqMacros = snapshot.requisiteMacros || [];
   const accessibleIds = new Set(rows.filter(row => row.owner).map(row => row.id));
-  for (const [key, frame] of chatFrames) {
-    if (!accessibleIds.has(key.split("|")[0])) {
-      frame.remove();
-      chatFrames.delete(key);
-    }
-  }
   for (const [id, entry] of fileRegistry) {
     if (!snapshot.files?.[id]) {
       if (entry.url) URL.revokeObjectURL(entry.url);
@@ -56,7 +57,14 @@ function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
     mobileDetail = false;
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   }
-  if (renderPage) render();
+  if (tab === "chat" && selected && rows.some(row => row.id === selected)) {
+    nativeRenderChat(rows.find(row => row.id === selected));
+    if (keepScroll && priorChatKey === chatKey(rows.find(row => row.id === selected), chatRole)) {
+      const thread = $("thread");
+      if (thread) thread.scrollTop = thread.scrollHeight;
+    }
+  } else if (renderPage) render();
+  if (serverConnected) document.body.classList.add("server-integrated");
 }
 
 const originalCapacity = renderCapacity;
@@ -76,6 +84,7 @@ async function connectManagerFrontend({ background = false } = {}) {
   try {
     const snapshot = await serverApi.bootstrap();
     serverConnected = true;
+    document.body.classList.remove("server-offline");
     setConnection("");
     if (background && (document.querySelector("dialog[open]") || tab === "chat" || isBoard())) {
       const changed = JSON.stringify(snapshot.rows.map(row => [row.id, row.version, row.unread])) !== JSON.stringify(rows.map(row => [row.id, row.version, row.unread]));
@@ -88,11 +97,11 @@ async function connectManagerFrontend({ background = false } = {}) {
       if (selected && !snapshot.rows.some(row => row.id === selected)) applyServerSnapshot(snapshot);
     } else applyServerSnapshot(snapshot);
   } catch (error) {
-    setConnection(error.message, true);
+    serverConnected = false;
+    document.body.classList.add("server-offline");
+    setConnection(productionMode ? "Откройте панель из бота (📱 Панель). Прямой вход по ссылке без Telegram недоступен." : error.message, true);
     if ([401,403].includes(error.status)) {
       rows = [];
-      for (const frame of chatFrames.values()) frame.remove();
-      chatFrames.clear();
       render();
     }
   }
@@ -175,29 +184,50 @@ saveQuoteDraft = function (announce = false) {
   }, announce ? 0 : 1200);
 };
 
-// Reuse the existing chat engine, including attachments, replies, previews and drafts.
 renderChat = function (row) {
-  $("main").classList.add("chat-mode", "mobile-detail");
-  if (!roleName(row, chatRole)) chatRole = "customer";
-  lastRole[row.id] = chatRole;
-  const key = `${row.id}|${chatRole}|${row.conversationId || "customer"}`;
-  const currentFrame = chatFrames.get(key);
-  if (currentFrame && document.querySelector(".manager-chat-frame") === currentFrame) return;
-  $("detail").innerHTML = `<div class="chat-shell"><header class="chat-top"><button class="secondary" id="chatBack" aria-label="Назад к списку">←</button><div class="chat-top-info"><b>${esc(row.displayId)} · ${esc(row.title)}</b><small>${info[row.status][0]} · ${esc(row.due)}</small></div><button class="secondary" id="chatCard">Карточка ↗</button></header><aside class="chat-switch" aria-label="Переписки по заказу"><div class="chat-people">${["customer","executor"].map(role => roleButton(row, role)).join("")}</div>${toolsHTML(row)}</aside><section class="manager-chat-host" aria-label="Переписка"></section></div>`;
-  let frame = currentFrame;
-  if (!frame) {
-    frame = document.createElement("iframe");
-    frame.className = "manager-chat-frame";
-    frame.title = `Переписка с ${chatRole === "executor" ? "исполнителем" : "заказчиком"}`;
-    const id = chatRole === "executor" ? row.orderId : row.applicationId;
-    frame.src = `/manager/chat?embedded=1&role=${chatRole}&id=${encodeURIComponent(id)}&assignment=${encodeURIComponent(row.conversationId || "customer")}`;
-    chatFrames.set(key, frame);
-  }
-  document.querySelector(".manager-chat-host").append(frame);
+  nativeRenderChat(row);
   const noteInput = $("noteText");
-  if (noteInput) noteInput.oninput = event => {noteDrafts[row.id] = event.target.value;};
-  if (unreadRole(row, chatRole)) void runServerCommand(row, "conversation.read", {role:chatRole});
+  if (noteInput) noteInput.oninput = event => { noteDrafts[row.id] = event.target.value; };
+  if (serverConnected && unreadRole(row, chatRole)) void runServerCommand(row, "conversation.read", { role: chatRole });
 };
+
+async function sendIntegratedChat(row) {
+  const role = chatRole;
+  const key = chatKey(row, role);
+  const text = ($("message")?.value || "").trim();
+  const localIds = attachments[key] || [];
+  const files = localIds.map(id => fileRegistry.get(id)?.file).filter(Boolean);
+  if (!text && !files.length) return false;
+  requestBusy = true;
+  document.body.classList.add("server-busy");
+  try {
+    if (files.length) {
+      const appId = row.applicationId || row.id;
+      if (role === "executor") {
+        if (!row.orderId) throw new Error("Исполнитель ещё не назначен");
+        await serverApi.sendExecutorChat(row.orderId, { text: files.length ? text : "", files, caption: text });
+      } else {
+        await serverApi.sendCustomerChat(appId, { text: files.length ? text : "", files, caption: text });
+      }
+      const snapshot = await serverApi.bootstrap();
+      applyServerSnapshot(snapshot, { renderPage: false });
+    } else {
+      const ok = await runServerCommand(row, "message.send", { role, text }, () => {});
+      if (!ok) return false;
+    }
+    delete drafts[key];
+    delete attachments[key];
+    if ($("message")) $("message").value = "";
+    nativeRenderChat(row);
+    return true;
+  } catch (error) {
+    toast(error.message);
+    return false;
+  } finally {
+    requestBusy = false;
+    document.body.classList.remove("server-busy");
+  }
+}
 
 const originalPreviewFile = previewFile;
 previewFile = async function (id) {
@@ -257,14 +287,27 @@ function stopLocal(event) {
   event.stopImmediatePropagation();
 }
 
+const SERVER_FORMS = new Set(["noteForm", "teamForm", "chatForm", "form", "stageChangeForm", "stagePayoutForm", "managerActionForm"]);
+
 window.addEventListener("submit", async event => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || !SERVER_FORMS.has(form.id)) return;
+  if (!serverConnected) {
+    if (document.body.classList.contains("server-required")) {
+      stopLocal(event);
+      toast(productionMode ? "Нужен вход через Telegram Mini App." : "Нет связи с сервером. Нажмите «Обновить» или откройте панель из бота.");
+    }
+    return;
+  }
   stopLocal(event);
   const row = get();
-  if (event.target.id === "noteForm") {
+  if (form.id === "noteForm") {
     await runServerCommand(row, "note.create", {text:$("noteText").value.trim()}, () => {delete noteDrafts[row.id];});
-  } else if (event.target.id === "teamForm") {
+  } else if (form.id === "teamForm") {
     await runServerCommand(teamTransfer.r, "request.transfer", {managerId:$("teamTo").value, reason:$("teamReason").value.trim()}, () => $("teamDialog").close());
-  } else if (event.target.id === "form") {
+  } else if (form.id === "chatForm") {
+    await sendIntegratedChat(get());
+  } else if (form.id === "form") {
     clearTimeout(quoteSaveTimer);
     if (action === "new") await runServerCommand(row, "request.claim", {}, () => $("modal").close());
     else if (action === "quote" && validateQuote()) {
@@ -323,19 +366,18 @@ window.addEventListener("change", async event => {
 $("reloadSnapshot").onclick = () => connectManagerFrontend();
 render();
 void connectManagerFrontend();
-setInterval(() => {if (!document.hidden) void connectManagerFrontend({background:true});}, 10000);
-setInterval(() => {if (!document.hidden) refreshDeadlines();}, 60000);
-
-window.addEventListener("message", event => {
-  if (event.origin !== location.origin || event.data?.type !== "manager-chat-read") return;
-  const frame = document.querySelector(".manager-chat-frame");
-  const row = get();
-  if (!frame || event.source !== frame.contentWindow || !row || tab !== "chat") return;
-  const expectedId = event.data.role === "executor" ? row.orderId : row.applicationId;
-  if (event.data.id === expectedId && unreadRole(row, event.data.role)) {
-    void runServerCommand(row, "conversation.read", {role:event.data.role});
+async function pollPanelFeed() {
+  if (!serverConnected || document.hidden) return;
+  try {
+    const feed = await serverApi.events(panelSequence);
+    panelSequence = feed.sequence ?? panelSequence;
+    if (feed.refresh) await connectManagerFrontend({ background: true });
+  } catch {
+    /* ignore background feed errors */
   }
-});
+}
+setInterval(() => { if (!document.hidden) void pollPanelFeed(); }, 5000);
+setInterval(() => { if (!document.hidden) refreshDeadlines(); }, 60000);
 
 const cancelQuoteDialog = $("cancel").onclick;
 $("cancel").onclick = async function (event) {

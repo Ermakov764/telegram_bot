@@ -880,6 +880,9 @@ class MemoryStore:
         app.payment_reject_note = None
         self.upsert_payment_verify_task(app_id)
         self.save()
+        from bot.panel_feed import touch_manager_panel_feed
+
+        touch_manager_panel_feed()
         return app
 
     def confirm_payment(
@@ -921,6 +924,9 @@ class MemoryStore:
         manager_id = self.application_claimed_by(app_id)
         self._create_order_from_application(app, manager_id=manager_id, save=False)
         self.save()
+        from bot.panel_feed import touch_manager_panel_feed
+
+        touch_manager_panel_feed()
         return app, None
 
     def reject_payment(
@@ -1112,6 +1118,10 @@ class MemoryStore:
             row["reply_to_msg_id"] = reply_to_msg_id
         self.executor_messages.append(row)
         self.save()
+        if sender in {"executor", "system"}:
+            from bot.panel_feed import touch_manager_panel_feed
+
+            touch_manager_panel_feed()
         return row
 
     def executor_conversation(self, order_id: str) -> list[dict]:
@@ -1175,6 +1185,9 @@ class MemoryStore:
             self.work_submissions.remove(row)
             return None, err
         self.add_executor_message(order_id, sender="system", sender_id=executor_id, text=f"Исполнитель сдал работу на проверку · версия {row['version']}", attachment=None)
+        from bot.panel_feed import touch_manager_panel_feed
+
+        touch_manager_panel_feed()
         return row, None
 
     def review_executor_work(self, order_id: str, manager_id: int, decision: str, comment: str) -> tuple[dict | None, str | None]:

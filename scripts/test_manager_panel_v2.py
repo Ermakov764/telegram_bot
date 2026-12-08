@@ -69,6 +69,9 @@ async def main():
             assert free['status'] == 'new' and free['desc'] == ''
             claimed = await command('request.claim', {}, 'claim')
             assert claimed.status_code == 200, claimed.text
+            send_msg = await command('message.send', {'role':'customer', 'text':'Здравствуйте, уточняю детали'}, 'chat-msg')
+            assert send_msg.status_code == 200, send_msg.text
+            assert send_msg.json()['messages'][f'{application.id}|customer'][-1]['text'] == 'Здравствуйте, уточняю детали'
             replay = await client.post(f'/api/manager/requests/{application.id}/commands', json={'command':'request.claim', 'payload':{}}, headers={'If-Match':str(free['version']), 'Idempotency-Key':'claim'})
             assert replay.status_code == 200
             stale = await command('note.create', {'text':'stale'}, 'stale', version=free['version'])

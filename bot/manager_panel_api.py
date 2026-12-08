@@ -21,6 +21,10 @@ router = APIRouter(prefix="/api/manager")
 command_locks: dict[str, asyncio.Lock] = {}
 
 
+def _touch_panel_feed() -> None:
+    panel.bump_panel_sequence()
+
+
 async def manager_user(request: Request):
     from bot.webapp_api import get_webapp_user
     return await get_webapp_user(request)
@@ -46,6 +50,12 @@ def check_version(request, app):
 @router.get("/bootstrap")
 async def get_bootstrap(user: WebAppUser = Depends(manager_user)):
     return panel.bootstrap(store, user.telegram_id)
+
+
+@router.get("/events")
+async def poll_manager_events(since: int = 0, user: WebAppUser = Depends(manager_user)):
+    sequence = panel.panel_sequence
+    return {"sequence": sequence, "refresh": sequence > since}
 
 
 @router.post("/requests/{app_id}/commands")
@@ -84,6 +94,7 @@ async def post_command(app_id: str, body: CommandIn, request: Request, user: Web
         commands[key]["status"] = "completed"
         panel.audit(app, user.telegram_id, body.command)
         store.save()
+        _touch_panel_feed()
     return panel.bootstrap(store, user.telegram_id)
 
 
@@ -145,6 +156,7 @@ async def upload_files(
         await _with_bot(upload)
         panel.audit(app, user.telegram_id, f"Загружено файлов: {len(uploaded)}")
         store.save()
+        _touch_panel_feed()
     result = panel.bootstrap(store, user.telegram_id)
     result["uploadedIds"] = uploaded
     return result

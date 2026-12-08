@@ -33,6 +33,9 @@ def push_payment_receipt_inbox(
         }
     )
     store.save()
+    from bot.panel_feed import touch_manager_panel_feed
+
+    touch_manager_panel_feed()
 
 
 def payment_submitted_customer_html(app: ApplicationDraft) -> str:

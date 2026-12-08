@@ -52,7 +52,7 @@ def is_customer(user_id: int) -> bool:
 
 
 def dev_user_from_headers(headers: dict[str, str]) -> WebAppUser | None:
-    if not settings.webapp_dev_bypass:
+    if settings.webapp_production or not settings.webapp_dev_bypass:
         return None
     raw = headers.get("x-dev-manager-id", "").strip()
     if not raw.isdigit():
@@ -64,7 +64,7 @@ def dev_user_from_headers(headers: dict[str, str]) -> WebAppUser | None:
 
 
 def dev_customer_from_headers(headers: dict[str, str]) -> WebAppUser | None:
-    if not settings.webapp_dev_bypass:
+    if settings.webapp_production or not settings.webapp_dev_bypass:
         return None
     raw = headers.get("x-dev-customer-id", "").strip()
     if not raw.isdigit():

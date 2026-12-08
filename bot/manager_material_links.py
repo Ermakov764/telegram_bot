@@ -95,4 +95,5 @@ async def upload_materials(token: str, files: list[UploadFile] = File(...), comm
                     "pending": True,
                 })
             store.save()
+            panel.bump_panel_sequence()
     return await materials_status(token)

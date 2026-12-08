@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     """Если 1: при старте брать HTTPS URL с ngrok :4040 (ручной WEBAPP_PUBLIC_URL не нужен)."""
     webapp_listen: bool = True
     webapp_dev_bypass: bool = False
+    """Прод: оставьте 0. Только локальная отладка в браузере без Telegram."""
+    webapp_production: bool = False
+    """1 = строгий режим: HTTPS WEBAPP_PUBLIC_URL, без dev-bypass, суженный CORS."""
     manager_forum_chat_id: str = ""
 
     # Защита от флуда и Flood control Telegram (исходящие send_*)

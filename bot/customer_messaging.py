@@ -184,6 +184,9 @@ async def deliver_customer_message(
     store.manager_inbox.append(entry)
     store.upsert_customer_message_task(application_id, body[:500])
     store.save()
+    from bot.panel_feed import touch_manager_panel_feed
+
+    touch_manager_panel_feed()
 
     app_line = f"\nЗаявка {application_id[:8]}: {app.work_type_name} — {app.topic[:50]}"
     forum_delivered = False

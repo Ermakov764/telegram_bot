@@ -266,6 +266,47 @@ async def material_update(st, app, user, payload):
         await flush_outbox(st, app)
 
 
+async def message_send(st, app, user, payload):
+    role = payload.get("role")
+    require(role in {"customer", "executor"}, "Укажите собеседника")
+    text = (payload.get("text") or "").strip()
+    require(text and len(text) <= 4000, "Введите сообщение длиной до 4000 символов")
+    reply_to = (payload.get("replyToMsgId") or "").strip() or None
+    from bot.webapp_api import _with_bot
+    if role == "customer":
+        if reply_to and not st.inbox_row_by_msg_id(app.id, reply_to):
+            reply_to = None
+        from bot.manager_chat import deliver_to_customer
+        async def send(bot):
+            ok, _ = await deliver_to_customer(
+                bot,
+                application_id=app.id,
+                customer_id=app.customer_telegram_id,
+                manager_id=user.telegram_id,
+                text=text,
+                mirror_forum=bool(settings.forum_chat_id()),
+                reply_to_msg_id=reply_to,
+            )
+            require(ok, "Не удалось отправить сообщение заказчику", 502)
+        await _with_bot(send)
+        return
+    order = order_for(st, app)
+    require(order.executor_telegram_id, "Исполнитель ещё не назначен", 409)
+    if order.status in st._TERMINAL_ORDER_STATUSES:
+        raise HTTPException(409, "Заказ закрыт")
+    conversation = st.executor_conversation(order.id)
+    if reply_to and not any(row.get("id") == reply_to for row in conversation):
+        reply_to = None
+    row = st.add_executor_message(order.id, "manager", user.telegram_id, text, reply_to_msg_id=reply_to)
+    from bot.executor_notify import notify_executor_messages
+    try:
+        await _with_bot(lambda bot: notify_executor_messages(bot, order.executor_telegram_id))
+    except Exception:
+        pass
+    if not row:
+        raise HTTPException(502, "Не удалось сохранить сообщение")
+
+
 async def conversation_read(st, app, user, payload):
     role = payload.get("role", "customer")
     require(role in ("customer", "executor"), "Диалог не найден")
@@ -295,7 +336,7 @@ async def assignment_reject(st, app, user, payload):
 
 
 COMMANDS = {
-    "request.claim": claim, "request.transfer": transfer, "note.create": note,
+    "request.claim": claim, "request.transfer": transfer, "note.create": note, "message.send": message_send,
     "quote.save_draft": quote_draft, "order.create": quote, "order.update_terms": quote,
     "payment.verify": payment_verify, "payment.reject": payment_reject,
     "material.update": material_update, "conversation.read": conversation_read,

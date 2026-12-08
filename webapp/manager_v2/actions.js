@@ -114,17 +114,21 @@ window.addEventListener("click", async event => {
     stopLocal(event);
     showModal();
     if ($("decision")) {$("decision").value = button.dataset.decision;refreshVerify();}
-  } else if (button.dataset.chatRole || button.id === "chatProgress" || button.dataset.macro !== undefined) {
-    if (!document.querySelector(".manager-chat-frame")) return;
+  } else if (button.id === "chatProgress" || (button.dataset.macro !== undefined && button.closest(".chat-switch, .macro-strip, .chat-tools"))) {
     stopLocal(event);
-    if (button.dataset.chatRole) {chatRole=button.dataset.chatRole;renderChat(get());}
-    else {
-      if (button.id === "chatProgress") {chatRole="executor";renderChat(get());}
-      const text = button.id === "chatProgress" ? "Подскажите, пожалуйста, как продвигается работа и когда сможете передать результат?" : macrosFor(get(), chatRole)[Number(button.dataset.macro)][1];
-      const frame = document.querySelector(".manager-chat-frame");
-      const insert = () => frame.contentWindow.postMessage({type:"manager-chat-draft",text}, location.origin);
-      if (frame.contentDocument?.readyState === "complete") insert(); else frame.addEventListener("load", insert, {once:true});
-    }
+    const row = get();
+    if (!row || tab !== "chat") return;
+    if (button.id === "chatProgress") chatRole = "executor";
+    const text = button.id === "chatProgress"
+      ? "Подскажите, пожалуйста, как продвигается работа и когда сможете передать результат?"
+      : macrosFor(row, chatRole)[Number(button.dataset.macro)][1];
+    const key = chatKey(row, chatRole);
+    const area = $("message");
+    if (!area) return;
+    area.value = ((drafts[key] || "") + text).trimStart();
+    drafts[key] = area.value;
+    area.focus();
+    if (button.id === "chatProgress") renderChat(row);
   } else if (button.dataset.chatInfo) {
     stopLocal(event);
     showChatInfo(get(), button.dataset.chatInfo);

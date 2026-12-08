@@ -54,5 +54,35 @@
     file: (id) => request(`/api/manager/files/${encodeURIComponent(id)}/download`, {blob:true}),
     preview: (id) => request(`/api/manager/files/${encodeURIComponent(id)}/preview`),
     archive: (id, fileIds) => request(`/api/manager/requests/${encodeURIComponent(id)}/archive`, {method:"POST", body:{file_ids:fileIds}, blob:true}),
+    events: (since = 0) => request(`/api/manager/events?since=${since}`),
+    sendCustomerChat: (appId, { text = "", files = [], caption = "" } = {}) => {
+      const path = files.length > 1
+        ? `/api/manager/applications/${encodeURIComponent(appId)}/messages/files`
+        : files.length === 1
+          ? `/api/manager/applications/${encodeURIComponent(appId)}/messages/file`
+          : `/api/manager/applications/${encodeURIComponent(appId)}/messages`;
+      if (!files.length) return request(path, { method: "POST", body: { text } });
+      const body = new FormData();
+      if (files.length === 1) body.append("file", files[0], files[0].name);
+      else for (const file of files) body.append("files", file, file.name);
+      if (caption) body.append("caption", caption);
+      body.append("group", files.length > 1 ? "1" : "0");
+      return request(path, { method: "POST", body });
+    },
+    sendExecutorChat: (orderId, { text = "", files = [], caption = "" } = {}) => {
+      if (!files.length) {
+        return request(`/api/manager/orders/${encodeURIComponent(orderId)}/executor-chat`, { method: "POST", body: { text } });
+      }
+      const body = new FormData();
+      if (files.length === 1) {
+        body.append("file", files[0], files[0].name);
+        if (caption) body.append("caption", caption);
+        return request(`/api/manager/orders/${encodeURIComponent(orderId)}/executor-chat/file`, { method: "POST", body });
+      }
+      for (const file of files) body.append("files", file, file.name);
+      if (caption) body.append("caption", caption);
+      body.append("idempotency_key", crypto.randomUUID());
+      return request(`/api/manager/orders/${encodeURIComponent(orderId)}/executor-chat/files`, { method: "POST", body });
+    },
   });
 })();

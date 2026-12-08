@@ -92,11 +92,15 @@ CUSTOMER_PAYMENT_DIR = (
     Path(__file__).resolve().parent.parent / "webapp" / "customer" / "payment"
 )
 
+from bot.webapp_production import cors_allow_origins, validate_production_settings
+
+validate_production_settings()
+
 app = FastAPI(title="Manager WebApp API", docs_url=None, redoc_url=None)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=cors_allow_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -111,7 +115,10 @@ async def webapp_http_middleware(request: Request, call_next):
     response = await call_next(request)
     elapsed = time.perf_counter() - t0
     p = request.url.path
-    if p == "/" or p.startswith(("/static", "/api")):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    if p == "/" or p.startswith(("/static", "/manager-static", "/api", "/materials")):
         response.headers["Cache-Control"] = "no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
     log_path = WEBAPP_DIR.parent.parent / "data" / "webapp_access.log"
@@ -2381,9 +2388,11 @@ async def manager_index() -> HTMLResponse:
     html = (directory / "index.html").read_text(encoding="utf-8")
     build = max(int(path.stat().st_mtime) for path in directory.iterdir() if path.is_file())
     html = html.replace("__BUILD__", str(build))
-    if settings.webapp_dev_bypass and settings.manager_ids():
+    if settings.webapp_dev_bypass and not settings.webapp_production and settings.manager_ids():
         mid = min(settings.manager_ids())
         html = html.replace("</head>", f'<meta name="dev-manager-id" content="{mid}"></head>')
+    prod = "1" if settings.webapp_production else "0"
+    html = html.replace("</head>", f'<meta name="webapp-production" content="{prod}"></head>', 1)
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
