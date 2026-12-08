@@ -220,7 +220,7 @@ function renderView(data) {
 
   const req = (data.payment_requisites || "").trim();
   $("requisites").textContent = req || "Менеджер ещё не указал реквизиты в системе.";
-  $("transferHint").textContent = data.transfer_comment_hint || `#${data.id_short}`;
+  $("transferHint").textContent = [data.transfer_comment_hint || `#${data.id_short}`, data.payment_comment].filter(Boolean).join(" · ");
   $("maxMb").textContent = String(data.max_file_mb || 20);
   $("maxFiles").textContent = String(data.max_receipt_files || MAX_RECEIPT_FILES);
 

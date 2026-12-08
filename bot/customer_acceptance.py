@@ -94,9 +94,12 @@ async def notify_next_stage_payment(bot, app, st=store):
         return
     from bot.customer_payment_webapp import customer_quote_notify_kb
     try:
+        continuation = ("После проверки чека задание получит согласованный исполнитель."
+                        if app.manager_panel.get("settlement_per_stage")
+                        else "После проверки чека задание получит тот же исполнитель.")
         await bot.send_message(
             app.customer_telegram_id,
-            f"✅ Часть принята. Оплатите часть {app.current_stage + 1} из {len(app.payment_stages)} — {stage['amount_rub']} ₽. После проверки чека задание получит тот же исполнитель.",
+            f"✅ Часть принята. Оплатите часть {app.current_stage + 1} из {len(app.payment_stages)} — {stage['amount_rub']} ₽. {continuation}",
             reply_markup=customer_quote_notify_kb(app.id),
         )
     except Exception:

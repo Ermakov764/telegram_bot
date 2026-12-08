@@ -287,6 +287,12 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
 def _executor_material_entries(order, section: str) -> list[tuple[str, dict]]:
     app = store.applications.get(order.application_id)
     if section == "source":
+        if app and "package" in app.manager_panel:
+            from bot.manager_panel import file_catalog
+            catalog = file_catalog(store, app)
+            stage = app.payment_stages[app.current_stage] if app.payment_stages else {}
+            package = stage.get("material_package") or app.manager_panel["package"]
+            return [(entry.get("note") or "Материалы ТЗ", catalog[entry["id"]]) for entry in package.get("files", []) if entry["id"] in catalog and entry.get("stage", "all") in {"all", str(app.current_stage)}]
         return [("Материалы заказчика", a) for a in ((app.draft_attachments or []) if app else []) if a.get("file_id")]
     if section == "chat":
         return [("Менеджер" if r.get("sender") == "manager" else "Вы", r["attachment"]) for r in store.executor_conversation_for(order.id, order.executor_telegram_id) if (r.get("attachment") or {}).get("file_id")]

@@ -1,0 +1,292 @@
+"""Server projections for the Manager Mini App design.
+
+The application keeps its identity throughout quoting, execution and settlement.
+Existing Telegram records remain the source for messages, receipts and submissions.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from fastapi import HTTPException
+
+from bot.config import settings
+from bot.payment_receipt_util import receipt_file_entries
+from bot.storage import ApplicationDraft, MemoryStore, utc_now_iso
+
+MOSCOW = ZoneInfo("Europe/Moscow")
+
+
+def local_time(value: str | None) -> str:
+    if not value:
+        return ""
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(MOSCOW).strftime("%Y-%m-%dT%H:%M")
+    except (ValueError, TypeError):
+        return ""
+
+
+def owner(st: MemoryStore, app: ApplicationDraft) -> int | None:
+    order = st.order_for_application(app.id)
+    return order.manager_telegram_id if order and order.manager_telegram_id else st.application_claimed_by(app.id)
+
+
+def accessible(st: MemoryStore, app: ApplicationDraft, manager_id: int, *, claim: bool = False) -> None:
+    assigned = owner(st, app)
+    if assigned == manager_id:
+        return
+    if claim and assigned is None and app.status == "awaiting_price":
+        return
+    raise HTTPException(403, "Заявка недоступна этому менеджеру")
+
+
+def revision(st: MemoryStore, app: ApplicationDraft) -> int:
+    order = st.order_for_application(app.id)
+    payload = {
+        "application": asdict(app),
+        "order": asdict(order) if order else None,
+        "owner": owner(st, app),
+        "submissions": st.submissions_for_order(order.id) if order else [],
+        "payouts": [p for p in st.executor_payouts if order and p.get("order_id") == order.id],
+    }
+    payload["application"]["manager_panel"].pop("commands", None)
+    payload["application"]["manager_panel"].pop("uploads", None)
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()
+    return int(hashlib.sha256(encoded).hexdigest()[:12], 16)
+
+
+def file_catalog(st: MemoryStore, app: ApplicationDraft) -> dict[str, dict]:
+    """Stable opaque IDs for both existing Telegram files and new uploads."""
+    catalog = {}
+
+    def add(item, category, key, **extra):
+        if not isinstance(item, dict) or not item.get("file_id"):
+            return None
+        digest = hashlib.sha256(f"{key}:{item['file_id']}".encode()).hexdigest()[:20]
+        file_id = f"{app.id}_{digest}"
+        catalog[file_id] = {
+            **item, "id": file_id, "category": category,
+            "name": item.get("name") or item.get("file_name") or "Файл",
+            "size": int(item.get("size") or 0), **extra,
+        }
+        return file_id
+
+    for index, item in enumerate(app.draft_attachments):
+        add(item, "material", f"draft:{index}", source="Telegram · заказчик")
+    for row in st.manager_inbox:
+        if row.get("application_id") != app.id or not row.get("file_id"):
+            continue
+        financial = row.get("label") == "payment_receipt"
+        category = "payment" if financial else "chat" if row.get("type") == "manager_out" else "material"
+        add({**row, "kind": row.get("content_kind"), "name": row.get("file_name") or row.get("text") or "Файл"},
+            category, f"message:{row.get('msg_id') or row.get('at')}",
+            source="Менеджер" if row.get("type") == "manager_out" else "Telegram · заказчик")
+    for index, receipt in enumerate(receipt_file_entries(app.payment_receipt)):
+        add(receipt, "payment", f"receipt:{app.payment_receipt_version}:{index}")
+    for stage_index, stage in enumerate(app.payment_stages):
+        for index, receipt in enumerate(receipt_file_entries(stage.get("receipt"))):
+            add(receipt, "payment", f"stage-receipt:{stage_index}:{index}", stage=stage_index)
+    order = st.order_for_application(app.id)
+    if order:
+        for submission in st.submissions_for_order(order.id):
+            for index, item in enumerate(submission.get("files", [])):
+                add(item, "result", f"result:{submission['id']}:{index}",
+                    submission_id=submission["id"], index=index, stage=submission.get("stage", 0))
+        for row in st.executor_conversation(order.id):
+            add(row.get("attachment"), "executor_chat", f"executor-message:{row['id']}")
+        for payout in st.executor_payouts:
+            if payout.get("order_id") != order.id:
+                continue
+            for index, item in enumerate(receipt_file_entries(payout.get("receipt"))):
+                add(item, "payout", f"payout:{payout['id']}:{index}", payout_id=payout["id"])
+    for item in app.manager_panel.get("files", []):
+        catalog[item["id"]] = dict(item)
+    return catalog
+
+
+def result_versions(st, order, catalog, stage_index):
+    if not order:
+        return []
+    result = []
+    for submission in st.submissions_for_order(order.id):
+        if submission.get("stage", 0) != stage_index:
+            continue
+        review = submission.get("file_reviews", {})
+        files = []
+        for file_id, item in catalog.items():
+            if item.get("submission_id") != submission["id"]:
+                continue
+            saved = review.get(str(item["index"]), {})
+            default = "approved" if submission["status"] == "accepted" else "new"
+            files.append({"id": file_id, "state": saved.get("state", default),
+                          "note": saved.get("note", ""), "chosen": saved.get("chosen", default == "approved")})
+        delivery = submission.get("delivery")
+        result.append({
+            "id": submission["id"], "number": submission["version"],
+            "author": f"Исполнитель {submission['executor_id']}", "time": local_time(submission.get("submitted_at")),
+            "note": submission.get("comment", ""), "files": files,
+            "state": {"accepted": "approved", "revision": "revision"}.get(submission["status"], "review"),
+            "feedback": submission.get("review_comment", ""),
+            "issued": bool((delivery or {}).get("completed") or (not delivery and submission.get("customer_delivered_indices"))), "delivery": delivery,
+            "deliveryExtras225": submission.get("delivery_extras", []),
+        })
+    return result
+
+
+def row_status(st, app, order):
+    if app.status in ("closed", "cancelled") or (order and order.status in ("closed", "cancelled")):
+        return "closed"
+    if app.status == "awaiting_price":
+        return "quote" if owner(st, app) else "new"
+    if app.status == "awaiting_payment":
+        return "verify" if st.has_open_payment_verify(app.id) else "wait"
+    if not order:
+        return "quote"
+    if order.status == "in_progress" and order.review_requested_at:
+        return "revision"
+    if order.status == "in_progress" and st.submissions_for_order(order.id):
+        if st.submissions_for_order(order.id)[-1].get("status") == "revision":
+            return "revision"
+    return {
+        "awaiting_executor": "assign", "in_progress": "work", "quality_review": "review",
+        "quality_accepted": "ready", "delivered": "delivered", "payout_pending": "payout",
+        "refund_pending": "refund", "awaiting_stage_payment": "wait", "reassignment_pending": "agree",
+    }.get(order.status, "work")
+
+
+def row_projection(st, app, manager_id):
+    from bot.forum_topics import forum_topic_deep_link
+    order = st.order_for_application(app.id)
+    assigned = owner(st, app)
+    own = assigned == manager_id
+    meta = app.manager_panel
+    status = row_status(st, app, order)
+    base = {
+        "id": app.id, "requestKey": app.id, "displayId": meta.get("number", app.id[:8]),
+        "version": revision(st, app), "applicationId": app.id, "orderId": order.id if order else None,
+        "managerId": str(assigned) if assigned else None, "owner": own,
+        "kind": "order" if order else "app", "status": status,
+        "title": app.topic or app.work_type_name, "workType": app.work_type_name,
+        "person": meta.get("customer_name") or f"Заказчик {app.customer_telegram_id}",
+        "due": local_time(app.customer_deadline_at).replace("T", " "),
+        "customerDeadline": local_time(app.customer_deadline_at), "createdAt": app.created_at,
+        "amount": app.price_rub or 0, "desc": app.description if own else "",
+        "files": [], "events": [], "unread": 0,
+    }
+    if not own:
+        base.update(amount=0, person="Заказчик")
+        return base, {}, {}, []
+    catalog = file_catalog(st, app)
+    material_reviews = meta.get("materials", {})
+    materials = []
+    for file_id, item in catalog.items():
+        if item["category"] != "material":
+            continue
+        materials.append({"id": file_id, "status": "new", "selected": False, "stage": "all",
+                          "source": item.get("source", "Менеджер"), "time": local_time(item.get("at")),
+                          "comment": item.get("comment", ""), "internal": "", "executorNote": "", **material_reviews.get(file_id, {})})
+    payouts = [p for p in st.executor_payouts if order and p.get("order_id") == order.id]
+    amount_kopecks = order.executor_payout_kopecks if order else meta.get("executor_fee_kopecks")
+    base.update({
+        "payout": amount_kopecks // 100 if amount_kopecks is not None else None,
+        "executor": f"Исполнитель {order.executor_telegram_id}" if order and order.executor_telegram_id else None,
+        "executorId": order.executor_telegram_id if order else None,
+        "conversationId": f"{order.id}:{order.assignment_version}" if order else None,
+        "orderStatus": order.status if order else None,
+        "executorAcceptanceUnread": bool(order and order.executor_accepted_at and not order.executor_acceptance_seen),
+        "forumEnabled": bool(settings.manager_forum_chat_id),
+        "forumOpened": bool(app.forum_thread_id),
+        "forumLink": forum_topic_deep_link(app) if app.forum_thread_id else None,
+        "executorDeadline": local_time(order.deadline_at if order else meta.get("executor_deadline")),
+        "files": [catalog[item["id"]]["name"] for item in materials if item["status"] != "deleted"],
+        "materialIds": [item["id"] for item in materials],
+        "materialSpace": {"items": materials, "packages": meta.get("packages", []), "shareUrl": settings.webapp_public_url.rstrip("/") + "/materials/" + meta["share_token"] if meta.get("share_token") else ""},
+        "approvedMaterialPackage": meta.get("package", {"version": 1, "files": []}),
+        "events": [event["text"] for event in meta.get("audit", [])],
+        "requisites": app.payment_requisites, "paymentComment": meta.get("payment_comment", ""),
+        "receiptVersion": app.payment_receipt_version,
+        "receiptIds": [],
+        "resultVersions224": result_versions(st, order, catalog, 0),
+        "refund": order.refund if order else None,
+        "disputes": order.disputes if order else [],
+        "cancelRequest": order.cancel_request if order else None,
+        "payouts": payouts,
+        "eligibleCount": sum(1 for offer in st.executor_offers if order and offer.get("order_id") == order.id and offer.get("status") == "pending"),
+    })
+    current_receipts = {item.get("file_id") for item in receipt_file_entries(app.payment_receipt)}
+    seen_receipts = set()
+    for key, item in catalog.items():
+        telegram_id = item.get("file_id")
+        if item["category"] == "payment" and telegram_id in current_receipts and telegram_id not in seen_receipts:
+            base["receiptIds"].append(key)
+            seen_receipts.add(telegram_id)
+    if app.payment_stages:
+        stages = []
+        for index, stage in enumerate(app.payment_stages):
+            payout = next((p for p in payouts if p.get("stage") == index), None)
+            stages.append({
+                "id": stage.get("id", f"{app.id}-{index}"), "name": stage.get("name", f"Этап {index + 1}"),
+                "result": stage["description"], "price": stage["amount_rub"],
+                "fee": stage.get("executor_fee_kopecks", stage["amount_rub"] * 30) // 100,
+                "execDue": local_time(stage.get("executor_deadline") or (order.deadline_at if order else meta.get("executor_deadline"))),
+                "clientDue": local_time(stage.get("customer_deadline") or app.customer_deadline_at),
+                "paid": bool(stage.get("paid_at")), "accepted": stage.get("status") == "accepted",
+                "paidOut": bool(payout and payout.get("status") == "paid"),
+                "payoutId": payout["id"] if payout else None,
+                "issued": bool(result_versions(st, order, catalog, index) and result_versions(st, order, catalog, index)[-1]["issued"]),
+                "assignee": f"Исполнитель {stage.get('executor_id') or order.executor_telegram_id}" if order and stage.get("revision_state") != "search" and (stage.get("executor_id") or order.executor_telegram_id) else None,
+                "receiptIds": base["receiptIds"] if index == app.current_stage else [key for key, item in catalog.items() if item["category"] == "payment" and item.get("stage") == index],
+                "payoutFileIds": [key for key, item in catalog.items() if payout and item.get("payout_id") == payout["id"]],
+                "specHistory": stage.get("spec_history", []),
+                "pendingMaterialPackage": stage.get("pending_material_package"),
+                "specVersion": stage.get("spec_version", 1), "revisionState": stage.get("revision_state", ""),
+                "materialPackage": stage.get("material_package") or base["approvedMaterialPackage"],
+                "resultVersions224": result_versions(st, order, catalog, index),
+            })
+        base.update(paymentStages=stages, stageIndex=app.current_stage)
+    messages = {}
+    for role in ("customer", "executor"):
+        records = st.conversation_for_application(app.id, limit=150) if role == "customer" else st.executor_conversation(order.id) if order else []
+        messages[role] = [{"text": record.get("text", ""), "me": record.get("who") == "manager" or record.get("sender") == "manager",
+                           "time": local_time(record.get("at")), "manager": "Менеджер"} for record in records[-150:]]
+    return base, catalog, messages, meta.get("notes", [])
+
+
+def bootstrap(st: MemoryStore, manager_id: int) -> dict:
+    result = {"manager": {"id": str(manager_id), "name": str(manager_id)},
+              "managers": [{"id": str(uid), "name": f"Менеджер {uid}"} for uid in sorted(settings.manager_ids())],
+              "rows": [], "messages": {}, "unreadByRole": {}, "notes": {}, "files": {}, "quoteDrafts": {}}
+    for app in sorted(st.applications.values(), key=lambda value: value.created_at, reverse=True):
+        assigned = owner(st, app)
+        if assigned != manager_id and not (assigned is None and app.status == "awaiting_price"):
+            continue
+        row, files, messages, notes = row_projection(st, app, manager_id)
+        order = st.order_for_application(app.id)
+        read_at = app.manager_panel.get("read_at", {}).get(str(manager_id), {}).get("customer", "")
+        customer_unread = sum(message.get("at", "") > read_at for message in st.client_messages_for_app(app.id)) if assigned == manager_id else 0
+        executor_unread = sum(1 for message in st.executor_conversation(order.id) if message.get("sender") == "executor" and not message.get("manager_read")) if order and assigned == manager_id else 0
+        if app.manager_panel.get("unread", {}).get(str(manager_id)):
+            customer_unread = max(1, customer_unread)
+        row["unread"] = customer_unread + executor_unread
+        result["rows"].append(row)
+        result["files"].update({key: {k: v for k, v in item.items() if k != "file_id"} for key, item in files.items()})
+        result["unreadByRole"][app.id] = {"customer": customer_unread, "executor": executor_unread}
+        result["notes"][app.id] = notes
+        for role, records in messages.items():
+            result["messages"][f"{app.id}|{role}"] = records
+        if assigned == manager_id and app.manager_panel.get("quote_draft"):
+            result["quoteDrafts"][app.id] = app.manager_panel["quote_draft"]
+    executors = [uid for uid in settings.executor_ids() if st.get_role(uid) == "executor"]
+    paused = sum(uid in st.executor_paused for uid in executors)
+    result["capacity"] = {"ready": len(executors) - paused, "paused": paused}
+    result["requisiteMacros"] = [{"id": item["id"], "name": item["title"], "text": item["body"]} for item in st.manager_requisites_templates.get(str(manager_id), [])]
+    result["maxFileBytes"] = min(settings.customer_max_file_mb, 20) * 1024 * 1024
+    return result
+
+
+def audit(app, manager_id, text):
+    app.manager_panel.setdefault("audit", []).append({"id": hashlib.sha256(f"{utc_now_iso()}:{text}".encode()).hexdigest()[:16],
+                                                       "at": utc_now_iso(), "manager_id": manager_id, "text": text})

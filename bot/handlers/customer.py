@@ -1534,7 +1534,7 @@ async def customer_pay_requisites(callback: CallbackQuery) -> None:
         price_line = f"\n<b>К оплате:</b> {app.amount_due()} ₽"
         if app.payment_stages:
             price_line += f" · часть {app.current_stage + 1} из {len(app.payment_stages)}"
-    req = (app.payment_requisites or "").strip()
+    req = app.customer_requisites()
     if req:
         req_block = f"\n\n<b>Реквизиты:</b>\n{escape_html(req)}"
     else:
@@ -1542,9 +1542,11 @@ async def customer_pay_requisites(callback: CallbackQuery) -> None:
             "\n\n<i>Реквизиты пока не выставлены — напишите менеджеру "
             "или дождитесь обновления карточки.</i>"
         )
+    payment_comment = app.manager_panel.get("payment_comment", "")
+    comment_block = f"\n\n{escape_html(payment_comment)}" if payment_comment else ""
     await callback.message.answer(  # type: ignore[union-attr]
         f"💳 <b>Оплата</b> · <code>{app.id[:8]}</code>\n"
-        f"{escape_html(app.topic[:60])}{price_line}{req_block}\n\n"
+        f"{escape_html(app.topic[:60])}{price_line}{req_block}{comment_block}\n\n"
         "После перевода приложите чек кнопкой "
         "<b>✅ Я оплатил — приложить чек</b>.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
@@ -2224,6 +2226,11 @@ async def customer_accept_work(callback: CallbackQuery) -> None:
         await callback.answer(error or "Не удалось закрыть заказ", show_alert=True)
         return
     await callback.answer("Работа принята")
+    if staged and app.manager_panel.get("settlement_per_stage"):
+        from bot.executor_payout import notify_payout_started
+        for payout in store.executor_payouts:
+            if payout.get("order_id") == order.id and payout.get("status") != "paid":
+                await notify_payout_started(callback.bot, order, payout)
     if staged and updated.status == "awaiting_stage_payment":
         from bot.customer_acceptance import notify_next_stage_payment
         await notify_next_stage_payment(callback.bot, app, store)

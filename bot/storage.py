@@ -54,6 +54,18 @@ class ApplicationDraft:
     payment_stages: list[dict[str, Any]] = field(default_factory=list)
     current_stage: int = 0
     reminder_flags: dict[str, str] = field(default_factory=dict)
+    manager_panel: dict[str, Any] = field(default_factory=dict)
+
+    def customer_requisites(self) -> str:
+        template = self.manager_panel.get("requisites_template") or self.payment_requisites or ""
+        replacements = {
+            "{amount}": str(self.amount_due() or ""),
+            "{order}": self.id[:8],
+            "{customer}": self.manager_panel.get("customer_name") or str(self.customer_telegram_id),
+        }
+        for key, value in replacements.items():
+            template = template.replace(key, value)
+        return template.strip()
 
     def amount_due(self) -> int | None:
         if self.payment_stages:
@@ -719,6 +731,9 @@ class MemoryStore:
 
     def application_claimed_by(self, application_id: str) -> int | None:
         """Менеджер заявки: открытые задачи; иначе последний claimed_by в work_tasks."""
+        app = self.applications.get(application_id)
+        if app and app.manager_panel.get("owner_id"):
+            return app.manager_panel["owner_id"]
         open_tasks = self.open_tasks_for_entity(application_id)
         owners = {t.claimed_by for t in open_tasks if t.claimed_by}
         if owners:
@@ -742,6 +757,9 @@ class MemoryStore:
         tasks = self.open_tasks_for_entity(application_id)
         if not tasks:
             return False, "NOT_FOUND"
+        owner = self.application_claimed_by(application_id)
+        if owner is not None and owner != manager_telegram_id:
+            return False, "TASK_ALREADY_CLAIMED"
         for t in tasks:
             if t.claimed_by and t.claimed_by != manager_telegram_id:
                 return False, "TASK_ALREADY_CLAIMED"
@@ -882,12 +900,22 @@ class MemoryStore:
             if stage.get("status") != "awaiting_payment":
                 return None, "BAD_STATUS"
             order = self.order_for_application(app_id)
-            if app.current_stage and (not order or order.status != "awaiting_stage_payment" or not order.executor_telegram_id):
+            if app.current_stage and (not order or order.status != "awaiting_stage_payment" or (not order.executor_telegram_id and not app.manager_panel.get("settlement_per_stage"))):
                 return None, "BAD_STATUS"
             stage.update(status="in_progress", paid_at=utc_now_iso())
             if order:
                 order.status = "in_progress"
+                stage["executor_id"] = stage.get("executor_id") or order.executor_telegram_id
+                if stage.get("executor_deadline"):
+                    order.deadline_at = stage["executor_deadline"]
                 stage["executor_notice_pending"] = True
+                if app.manager_panel.get("settlement_per_stage"):
+                    if stage.get("revision_state") in {"pending", "search"}:
+                        order.status = "reassignment_pending"
+                        stage["executor_notice_pending"] = False
+                    else:
+                        from bot.manager_stage_specs import activate_stage_executor
+                        activate_stage_executor(self, app, order, stage)
         self.complete_tasks(app_id, task_types={"payment_verify"}, save=False)
         app.status = "in_progress"
         manager_id = self.application_claimed_by(app_id)
@@ -1023,7 +1051,7 @@ class MemoryStore:
             id=str(uuid4()),
             application_id=app.id,
             customer_telegram_id=app.customer_telegram_id,
-            executor_payout_kopecks=compensation_kopecks(app.price_rub),
+            executor_payout_kopecks=app.manager_panel.get("executor_fee_kopecks", compensation_kopecks(app.price_rub)),
             work_type_code=app.work_type_code,
             work_type_name=app.work_type_name,
             topic=app.topic,
@@ -1034,6 +1062,10 @@ class MemoryStore:
             created_at=utc_now_iso(),
         )
         order.deadline_at = self._default_order_deadline(app)
+        if app.manager_panel.get("executor_deadline"):
+            order.deadline_at = app.manager_panel["executor_deadline"]
+        if app.payment_stages and app.payment_stages[app.current_stage].get("executor_deadline"):
+            order.deadline_at = app.payment_stages[app.current_stage]["executor_deadline"]
         self.orders[order.id] = order
         task = self._create_work_task(
             "assignment_sla",
@@ -1054,7 +1086,7 @@ class MemoryStore:
             from bot.executor_offers import create_offers_for_order
 
             create_offers_for_order(self, order.id, save=save)
-        elif not app.payment_stages:
+        elif not app.payment_stages and not app.manager_panel:
             order = self._auto_match_executor_stub(order.id, save=False) or order
         if save:
             self.save()
@@ -1235,6 +1267,9 @@ class MemoryStore:
                     o["status"] = "expired"
                     o["responded_at"] = now
         order.executor_telegram_id = int(executor_id)
+        app = self.applications.get(order.application_id)
+        if app and app.payment_stages:
+            app.payment_stages[app.current_stage]["executor_id"] = int(executor_id)
         order.status = "in_progress"
         order.executor_accepted_at = now
         order.executor_acceptance_seen = False
@@ -1507,7 +1542,11 @@ class MemoryStore:
                 "Отмена заказа доступна только до старта работ (ждёт исполнителя).",
             )
         if status == "closed" and order.executor_telegram_id:
-            order.status = "payout_pending"
+            settled = bool(app and (
+                app.manager_panel.get("settlement_per_stage") and all(stage.get("paid_executor_at") for stage in app.payment_stages)
+                or not app.payment_stages and app.manager_panel.get("executor_fee_kopecks") == 0
+            ))
+            order.status = "closed" if settled else "payout_pending"
         else:
             order.status = status
         if status == "closed" and order.executor_telegram_id and not any(p.get("order_id") == order.id for p in self.executor_payouts):
@@ -1517,7 +1556,8 @@ class MemoryStore:
             if amount is None:
                 amount = compensation_kopecks(app.price_rub if app else None)
                 order.executor_payout_kopecks = amount
-            self.executor_payouts.append({"id": uuid4().hex, "order_id": order.id, "executor_id": order.executor_telegram_id, "amount_kopecks": amount, "status": "pending" if amount is not None else "amount_pending", "created_at": utc_now_iso()})
+            payout_status = "paid" if settled else "pending" if amount is not None else "amount_pending"
+            self.executor_payouts.append({"id": uuid4().hex, "order_id": order.id, "executor_id": order.executor_telegram_id, "amount_kopecks": amount, "status": payout_status, "created_at": utc_now_iso()})
         if order.status == "payout_pending":
             self.save()
             return order, None
@@ -1533,17 +1573,25 @@ class MemoryStore:
         self.save()
         return order, None
 
-    def complete_executor_payout(self, order_id: str, manager_id: int) -> tuple[OrderDraft | None, str | None]:
+    def complete_executor_payout(self, order_id: str, manager_id: int, *, payout_id: str | None = None) -> tuple[OrderDraft | None, str | None]:
         order = self.orders.get(order_id)
-        payout = next((p for p in self.executor_payouts if p.get("order_id") == order_id), None)
+        payout = next((p for p in self.executor_payouts if p.get("order_id") == order_id and (p["id"] == payout_id if payout_id else p.get("status") != "paid")), None)
         allowed, _ = self.manager_may_act_on_order(order_id, manager_id)
-        if not order or order.status != "payout_pending" or not allowed or not payout:
+        if not order or not allowed or not payout or (order.status != "payout_pending" and "stage" not in payout):
             return None, "Выплата недоступна"
         if any(d.get("status") == "open" for d in order.disputes):
             return None, "По заказу открыт спор: выплата приостановлена."
         if payout.get("status") != "requisites_confirmed" or not payout.get("receipt"):
             return None, "Нужны подтверждённые реквизиты и чек перевода"
         payout.update(status="paid", paid_at=utc_now_iso(), paid_by=manager_id, receipt_pending=True)
+        app = self.applications.get(order.application_id)
+        if "stage" in payout and app:
+            app.payment_stages[payout["stage"]]["paid_executor_at"] = utc_now_iso()
+            all_accepted = all(stage.get("status") == "accepted" for stage in app.payment_stages)
+            all_paid = all(stage.get("paid_executor_at") for stage in app.payment_stages)
+            if not all_accepted or not all_paid:
+                self.save()
+                return order, None
         order.status = "closed"
         self.cancel_tasks_for_entity(order_id)
         app = self.applications.get(order.application_id)
@@ -2193,12 +2241,13 @@ class MemoryStore:
                 and str(stage.get("description", "")).strip()
                 for stage in payment_stages
             )
-            if len(payment_stages) != 3 or not valid_stages:
+            if not 2 <= len(payment_stages) <= 30 or not valid_stages:
                 return None
             if sum(stage["amount_rub"] for stage in payment_stages) != price_rub:
                 return None
             app.payment_stages = [
                 {
+                    **{key: stage[key] for key in ("id", "name", "executor_fee_kopecks", "customer_deadline", "executor_deadline") if key in stage},
                     "description": str(stage["description"]).strip()[:1000],
                     "amount_rub": stage["amount_rub"],
                     "status": "awaiting_payment" if index == 0 else "pending",
@@ -2226,6 +2275,17 @@ class MemoryStore:
         if stage.get("status") != "in_progress":
             return None, "Часть уже принята"
         stage.update(status="accepted", accepted_at=utc_now_iso())
+        if app.manager_panel.get("settlement_per_stage"):
+            stage["executor_id"] = stage.get("executor_id") or order.executor_telegram_id
+            if not any(p.get("order_id") == order.id and p.get("stage") == app.current_stage for p in self.executor_payouts):
+                amount = stage["executor_fee_kopecks"]
+                self.executor_payouts.append({
+                    "id": uuid4().hex, "order_id": order.id, "stage": app.current_stage,
+                    "executor_id": stage["executor_id"], "amount_kopecks": amount,
+                    "status": "pending" if amount else "paid", "created_at": utc_now_iso(),
+                })
+                if amount == 0:
+                    stage["paid_executor_at"] = utc_now_iso()
         if app.current_stage == len(app.payment_stages) - 1:
             order.customer_accepted_at = utc_now_iso()
             return self.terminalize_order(order.id, status="closed")

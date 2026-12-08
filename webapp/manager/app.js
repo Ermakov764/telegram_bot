@@ -15,6 +15,13 @@ const receiptBar = $("#receiptBar");
 const appDetailsBody = $("#appDetailsBody");
 const composer = document.querySelector(".chat__composer");
 const input = $("#input");
+window.addEventListener("message", (event) => {
+  if (event.origin !== location.origin || event.source !== window.parent) return;
+  if (event.data?.type !== "manager-chat-draft" || typeof event.data.text !== "string") return;
+  input.value = [input.value.trim(), event.data.text].filter(Boolean).join("\n\n");
+  input.dispatchEvent(new Event("input", {bubbles: true}));
+  input.focus();
+});
 const priceDialog = $("#priceDialog");
 const rejectDialog = $("#rejectDialog");
 const toastEl = $("#toast");
@@ -155,10 +162,18 @@ function saveComposerDrafts() {
   }
 }
 
+function composerDraftKey(appId) {
+  if (!document.body.classList.contains("embedded-chat")) {
+    return isExecutorPanel() ? `executor:${appId}` : appId;
+  }
+  const assignment = new URLSearchParams(location.search).get("assignment") || "customer";
+  return `${managerId || devManagerId}:${isExecutorPanel() ? "executor" : "customer"}:${appId}:${assignment}`;
+}
+
 function persistComposerDraft() {
   if (!selectedId || !input) return;
   const text = input.value;
-  const key = isExecutorPanel() ? `executor:${selectedId}` : selectedId;
+  const key = composerDraftKey(selectedId);
   if (!text.trim()) {
     delete composerDrafts[key];
   } else {
@@ -177,14 +192,14 @@ function scheduleComposerDraftSave() {
 
 function restoreComposerDraft(appId) {
   if (!input) return;
-  const draft = appId ? composerDrafts[isExecutorPanel() ? `executor:${appId}` : appId] : "";
+  const draft = appId ? composerDrafts[composerDraftKey(appId)] : "";
   input.value = typeof draft === "string" ? draft : "";
   syncComposer();
 }
 
 function clearComposerDraft(appId) {
   if (!appId) return;
-  delete composerDrafts[isExecutorPanel() ? `executor:${appId}` : appId];
+  delete composerDrafts[composerDraftKey(appId)];
   saveComposerDrafts();
 }
 
@@ -506,6 +521,9 @@ function noteApiFailure() {
 }
 
 function initData() {
+  if (window.parent !== window && window.parent.ManagerAPI) {
+    return window.parent.ManagerAPI.initData();
+  }
   if (tg?.initData) return tg.initData;
   try {
     const hash = window.location.hash.replace(/^#/, "");
@@ -3894,6 +3912,9 @@ async function loadMessages(appId, { scrollToEnd = true, force = false } = {}) {
       (clientMsgStats[appId].count === 0 && !clientMsgStats[appId].lastAt);
     if (!executorMode) onIncomingClientMessages(appId, stats, { isInitial: initial });
     renderMessages(msgs, { scrollToEnd });
+    if (window.parent !== window && document.body.classList.contains("embedded-chat")) {
+      window.parent.postMessage({type:"manager-chat-read", id:appId, role:executorMode ? "executor" : "customer"}, location.origin);
+    }
   })();
   if (messagesInFlight) await messagesInFlight.catch(() => {});
   messagesInFlight = run;
@@ -4271,6 +4292,17 @@ async function boot() {
     loadReadMap();
     appRoot?.classList.remove("hidden");
     loader?.classList.add("hidden");
+    const embedded = new URLSearchParams(location.search);
+    if (embedded.get("embedded") === "1") {
+      document.body.classList.add("embedded-chat");
+      panelEntity = embedded.get("role") === "executor" ? "executor" : "application";
+      const id = embedded.get("id");
+      const item = await api(`${apiEntityBase()}/${encodeURIComponent(id)}`);
+      applications = [item];
+      await loadMessageTemplates();
+      selectApp(id);
+      return;
+    }
     await loadApps();
     await loadMessageTemplates();
     if (counts.attention > 0 && !localStorage.getItem(`${PREFS_KEY}_opened`)) {

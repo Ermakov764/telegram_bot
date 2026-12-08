@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 from aiogram.utils.web_app import safe_parse_webapp_init_data
 
@@ -23,7 +24,13 @@ def parse_init_data(init_data: str | None) -> WebAppUser | None:
         parsed = safe_parse_webapp_init_data(settings.bot_token, init_data)
     except (ValueError, TypeError):
         return None
-    if not parsed.user:
+    now = datetime.now(timezone.utc)
+    if not parsed.user or not parsed.auth_date:
+        return None
+    auth_date = parsed.auth_date
+    if auth_date.tzinfo is None:
+        auth_date = auth_date.replace(tzinfo=timezone.utc)
+    if auth_date > now + timedelta(minutes=5) or now - auth_date > timedelta(hours=24):
         return None
     return WebAppUser(
         telegram_id=parsed.user.id,
@@ -32,6 +39,9 @@ def parse_init_data(init_data: str | None) -> WebAppUser | None:
 
 
 def is_manager(user_id: int) -> bool:
+    configured = settings.manager_ids()
+    if configured:
+        return user_id in configured
     if store.get_role(user_id) == "manager":
         return True
     return user_id in settings.manager_ids()

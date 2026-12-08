@@ -2237,3 +2237,29 @@ textarea {
 .payout-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .payout-confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px; border: 1px solid #7e9ef5; border-radius: 8px; }
 .payout-confirm span { flex: 1 1 220px; }
+
+/* Chat engine embedded in the redesigned manager workspace. */
+body.embedded-chat {
+  --bg: #f4f6fa;
+  --panel: #fff;
+  --panel2: #f4f6fa;
+  --border: #e1e6ee;
+  --text: #17243a;
+  --muted: #596a80;
+  --accent: #245ad1;
+  --accent-soft: #eaf0ff;
+  background: var(--bg);
+}
+.embedded-chat .sidebar,
+.embedded-chat .chat__head,
+.embedded-chat .order-strip,
+.embedded-chat .app-details,
+.embedded-chat .receipt-bar,
+.embedded-chat .payment-reject-journal,
+.embedded-chat .chat__hint { display: none !important; }
+.embedded-chat .layout { display: block; height: 100dvh; }
+.embedded-chat .chat { width: 100%; height: 100%; border: 0; }
+.embedded-chat .chat__active { height: 100%; }
+.embedded-chat .chat__thread { background: #fff; }
+.embedded-chat .chat__composer { background: #fff; border-top-color: var(--border); }
+.embedded-chat .msg--manager { background: #eaf0ff; border-color: #d7e3ff; }

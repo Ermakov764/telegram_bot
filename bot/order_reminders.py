@@ -69,14 +69,14 @@ async def reminder_loop(bot: Bot) -> None:
             await notify_dispute_resolutions(bot)
             from bot.executor_difficulty import notify_difficulties
             await notify_difficulties(bot)
-            from bot.executor_payout import send_receipt, notify_payout_started, notify_requisites_confirmed, notify_requisites_change
+            from bot.executor_payout import send_receipt, notify_payout_started, notify_requisites_confirmed, notify_requisites_change, payout_active
             for payout in list(store.executor_payouts):
                 order = store.orders.get(payout.get("order_id"))
-                if order and order.status == "payout_pending" and (not payout.get("executor_request_notified") or not payout.get("manager_request_notified")):
-                    await notify_payout_started(bot, order)
+                if payout_active(order, payout) and (not payout.get("executor_request_notified") or not payout.get("manager_request_notified")):
+                    await notify_payout_started(bot, order, payout)
                 if order and payout.get("manager_change_notice_pending"):
                     await notify_requisites_change(bot, order, payout)
-                if order and order.status == "payout_pending" and payout.get("status") == "requisites_confirmed":
+                if payout_active(order, payout) and payout.get("status") == "requisites_confirmed":
                     await notify_requisites_confirmed(bot, order, payout)
                 if order and payout.get("receipt_pending"):
                     await send_receipt(bot, order, payout)

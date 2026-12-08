@@ -118,7 +118,7 @@ async def webapp_http_middleware(request: Request, call_next):
     try:
         with log_path.open("a", encoding="utf-8") as f:
             f.write(
-                f"{response.status_code} {request.method} {p} {elapsed:.3f}s\n"
+                f"{response.status_code} {request.method} {'/materials/[token]' if '/materials/' in p else p} {elapsed:.3f}s\n"
             )
     except OSError:
         pass
@@ -913,6 +913,9 @@ async def list_applications(
             _app_item(a, manager_telegram_id=mid, queue_by_app=queue_by_app)
             for a in store.manager_new_pool_applications()
         ]
+        for item in items:
+            item.update(description="", discipline="", work_details={}, client_message_count=0,
+                        last_preview="—", customer_telegram_id=None, last_client_at="")
     elif scope == "attention":
         items = [
             _app_item(
@@ -952,6 +955,7 @@ async def list_orders(
         items = [
             _order_item(o, manager_telegram_id=mid)
             for o in store.manager_orders_archive()
+            if o.manager_telegram_id == mid
         ]
     elif scope == "new":
         items = [
@@ -986,6 +990,11 @@ async def get_order(
     order = _resolve_order(order_id)
     if not order:
         raise HTTPException(404, "Заказ не найден")
+    application = store.applications.get(order.application_id)
+    if not application:
+        raise HTTPException(404, "Заявка не найдена")
+    from bot.manager_panel import accessible
+    accessible(store, application, user.telegram_id)
     return _order_item(order, manager_telegram_id=user.telegram_id)
 
 
@@ -1179,6 +1188,8 @@ async def get_order_messages(
     app = store.applications.get(order.application_id)
     if not app:
         raise HTTPException(404, "Заявка не найдена")
+    from bot.manager_panel import accessible
+    accessible(store, app, user.telegram_id)
     rows = store.conversation_for_application(app.id, limit=150)
     return {
         "application_id": app.id,
@@ -1555,6 +1566,8 @@ async def get_application(
     app = _resolve_app(app_id)
     if not app:
         raise HTTPException(404, "Заявка не найдена")
+    from bot.manager_panel import accessible
+    accessible(store, app, user.telegram_id)
     return _app_item(app, manager_telegram_id=user.telegram_id)
 
 
@@ -1566,6 +1579,8 @@ async def get_messages(
     app = _resolve_app(app_id)
     if not app:
         raise HTTPException(404, "Заявка не найдена")
+    from bot.manager_panel import accessible
+    accessible(store, app, user.telegram_id)
     rows = store.conversation_for_application(app.id, limit=150)
     return {
         "application_id": app.id,
@@ -2033,6 +2048,8 @@ async def list_application_files(
     app = _resolve_app(app_id)
     if not app:
         raise HTTPException(404, "Заявка не найдена")
+    from bot.manager_panel import accessible
+    accessible(store, app, user.telegram_id)
     files = application_files(app.id)
     for f in files:
         f["content_url"] = (
@@ -2050,6 +2067,8 @@ async def get_application_file_download_url(
     app = _resolve_app(app_id)
     if not app:
         raise HTTPException(404, "Заявка не найдена")
+    from bot.manager_panel import accessible
+    accessible(store, app, user.telegram_id)
     if not file_belongs_to_application(app.id, file_id):
         raise HTTPException(404, "Файл не найден в этой заявке")
     token = make_file_download_token(user.telegram_id, app.id, file_id)
@@ -2076,7 +2095,9 @@ async def browser_download_file_page(
         raise HTTPException(404, "Заявка не найдена")
     if not file_belongs_to_application(app.id, file_id):
         raise HTTPException(404, "Файл не найден в этой заявке")
-    _ = _user_for_file_download(request, app.id, file_id)
+    download_user = _user_for_file_download(request, app.id, file_id)
+    from bot.manager_panel import accessible
+    accessible(store, app, download_user.telegram_id)
     dl = (request.query_params.get("dl") or "").strip()
     default_name = (
         (request.query_params.get("name") or "").strip()
@@ -2099,6 +2120,8 @@ async def get_application_file_xlsx_preview(
     app = _resolve_app(app_id)
     if not app:
         raise HTTPException(404, "Заявка не найдена")
+    from bot.manager_panel import accessible
+    accessible(store, app, user.telegram_id)
     if not file_belongs_to_application(app.id, file_id):
         raise HTTPException(404, "Файл не найден в этой заявке")
     if not settings.bot_token:
@@ -2142,7 +2165,9 @@ async def get_application_file_content(
         raise HTTPException(404, "Заявка не найдена")
     if not file_belongs_to_application(app.id, file_id):
         raise HTTPException(404, "Файл не найден в этой заявке")
-    _ = _user_for_file_download(request, app.id, file_id)
+    download_user = _user_for_file_download(request, app.id, file_id)
+    from bot.manager_panel import accessible
+    accessible(store, app, download_user.telegram_id)
     if not settings.bot_token:
         raise HTTPException(500, "BOT_TOKEN не задан")
 
@@ -2321,8 +2346,7 @@ async def customer_payment_index() -> HTMLResponse:
     )
 
 
-@app.get("/")
-async def manager_index() -> HTMLResponse:
+async def manager_chat_index() -> HTMLResponse:
     index = WEBAPP_DIR / "index.html"
     if not index.exists():
         raise HTTPException(404, "webapp not built")
@@ -2344,6 +2368,30 @@ async def manager_index() -> HTMLResponse:
         headers={"Cache-Control": "no-store, must-revalidate", "Pragma": "no-cache"},
     )
 
+
+@app.get("/manager/chat")
+async def embedded_manager_chat() -> HTMLResponse:
+    return await manager_chat_index()
+
+
+@app.get("/")
+@app.get("/manager-v2")
+async def manager_index() -> HTMLResponse:
+    directory = WEBAPP_DIR.parent / "manager_v2"
+    html = (directory / "index.html").read_text(encoding="utf-8")
+    build = max(int(path.stat().st_mtime) for path in directory.iterdir() if path.is_file())
+    html = html.replace("__BUILD__", str(build))
+    if settings.webapp_dev_bypass and settings.manager_ids():
+        mid = min(settings.manager_ids())
+        html = html.replace("</head>", f'<meta name="dev-manager-id" content="{mid}"></head>')
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+from bot.manager_panel_api import router as manager_panel_router
+app.include_router(manager_panel_router)
+from bot.manager_material_links import router as material_links_router
+app.include_router(material_links_router)
+app.mount("/manager-static", StaticFiles(directory=WEBAPP_DIR.parent / "manager_v2"), name="manager_panel_static")
 
 # /static/customer — раньше общего /static (иначе 404 на app.js у заказчика)
 if CUSTOMER_PAYMENT_DIR.is_dir():

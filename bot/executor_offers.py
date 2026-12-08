@@ -19,6 +19,8 @@ log = logging.getLogger(__name__)
 def offer_format(order, app, offer: dict) -> str:
     from bot.executor_compensation import compensation_kopecks, format_compensation
     amount = order.executor_payout_kopecks
+    if app and app.manager_panel.get("settlement_per_stage"):
+        amount = app.payment_stages[app.current_stage]["executor_fee_kopecks"]
     if amount is None:
         amount = compensation_kopecks(app.price_rub if app else None)
     price = f"\nВознаграждение: <b>{format_compensation(amount)}</b>" if amount is not None else "\nВознаграждение: уточните у менеджера"
