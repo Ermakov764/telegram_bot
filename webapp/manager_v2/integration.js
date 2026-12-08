@@ -10,6 +10,52 @@ const commandIds = new Map();
 const uploadIds = new Map();
 const nativeRenderChat = renderChat;
 
+function finishBoot(message = "") {
+  if (message) setConnection(message, true);
+  else {
+    setConnection("");
+    document.body.classList.add("server-integrated");
+  }
+}
+
+function isDesktopTelegram() {
+  return Boolean(serverApi.desktopLike?.());
+}
+
+function panelPainted() {
+  const nav = document.getElementById("nav");
+  const list = document.getElementById("list");
+  if (nav?.childElementCount > 0 || list?.childElementCount > 0) return true;
+  const shell = document.querySelector(".shell");
+  return Boolean(shell && shell.innerText.trim().length > 24 && shell.offsetHeight > 120);
+}
+
+function revealPanel() {
+  $("connectionBanner").hidden = true;
+  if (isDesktopTelegram()) {
+    serverApi.applyDesktopViewport?.();
+    requestAnimationFrame(() => {
+      try { render(); } catch (error) { console.error(error); }
+      serverApi.applyDesktopViewport?.();
+      requestAnimationFrame(() => {
+        if (panelPainted()) {
+          document.body.classList.remove("tg-await-chrome");
+          serverApi.syncTelegramTheme?.();
+          serverApi.maximizeWebApp?.();
+          finishBoot();
+        } else {
+          finishBoot(`Данные загружены (${rows.length} заказов). Если экран пустой — это баг WebView в Flatpak Telegram на Linux. Поставьте клиент с desktop.telegram.org или откройте бота в web.telegram.org`);
+        }
+      });
+    });
+    return;
+  }
+  document.body.classList.remove("tg-await-chrome");
+  serverApi.applyTelegramChrome?.();
+  if (panelPainted()) finishBoot();
+  else finishBoot("Не удалось отрисовать панель. Обновите окно.");
+}
+
 function setConnection(message, error = false) {
   const banner = $("connectionBanner");
   banner.textContent = message;
@@ -63,8 +109,14 @@ function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
       const thread = $("thread");
       if (thread) thread.scrollTop = thread.scrollHeight;
     }
-  } else if (renderPage) render();
-  if (serverConnected) document.body.classList.add("server-integrated");
+  } else if (renderPage) {
+    try { render(); } catch (error) {
+      console.error(error);
+      finishBoot("Ошибка интерфейса. Обновите окно или откройте панель с телефона.");
+      throw error;
+    }
+  }
+  if (serverConnected) revealPanel();
 }
 
 const originalCapacity = renderCapacity;
@@ -79,9 +131,22 @@ renderCapacityDialog = function () {
   $("capacityBody").innerHTML = `<p>Готовы принимать предложения <b>${capacity.ready}</b></p><p>Приостановили приём <b>${capacity.paused}</b></p>`;
 };
 
+async function waitForTelegramInitData(maxMs = 4000) {
+  const deadline = Date.now() + maxMs;
+  while (Date.now() < deadline) {
+    if (serverApi.initData?.()) return true;
+    await new Promise(resolve => setTimeout(resolve, 80));
+  }
+  return Boolean(serverApi.initData?.());
+}
+
 async function connectManagerFrontend({ background = false } = {}) {
   if (requestBusy) return;
   try {
+    if (!serverApi.initData?.()) await waitForTelegramInitData();
+    if (!serverApi.initData?.() && !document.querySelector('meta[name="dev-manager-id"]')?.content) {
+      throw Object.assign(new Error("Telegram не передал данные входа. Закройте окно и нажмите «📱 Открыть панель» под сообщением бота (не ссылку в браузере и не закладку)."), { status: 401 });
+    }
     const snapshot = await serverApi.bootstrap();
     serverConnected = true;
     document.body.classList.remove("server-offline");
@@ -99,13 +164,21 @@ async function connectManagerFrontend({ background = false } = {}) {
   } catch (error) {
     serverConnected = false;
     document.body.classList.add("server-offline");
-    setConnection(productionMode ? "Откройте панель из бота (📱 Панель). Прямой вход по ссылке без Telegram недоступен." : error.message, true);
+    const text = productionMode ? "Откройте панель из бота (📱 Панель). Прямой вход по ссылке без Telegram недоступен." : error.message;
+    setConnection(text, true);
+    finishBoot(text);
     if ([401,403].includes(error.status)) {
       rows = [];
-      render();
+      try { render(); } catch { /* ignore */ }
     }
   }
 }
+
+window.addEventListener("error", (event) => {
+  if (!isDesktopTelegram()) return;
+  finishBoot("Сбой в WebView Telegram Desktop. Попробуйте официальный клиент с desktop.telegram.org или web.telegram.org");
+  console.error(event.error || event.message);
+});
 
 async function runServerCommand(row, command, payload = {}, after) {
   if (!serverConnected || requestBusy || !row) return false;
@@ -364,7 +437,7 @@ window.addEventListener("change", async event => {
 }, true);
 
 $("reloadSnapshot").onclick = () => connectManagerFrontend();
-render();
+if (!isDesktopTelegram()) render();
 void connectManagerFrontend();
 async function pollPanelFeed() {
   if (!serverConnected || document.hidden) return;

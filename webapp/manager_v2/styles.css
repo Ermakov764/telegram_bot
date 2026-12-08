@@ -1,5 +1,5 @@
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
   --bg: #f4f6fa;
   --surface: #fff;
   --ink: #17243a;
@@ -23,6 +23,27 @@ body {
     sans-serif;
   background: var(--bg);
   color: var(--ink);
+  min-height: 100vh;
+}
+/* Telegram Desktop (Linux/Win) часто ломает dvh → нулевая высота и «пустое» окно */
+html.tg-use-vh,
+html.tg-use-vh body {
+  min-height: 100vh;
+  height: 100%;
+}
+html.tg-use-vh .shell {
+  min-height: 100vh !important;
+  height: 100vh !important;
+  max-width: none;
+  width: 100%;
+}
+html.tg-use-vh .rail {
+  height: 100vh !important;
+  max-height: 100vh;
+}
+html.tg-use-vh body.tg-await-chrome {
+  background: #eef2f8 !important;
+  color: #17243a;
 }
 button,
 input,
@@ -98,6 +119,7 @@ small,
   margin: auto;
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
+  min-height: 100vh;
   min-height: 100dvh;
 }
 .rail {
@@ -106,6 +128,7 @@ small,
   padding: 24px 12px;
   position: sticky;
   top: 0;
+  height: 100vh;
   height: 100dvh;
 }
 .brand {

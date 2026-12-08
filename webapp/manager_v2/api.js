@@ -2,14 +2,132 @@
 (() => {
   "use strict";
   const telegram = window.Telegram?.WebApp;
-  telegram?.ready();
-  telegram?.expand();
+  const DESKTOP_PLATFORMS = new Set(["tdesktop", "macos", "web", "weba", "unigram", "unknown"]);
+  function desktopLike() {
+    const platform = telegram?.platform || "unknown";
+    return DESKTOP_PLATFORMS.has(platform);
+  }
+  function applyThemeVars(tp = telegram?.themeParams || {}) {
+    const root = document.documentElement.style;
+    if (tp.bg_color) root.setProperty("--bg", tp.bg_color);
+    if (tp.secondary_bg_color) root.setProperty("--surface", tp.secondary_bg_color);
+    if (tp.text_color) root.setProperty("--ink", tp.text_color);
+    if (tp.hint_color) root.setProperty("--sub", tp.hint_color);
+    if (tp.link_color) root.setProperty("--blue", tp.link_color);
+  }
+  function linuxDesktop() {
+    return desktopLike() && /linux/i.test(navigator.userAgent || "");
+  }
+  function applyTelegramChrome() {
+    if (!telegram) return;
+    syncTelegramTheme();
+  }
+  function syncTelegramTheme() {
+    if (!telegram) return;
+    const scheme = telegram.colorScheme === "dark" ? "dark" : "light";
+    document.documentElement.classList.toggle("tg-theme-dark", scheme === "dark");
+    document.documentElement.classList.toggle("tg-theme-light", scheme === "light");
+    applyThemeVars(telegram.themeParams || {});
+    const keepLightGuard = linuxDesktop() && document.body.classList.contains("tg-await-chrome");
+    if (keepLightGuard) return;
+    const tp = telegram.themeParams || {};
+    if (tp.bg_color) {
+      document.body.style.background = tp.bg_color;
+      document.documentElement.style.background = tp.bg_color;
+      try {
+        telegram.setHeaderColor(tp.bg_color);
+        telegram.setBackgroundColor(tp.bg_color);
+      } catch { /* ignore */ }
+    }
+  }
+  function maximizeWebApp() {
+    if (!telegram) return;
+    telegram.expand();
+    if (typeof telegram.requestFullscreen === "function") {
+      try { telegram.requestFullscreen(); } catch { /* ignore */ }
+    }
+    applyDesktopViewport();
+  }
+  function exitWebAppFullscreen() {
+    if (!telegram || typeof telegram.exitFullscreen !== "function") return;
+    try { telegram.exitFullscreen(); } catch { /* ignore */ }
+    telegram.expand();
+    applyDesktopViewport();
+  }
+  function updateViewportButton() {
+    const btn = document.getElementById("tgViewportBtn");
+    if (!btn || !telegram) return;
+    if (!desktopLike()) {
+      btn.hidden = true;
+      return;
+    }
+    btn.hidden = false;
+    btn.textContent = telegram.isFullscreen ? "Свернуть окно" : "На весь экран";
+  }
+  function wireViewportButton() {
+    const btn = document.getElementById("tgViewportBtn");
+    if (!btn || !telegram) return;
+    btn.addEventListener("click", () => {
+      if (telegram.isFullscreen) exitWebAppFullscreen();
+      else maximizeWebApp();
+      updateViewportButton();
+    });
+    telegram.onEvent("fullscreenChanged", () => {
+      updateViewportButton();
+      applyDesktopViewport();
+    });
+    updateViewportButton();
+  }
+  function applyDesktopViewport() {
+    if (!telegram || !desktopLike()) return;
+    const height = Math.max(
+      telegram.viewportStableHeight || 0,
+      telegram.viewportHeight || 0,
+      window.innerHeight || 0,
+      document.documentElement.clientHeight || 0,
+      480,
+    );
+    const px = `${height}px`;
+    document.documentElement.style.height = px;
+    document.documentElement.style.minHeight = px;
+    document.body.style.minHeight = px;
+    document.body.style.height = px;
+    document.body.style.overflow = "auto";
+    const shell = document.querySelector(".shell");
+    if (shell) {
+      shell.style.minHeight = px;
+      shell.style.height = px;
+    }
+  }
+  if (telegram) {
+    telegram.ready();
+    telegram.expand();
+    const platform = telegram.platform || "unknown";
+    document.documentElement.classList.add(`tg-platform-${platform}`);
+    if (desktopLike()) {
+      document.documentElement.classList.add("tg-use-vh");
+      if (linuxDesktop()) document.body.classList.add("tg-await-chrome");
+      applyDesktopViewport();
+      telegram.onEvent("viewportChanged", applyDesktopViewport);
+      window.addEventListener("resize", applyDesktopViewport);
+      setTimeout(() => { maximizeWebApp(); applyDesktopViewport(); }, 80);
+      setTimeout(() => { maximizeWebApp(); applyDesktopViewport(); }, 400);
+      wireViewportButton();
+    }
+    syncTelegramTheme();
+    telegram.onEvent("themeChanged", syncTelegramTheme);
+  }
   let devManagerId = document.querySelector('meta[name="dev-manager-id"]')?.content || "";
   function initData() {
-    return telegram?.initData || new URLSearchParams(location.hash.slice(1)).get("tgWebAppData") || "";
+    const direct = telegram?.initData || "";
+    if (direct) return direct;
+    const hash = new URLSearchParams(location.hash.slice(1)).get("tgWebAppData");
+    if (hash) return hash;
+    const query = new URLSearchParams(location.search).get("tgWebAppData");
+    return query || "";
   }
   function authHeaders() {
-    const headers = { Accept: "application/json" };
+    const headers = { Accept: "application/json", "Ngrok-Skip-Browser-Warning": "1" };
     if (initData()) headers.Authorization = `tma ${initData()}`;
     else if (devManagerId) headers["X-Dev-Manager-Id"] = devManagerId;
     return headers;
@@ -41,7 +159,7 @@
     }
   }
   window.ManagerAPI = Object.freeze({
-    request, authHeaders, initData,
+    request, authHeaders, initData, desktopLike, applyTelegramChrome, applyDesktopViewport, syncTelegramTheme, maximizeWebApp,
     bootstrap: () => request("/api/manager/bootstrap"),
     command: (id, command, payload, version, requestId) => request(`/api/manager/requests/${encodeURIComponent(id)}/commands`, {method:"POST", body:{command,payload}, version, requestId}),
     upload: (id, files, category, version, requestId, comment = "") => {
