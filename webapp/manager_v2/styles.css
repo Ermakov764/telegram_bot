@@ -37,9 +37,11 @@ html.tg-use-vh .shell {
   max-width: none;
   width: 100%;
 }
-html.tg-use-vh .rail {
-  height: 100vh !important;
-  max-height: 100vh;
+@media (min-width: 851px) {
+  html.tg-use-vh .rail {
+    height: 100vh;
+    max-height: 100vh;
+  }
 }
 html.tg-use-vh body.tg-await-chrome {
   background: #eef2f8 !important;
