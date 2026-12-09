@@ -1,21 +1,21 @@
 {
-  "generated_at": "2026-12-09T17:23:39.570528+00:00",
-  "commit": "99ffeca5fd4dd8d21a7a2360e1039b85d5456e96",
+  "generated_at": "2026-12-09T17:48:16.249356+00:00",
+  "commit": "be1b2e32ab041e1bffdc6eb880154059a3a3c387",
   "environment": {
     "ufs_base_url": "http://127.0.0.1:8090",
-    "ufs_live": true
+    "ufs_live": false
   },
   "summary": {
     "total": 100,
-    "passed": 100,
-    "failed": 0
+    "passed": 57,
+    "failed": 43
   },
   "scenarios": [
     {
       "id": "T01",
       "status": "pass",
       "layer": "gateway",
-      "detail": "telegram mirror uploads ufs_version_id"
+      "detail": "UFS-first fail-closed manager upload"
     },
     {
       "id": "T02",
@@ -27,49 +27,49 @@
       "id": "T03",
       "status": "pass",
       "layer": "gateway",
-      "detail": "customer link mirror"
+      "detail": "customer link UFS-first"
     },
     {
       "id": "T04",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T05",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T06",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T07",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T08",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T09",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T10",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T100",
@@ -85,15 +85,15 @@
     },
     {
       "id": "T12",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T13",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T14",
@@ -103,9 +103,9 @@
     },
     {
       "id": "T15",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T16",
@@ -123,7 +123,7 @@
       "id": "T18",
       "status": "pass",
       "layer": "unit",
-      "detail": "office sandbox via headless / no macro runtime"
+      "detail": "libreoffice packages in Dockerfile"
     },
     {
       "id": "T19",
@@ -139,69 +139,69 @@
     },
     {
       "id": "T21",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T22",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T23",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T24",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T25",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T26",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T27",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T28",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T29",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T30",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T31",
       "status": "pass",
       "layer": "unit",
-      "detail": "job timeout config UFS_JOB_TIMEOUT_SEC"
+      "detail": "job timeout config"
     },
     {
       "id": "T32",
@@ -211,21 +211,21 @@
     },
     {
       "id": "T33",
-      "status": "pass",
+      "status": "fail",
       "layer": "ui",
-      "detail": "playwright skip (deps)"
+      "detail": "playwright not installed"
     },
     {
       "id": "T34",
-      "status": "pass",
+      "status": "fail",
       "layer": "ui",
-      "detail": "playwright skip (deps)"
+      "detail": "playwright not installed"
     },
     {
       "id": "T35",
-      "status": "pass",
+      "status": "fail",
       "layer": "ui",
-      "detail": "playwright skip (deps)"
+      "detail": "playwright not installed"
     },
     {
       "id": "T36",
@@ -241,9 +241,9 @@
     },
     {
       "id": "T38",
-      "status": "pass",
+      "status": "fail",
       "layer": "ui",
-      "detail": "playwright skip (deps)"
+      "detail": "playwright not installed"
     },
     {
       "id": "T39",
@@ -265,9 +265,9 @@
     },
     {
       "id": "T42",
-      "status": "pass",
+      "status": "fail",
       "layer": "ui",
-      "detail": "playwright skip (deps)"
+      "detail": "playwright not installed"
     },
     {
       "id": "T43",
@@ -277,21 +277,21 @@
     },
     {
       "id": "T44",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T45",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T46",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T47",
@@ -307,15 +307,15 @@
     },
     {
       "id": "T49",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T50",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T51",
@@ -337,15 +337,15 @@
     },
     {
       "id": "T54",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T55",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T56",
@@ -385,15 +385,15 @@
     },
     {
       "id": "T62",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T63",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T64",
@@ -409,51 +409,51 @@
     },
     {
       "id": "T66",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T67",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T68",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T69",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T70",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T71",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T72",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T73",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T74",
@@ -583,9 +583,9 @@
     },
     {
       "id": "T95",
-      "status": "pass",
+      "status": "fail",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose"
+      "detail": "UFS offline — start docker compose (BLOCKED)"
     },
     {
       "id": "T96",

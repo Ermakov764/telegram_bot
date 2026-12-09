@@ -35,7 +35,11 @@
       tbody.replaceChildren();
       for (const row of jobs.items || []) {
         const tr = document.createElement("tr");
-        tr.innerHTML = `<td>${row.id}</td><td>${row.kind}</td><td>${row.state}</td><td>${row.attempts}</td><td>${row.last_error || ""}</td>`;
+        for (const val of [row.id, row.kind, row.state, String(row.attempts ?? ""), row.last_error || ""]) {
+          const td = document.createElement("td");
+          td.textContent = val;
+          tr.append(td);
+        }
         tbody.append(tr);
       }
     }

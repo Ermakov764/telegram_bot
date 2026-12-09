@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app import domain
-from app.auth import require_internal_auth
+from app.auth import require_internal_auth, require_scope_id
 from app.config import settings  # noqa: F401 — used in admin routes
 from app.db import get_db
 from app.errors import UfsError
@@ -24,6 +24,7 @@ class UploadCreateIn(BaseModel):
     size_bytes: int
     source: str = "api"
     idempotency_key: str | None = None
+    target_file_id: str | None = None
 
 
 class ManifestIn(BaseModel):
@@ -38,6 +39,7 @@ class DerivativeRequest(BaseModel):
 
 
 class DiffIn(BaseModel):
+    scope_id: str
     version_a: str
     version_b: str
     kind: str = "text"
@@ -52,6 +54,7 @@ def health_live():
 def health_ready(db: Session = Depends(get_db)):
     from sqlalchemy import text
 
+    from app.processors.office import _soffice
     from app.security.scanner import ping_clamav
 
     db.execute(text("SELECT 1"))
@@ -62,11 +65,13 @@ def health_ready(db: Session = Depends(get_db)):
     except Exception as exc:
         raise UfsError("STORAGE_UNAVAILABLE", "Хранилище недоступно", status=503, retryable=True) from exc
     av = ping_clamav()
-    return {"status": "ready", "clamav": av}
+    office = bool(_soffice())
+    return {"status": "ready", "clamav": av, "libreoffice": office}
 
 
 @router.post("/uploads", status_code=201)
 def create_upload(body: UploadCreateIn, db: Session = Depends(get_db), idempotency_key: str | None = Header(default=None)):
+    target_uuid = uuid.UUID(body.target_file_id) if body.target_file_id else None
     session = domain.create_upload(
         db,
         scope_id=body.scope_id,
@@ -76,6 +81,7 @@ def create_upload(body: UploadCreateIn, db: Session = Depends(get_db), idempoten
         source=body.source,
         idempotency_key=idempotency_key or body.idempotency_key,
         fingerprint=None,
+        target_file_id=target_uuid,
     )
     db.commit()
     return {
@@ -133,18 +139,21 @@ def get_file_versions(file_id: str, cursor: int = 0, limit: int = 50, db: Sessio
 
 
 @router.get("/versions/{version_id}")
-def get_version(version_id: str, db: Session = Depends(get_db), x_scope_id: str | None = Header(default=None)):
+def get_version(version_id: str, db: Session = Depends(get_db), scope_id: str = Depends(require_scope_id)):
     vid = uuid.UUID(version_id)
-    if x_scope_id:
-        domain.assert_version_scope(db, vid, x_scope_id)
+    domain.assert_version_scope(db, vid, scope_id)
     return domain.version_descriptor(db, vid)
 
 
 @router.get("/versions/{version_id}/original")
-def download_original(version_id: str, request: Request, db: Session = Depends(get_db)):
-    version = db.get(FileVersion, uuid.UUID(version_id))
-    if not version:
-        raise UfsError("FILE_NOT_FOUND", "Версия не найдена", status=404)
+def download_original(
+    version_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    scope_id: str = Depends(require_scope_id),
+):
+    vid = uuid.UUID(version_id)
+    version = domain.assert_version_downloadable(db, vid, scope_id)
     blob = version.blob
     raw = s3.get_bytes(blob.bucket, blob.storage_key)
     range_header = request.headers.get("range")
@@ -165,8 +174,10 @@ def download_original(version_id: str, request: Request, db: Session = Depends(g
 
 
 @router.get("/versions/{version_id}/sheets")
-def version_sheets(version_id: str, db: Session = Depends(get_db)):
-    return domain.sheet_index(db, uuid.UUID(version_id))
+def version_sheets(version_id: str, db: Session = Depends(get_db), scope_id: str = Depends(require_scope_id)):
+    vid = uuid.UUID(version_id)
+    domain.assert_version_scope(db, vid, scope_id)
+    return domain.sheet_index(db, vid)
 
 
 @router.get("/versions/{version_id}/sheets/{sheet_id}/cells")
@@ -178,31 +189,64 @@ def version_sheet_cells(
     rows: int = 100,
     cols: int = 30,
     db: Session = Depends(get_db),
+    scope_id: str = Depends(require_scope_id),
 ):
-    return domain.sheet_cells(db, uuid.UUID(version_id), sheet_id, row=row, col=col, rows=rows, cols=cols)
+    vid = uuid.UUID(version_id)
+    domain.assert_version_scope(db, vid, scope_id)
+    return domain.sheet_cells(db, vid, sheet_id, row=row, col=col, rows=rows, cols=cols)
 
 
 @router.get("/versions/{version_id}/archive/entries")
-def version_archive_entries(version_id: str, parent_id: str = "", cursor: int = 0, limit: int = 50, db: Session = Depends(get_db)):
-    return domain.archive_entries(db, uuid.UUID(version_id), parent_id=parent_id, cursor=cursor, limit=limit)
+def version_archive_entries(
+    version_id: str,
+    parent_id: str = "",
+    cursor: int = 0,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    scope_id: str = Depends(require_scope_id),
+):
+    vid = uuid.UUID(version_id)
+    domain.assert_version_scope(db, vid, scope_id)
+    return domain.archive_entries(db, vid, parent_id=parent_id, cursor=cursor, limit=limit)
 
 
 @router.post("/versions/{version_id}/trash")
-def trash_version(version_id: str, expected_row_version: int | None = None, db: Session = Depends(get_db)):
-    result = domain.set_lifecycle(db, uuid.UUID(version_id), target="trash", expected_row_version=expected_row_version)
+def trash_version(
+    version_id: str,
+    expected_row_version: int | None = None,
+    db: Session = Depends(get_db),
+    scope_id: str = Depends(require_scope_id),
+):
+    vid = uuid.UUID(version_id)
+    domain.assert_version_scope(db, vid, scope_id)
+    result = domain.set_lifecycle(db, vid, target="trash", expected_row_version=expected_row_version)
     db.commit()
     return result
 
 
 @router.post("/versions/{version_id}/restore")
-def restore_version(version_id: str, expected_row_version: int | None = None, db: Session = Depends(get_db)):
-    result = domain.set_lifecycle(db, uuid.UUID(version_id), target="active", expected_row_version=expected_row_version)
+def restore_version(
+    version_id: str,
+    expected_row_version: int | None = None,
+    db: Session = Depends(get_db),
+    scope_id: str = Depends(require_scope_id),
+):
+    vid = uuid.UUID(version_id)
+    domain.assert_version_scope(db, vid, scope_id)
+    result = domain.set_lifecycle(db, vid, target="active", expected_row_version=expected_row_version)
     db.commit()
     return result
 
 
 @router.post("/versions/{version_id}/derivatives", status_code=202)
-def request_derivative(version_id: str, body: DerivativeRequest, db: Session = Depends(get_db)):
+def request_derivative(
+    version_id: str,
+    body: DerivativeRequest,
+    db: Session = Depends(get_db),
+    scope_id: str = Depends(require_scope_id),
+):
+    vid = uuid.UUID(version_id)
+    domain.assert_version_scope(db, vid, scope_id)
     job_kind = "ocr" if body.kind == "ocr" else "watermark" if body.kind == "watermark" else "preview"
     job = domain.enqueue_job(
         db,
@@ -216,8 +260,10 @@ def request_derivative(version_id: str, body: DerivativeRequest, db: Session = D
 
 
 @router.get("/versions/{version_id}/derivatives")
-def list_derivatives(version_id: str, db: Session = Depends(get_db)):
-    rows = db.query(FileDerivative).filter(FileDerivative.version_id == uuid.UUID(version_id)).all()
+def list_derivatives(version_id: str, db: Session = Depends(get_db), scope_id: str = Depends(require_scope_id)):
+    vid = uuid.UUID(version_id)
+    domain.assert_version_scope(db, vid, scope_id)
+    rows = db.query(FileDerivative).filter(FileDerivative.version_id == vid).all()
     return {
         "items": [
             {"id": str(row.id), "kind": row.kind, "state": row.status, "metadata": row.metadata_json or {}}
@@ -227,8 +273,10 @@ def list_derivatives(version_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/derivatives/{derivative_id}/content")
-def derivative_content(derivative_id: str, db: Session = Depends(get_db)):
+def derivative_content(derivative_id: str, db: Session = Depends(get_db), scope_id: str = Depends(require_scope_id)):
     row = db.get(FileDerivative, uuid.UUID(derivative_id))
+    if row:
+        domain.assert_version_scope(db, row.version_id, scope_id)
     if not row or not row.object_key:
         meta = row.metadata_json if row else {}
         return {"metadata": meta}

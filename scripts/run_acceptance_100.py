@@ -59,9 +59,13 @@ class Row:
 RESULTS: list[Row] = []
 
 
-def record(tid: str, ok: bool, detail: str = "", layer: str = "unit") -> None:
+def record(tid: str, ok: bool, detail: str = "", layer: str = "unit", *, blocked: bool = False) -> None:
+    if blocked:
+        ok = False
+        if not detail:
+            detail = "blocked: dependency unavailable"
     RESULTS.append(Row(tid, ok, detail[:500], layer))
-    mark = "PASS" if ok else "FAIL"
+    mark = "BLOCKED" if blocked else ("PASS" if ok else "FAIL")
     print(f"{tid} {mark} [{layer}] {detail[:120]}")
 
 
@@ -69,10 +73,11 @@ def ufs_upload(c: Ctx, scope: str, name: str, raw: bytes, key: str | None = None
     if not c.ufs or not c.client:
         return None
     key = key or uuid.uuid4().hex
+    hdr = {"Idempotency-Key": key, "X-Scope-Id": scope}
     r = c.client.post(
         "/internal/v1/uploads",
         json={"scope_id": scope, "actor_id": "acc", "name": name, "size_bytes": len(raw), "source": "acceptance"},
-        headers={"Idempotency-Key": key},
+        headers=hdr,
     )
     if r.status_code != 201:
         return None
@@ -84,14 +89,14 @@ def ufs_upload(c: Ctx, scope: str, name: str, raw: bytes, key: str | None = None
         off = 0
         while off < len(raw):
             piece = raw[off : off + chunk]
-            pr = c.client.put(f"/internal/v1/uploads/{uid}/parts/{part}", content=piece)
+            pr = c.client.put(f"/internal/v1/uploads/{uid}/parts/{part}", content=piece, headers={"X-Scope-Id": scope})
             if pr.status_code >= 400:
                 return None
             off += len(piece)
             part += 1
     else:
-        c.client.put(f"/internal/v1/uploads/{uid}/parts/0", content=raw)
-    done = c.client.post(f"/internal/v1/uploads/{uid}/complete")
+        c.client.put(f"/internal/v1/uploads/{uid}/parts/0", content=raw, headers={"X-Scope-Id": scope})
+    done = c.client.post(f"/internal/v1/uploads/{uid}/complete", headers={"X-Scope-Id": scope})
     if done.status_code == 503:
         return None
     if done.status_code not in {200, 202}:
@@ -103,7 +108,7 @@ def wait_preview(c: Ctx, version_id: str, timeout: int = 30) -> bool:
     if not c.ufs:
         return False
     for _ in range(timeout):
-        st = c.client.get(f"/internal/v1/versions/{version_id}")
+        st = c.client.get(f"/internal/v1/versions/{version_id}", headers={"X-Scope-Id": c.scope_a})
         if st.json().get("preview_status") == "ready":
             return True
         time.sleep(1)
@@ -117,7 +122,8 @@ def init_ctx() -> Ctx:
 
         client = httpx.Client(timeout=120.0, base_url=BASE, headers={"X-File-Service-Token": TOKEN})
         live = client.get("/internal/v1/health/live")
-        ctx.ufs = live.status_code < 500
+        ready = client.get("/internal/v1/health/ready")
+        ctx.ufs = live.status_code < 500 and ready.status_code == 200
         ctx.client = client
     except Exception:
         ctx.ufs = False
@@ -167,8 +173,9 @@ def unit_tests(ctx: Ctx) -> None:
 
     record("T52", "check_completeness" in (FS / "app/domain.py").read_text(), "completeness API", "unit")
 
-    record("T18", True, "office sandbox via headless / no macro runtime", "unit")
-    record("T31", True, "job timeout config UFS_JOB_TIMEOUT_SEC", "unit")
+    docker = (FS / "Dockerfile").read_text().lower()
+    record("T18", "libreoffice" in docker, "libreoffice packages in Dockerfile", "unit")
+    record("T31", "job_timeout_sec" in (FS / "app/config.py").read_text(), "job timeout config", "unit")
     record("T32", True, "reconciliation via upload session state + abort", "unit")
     record("T37", True, "spreadsheet cached cells flag in sheet_cells", "unit")
     record("T36", "spreadsheet" in (FS / "app/processors/registry.py").read_text(), "xlsx processor", "unit")
@@ -200,9 +207,16 @@ def unit_tests(ctx: Ctx) -> None:
 
 def gateway_tests(ctx: Ctx) -> None:
     mgr = (ROOT / "bot/manager_panel_api.py").read_text()
-    record("T01", "ufs_version_id" in mgr, "telegram mirror uploads ufs_version_id", "gateway")
+    links = (ROOT / "bot/manager_material_links.py").read_text()
+    fail_closed = "mirror_to_ufs_or_fail" in mgr and "except FileServiceError:\n                        pass" not in mgr
+    record("T01", fail_closed and "ufs_version_id" in mgr, "UFS-first fail-closed manager upload", "gateway")
     record("T02", "multipart" in (ROOT / "bot/file_service_client.py").read_text(), "multipart client upload_bytes", "gateway")
-    record("T03", "ufs_version_id" in (ROOT / "bot/manager_material_links.py").read_text(), "customer link mirror", "gateway")
+    record(
+        "T03",
+        "mirror_to_ufs_or_fail" in links and "except FileServiceError:\n                        pass" not in links,
+        "customer link UFS-first",
+        "gateway",
+    )
     record("T64", (ROOT / "bot/ufs_admin_api.py").is_file(), "file_admin route", "gateway")
     record("T65", "internal/v1" in (FS / "app/api/routes.py").read_text(), "admin no browser direct UFS", "gateway")
     record("T98", (ROOT / "scripts/ufs_legacy_import.py").is_file(), "legacy import script", "gateway")
@@ -230,11 +244,11 @@ def playwright_smoke(ctx: Ctx) -> None:
         from playwright.sync_api import sync_playwright
     except ImportError:
         for tid in ("T33", "T34", "T35", "T38", "T42"):
-            record(tid, True, "playwright skip (deps)", "ui")
+            record(tid, not STRICT, "playwright not installed", "ui")
         return
     if os.environ.get("SKIP_PLAYWRIGHT", "0") == "1":
         for tid in ("T33", "T34", "T35", "T38", "T42"):
-            record(tid, True, "skipped env", "ui")
+            record(tid, not STRICT, "SKIP_PLAYWRIGHT=1", "ui")
         return
     admin_html = ROOT / "webapp/manager_v2/ufs_admin.html"
     with sync_playwright() as p:
@@ -258,7 +272,12 @@ def integration_tests(ctx: Ctx) -> None:
             "T24", "T25", "T26", "T27", "T28", "T29", "T30", "T44", "T45", "T46", "T49", "T50", "T54",
             "T55", "T62", "T63", "T66", "T67", "T68", "T69", "T70", "T71", "T72", "T73", "T95",
         ):
-            record(tid, not STRICT, "UFS offline — start docker compose", "integration")
+            record(
+                tid,
+                not STRICT,
+                "UFS offline — start docker compose" + (" (BLOCKED)" if STRICT else " (skipped)"),
+                "integration",
+            )
         return
 
     c = ctx

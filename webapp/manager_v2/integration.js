@@ -732,6 +732,10 @@ function renderManagerPreviewBody(preview, item) {
     $("filePreviewMeta").textContent = fileSize(item.size);
     return;
   }
+  if (preview?.kind === "pdf" && preview.url) {
+    renderPdfVisual(body, preview.url, item.name);
+    return;
+  }
   const meta = [];
   if (preview.page_count) meta.push(`${preview.page_count} стр. PDF`);
   if (preview.sheet_name)

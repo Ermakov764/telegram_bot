@@ -11,7 +11,9 @@ from bot.telegram_pace import pace_telegram_api
 from bot.formatting import escape_html
 from bot.forum_topics import ensure_application_forum_topic, forum_enabled
 from bot.keyboards import manager_payment_review_kb
+from bot.file_service_client import ufs_enabled
 from bot.payment_receipt_util import receipt_file_entries
+from bot.ufs_file_ref import ufs_version_from_file_id
 
 log = logging.getLogger("payment_receipt")
 
@@ -39,9 +41,47 @@ async def _send_receipt_file(
         await bot.send_document(chat_id, receipt["file_id"], **kwargs)
 
 
+def _receipt_uses_ufs_only(files: list[dict]) -> bool:
+    if not ufs_enabled():
+        return False
+    return bool(files) and all(
+        item.get("ufs_version_id") or ufs_version_from_file_id(str(item.get("file_id") or ""))
+        for item in files
+    )
+
+
 async def send_payment_receipt_to_managers(bot: Bot, app, receipt: dict) -> None:
     files = receipt_file_entries(receipt)
     if not files:
+        return
+    if _receipt_uses_ufs_only(files):
+        text = (
+            f"<b>Чек оплаты</b> · <code>{app.id[:8]}</code>\n"
+            f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:50])}\n"
+            f"Файлы на проверке в панели менеджера (UFS). "
+            f"Откройте заявку — раздел оплаты."
+        )
+        kb = manager_payment_review_kb(app.id, app.payment_receipt_version if app.payment_stages else "")
+        if forum_enabled() and await ensure_application_forum_topic(bot, app):
+            try:
+                await pace_telegram_api()
+                await bot.send_message(
+                    app.forum_chat_id,
+                    text,
+                    message_thread_id=app.forum_thread_id,
+                    reply_markup=kb,
+                )
+                return
+            except Exception:
+                log.exception("payment receipt ufs notice forum app=%s", app.id[:8])
+        for manager_id in settings.manager_ids():
+            if manager_id == app.customer_telegram_id:
+                continue
+            try:
+                await pace_telegram_api()
+                await bot.send_message(manager_id, text, reply_markup=kb)
+            except Exception:
+                log.exception("payment receipt ufs notice manager=%s", manager_id)
         return
     caption = (
         f"<b>Чек оплаты</b> · <code>{app.id[:8]}</code>\n"

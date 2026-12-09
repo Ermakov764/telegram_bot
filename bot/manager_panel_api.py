@@ -229,17 +229,16 @@ async def upload_files(
         from bot.webapp_api import _with_bot
         from bot.payment_receipt_upload import store_receipt_in_telegram
         from bot.manager_chat import resolve_content_mime
+        from bot.file_service_client import ufs_enabled
+        from bot.ufs_upload import mirror_to_ufs_or_fail
         uploaded = upload_state["ids"]
 
         async def upload(bot):
             for raw, name in buffers[len(uploaded):]:
-                telegram_id, kind = await store_receipt_in_telegram(bot, user.telegram_id, raw, name, as_photo=False)
                 item = {
                     "id": f"{app.id}_{uuid4().hex[:20]}",
-                    "file_id": telegram_id,
                     "name": name,
                     "size": len(raw),
-                    "kind": kind,
                     "mime": resolve_content_mime(raw, "", name),
                     "category": category,
                     "hash": hashlib.sha256(raw).hexdigest(),
@@ -252,27 +251,33 @@ async def upload_files(
                     item["payout_id"] = payout_id
                 if category == "delivery":
                     item["stage"] = app.current_stage
-                from bot.file_service_client import FileServiceError, ufs_enabled, upload_bytes
-                import asyncio
-
+                ufs_key = f"{key}:{name}:{item['hash']}"
                 if ufs_enabled():
-                    ufs_key = f"{key}:{name}:{item['hash']}"
-                    try:
-                        version_id = await asyncio.to_thread(
-                            upload_bytes,
-                            scope_id=app.id,
-                            actor_id=user.telegram_id,
-                            name=name,
-                            raw=raw,
-                            idempotency_key=ufs_key,
-                        )
-                        item["ufs_version_id"] = version_id
-                    except FileServiceError:
-                        pass
+                    version_id = await mirror_to_ufs_or_fail(
+                        scope_id=app.id,
+                        actor_id=user.telegram_id,
+                        name=name,
+                        raw=raw,
+                        idempotency_key=ufs_key,
+                        source="crm",
+                    )
+                    item["ufs_version_id"] = version_id
+                    item["file_id"] = f"ufs:{version_id}"
+                    item["kind"] = "document"
+                else:
+                    telegram_id, kind = await store_receipt_in_telegram(
+                        bot, user.telegram_id, raw, name, as_photo=False
+                    )
+                    item["file_id"] = telegram_id
+                    item["kind"] = kind
                 app.manager_panel.setdefault("files", []).append(item)
                 uploaded.append(item["id"])
                 store.save()
-        await _with_bot(upload)
+
+        if ufs_enabled():
+            await upload(None)
+        else:
+            await _with_bot(upload)
         panel.audit(app, user.telegram_id, f"Загружено файлов: {len(uploaded)}")
         store.save()
         _touch_panel_feed()
@@ -338,16 +343,26 @@ async def download_file(
     request: Request,
     user: WebAppUser = Depends(manager_user),
 ):
-    _, item = resolve_file(file_id, user)
+    app, item = resolve_file(file_id, user)
     ufs_version = item.get("ufs_version_id")
-    if ufs_version:
-        from bot.file_service_client import fetch_original, ufs_enabled
-        import asyncio
+    from bot.file_service_client import FileServiceError, fetch_derivative_bytes, fetch_original, ufs_enabled
+    import asyncio
 
-        if ufs_enabled():
-            raw, mime = await asyncio.to_thread(fetch_original, ufs_version)
-            inline = request.query_params.get("inline") == "1"
-            return _file_range_response(raw, mime, item["name"], request, inline=inline)
+    if ufs_enabled() and ufs_version:
+        derivative = (request.query_params.get("derivative") or "").strip()
+        try:
+            if derivative:
+                raw, mime = await asyncio.to_thread(
+                    fetch_derivative_bytes, ufs_version, app.id, derivative
+                )
+            else:
+                raw, mime = await asyncio.to_thread(fetch_original, ufs_version, app.id)
+        except FileServiceError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+        inline = request.query_params.get("inline") == "1"
+        return _file_range_response(raw, mime, item["name"], request, inline=inline)
+    if ufs_enabled() and not ufs_version:
+        raise HTTPException(409, "Файл доступен только через UFS, версия не привязана")
     from bot.webapp_api import _with_bot
     from bot.webapp_files import download_telegram_file
 
@@ -393,19 +408,20 @@ async def ufs_health_proxy(user: WebAppUser = Depends(manager_user)):
 
 @router.get("/files/{file_id}/preview")
 async def preview_manager_file(file_id: str, user: WebAppUser = Depends(manager_user)):
-    _, item = resolve_file(file_id, user)
+    app, item = resolve_file(file_id, user)
     ufs_version = item.get("ufs_version_id")
-    if ufs_version:
-        from bot.file_service_client import build_preview_from_ufs, ufs_enabled
-        import asyncio
+    from bot.file_service_client import FileServiceError, build_preview_from_ufs, ufs_enabled
+    import asyncio
 
-        if ufs_enabled():
-            try:
-                preview = await asyncio.to_thread(build_preview_from_ufs, ufs_version, item["name"])
-                if preview.get("kind") != "download":
-                    return preview
-            except Exception:
-                pass
+    if ufs_enabled():
+        if not ufs_version:
+            raise HTTPException(409, "Предпросмотр недоступен без версии UFS")
+        try:
+            return await asyncio.to_thread(
+                build_preview_from_ufs, ufs_version, item["name"], app.id, file_id
+            )
+        except FileServiceError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
     from bot.webapp_api import _with_bot
     from bot.webapp_files import download_telegram_file
 

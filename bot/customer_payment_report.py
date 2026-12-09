@@ -109,11 +109,15 @@ def make_receipt_record(
     kind: str,
     name: str,
     size: int,
+    ufs_version_id: str | None = None,
 ) -> dict:
-    return {
+    row = {
         "file_id": file_id,
         "kind": kind,
         "name": name,
         "size": size,
         "at": utc_now_iso(),
     }
+    if ufs_version_id:
+        row["ufs_version_id"] = ufs_version_id
+    return row

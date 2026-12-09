@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/manager/files-admin")
 
 
 def file_admin(user: WebAppUser = Depends(manager_user)) -> WebAppUser:
-    if user.telegram_id not in settings.ufs_admin_ids() and user.telegram_id not in settings.manager_ids():
+    if user.telegram_id not in settings.ufs_admin_ids():
         raise HTTPException(403, "Недостаточно прав")
     return user
 

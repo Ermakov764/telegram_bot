@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import asyncio
 import time
@@ -2209,6 +2210,35 @@ async def get_application_file_content(
     download_user = _user_for_file_download(request, app.id, file_id)
     from bot.manager_panel import accessible
     accessible(store, app, download_user.telegram_id)
+    from bot.file_service_client import FileServiceError, fetch_original, ufs_enabled
+    from bot.ufs_file_ref import resolve_ufs_version_for_application_file, ufs_version_from_file_id
+
+    ufs_version = resolve_ufs_version_for_application_file(app, file_id)
+    if ufs_enabled() and ufs_version:
+        try:
+            data, mime = await asyncio.to_thread(fetch_original, ufs_version, app.id)
+        except FileServiceError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+        display = attachment_display_filename(app.id, file_id, "", mime)
+        force_dl = request.query_params.get("download") == "1"
+        inline = not force_dl and (
+            mime.startswith("image/")
+            or mime.startswith("video/")
+            or mime == "application/pdf"
+        )
+        return Response(
+            content=data,
+            media_type=mime,
+            headers={
+                "Content-Disposition": _content_disposition_filename(display, inline=inline),
+                "Cache-Control": "private, max-age=1800",
+                "Content-Length": str(len(data)),
+            },
+        )
+
+    if ufs_enabled() and ufs_version_from_file_id(file_id):
+        raise HTTPException(403, "Файл недоступен до завершения проверки UFS")
+
     if not settings.bot_token:
         raise HTTPException(500, "BOT_TOKEN не задан")
 
@@ -2362,6 +2392,30 @@ async def post_customer_report_paid(
                 (up.content_type or "").split(";", 1)[0].strip(),
                 filename,
             )
+            from bot.file_service_client import ufs_enabled
+            from bot.ufs_file_ref import ufs_file_id
+            from bot.ufs_upload import mirror_to_ufs_or_fail
+
+            if ufs_enabled():
+                digest = hashlib.sha256(raw).hexdigest()
+                version_id = await mirror_to_ufs_or_fail(
+                    scope_id=app.id,
+                    actor_id=user.telegram_id,
+                    name=filename,
+                    raw=raw,
+                    idempotency_key=f"customer-payment:{app.id}:{digest}",
+                    source="customer_payment",
+                )
+                records.append(
+                    make_receipt_record(
+                        file_id=ufs_file_id(version_id),
+                        kind="document",
+                        name=filename,
+                        size=len(raw),
+                        ufs_version_id=version_id,
+                    )
+                )
+                continue
             as_photo = mime.startswith("image/") and not filename.lower().endswith(".pdf")
             file_id, kind = await store_receipt_in_telegram(
                 bot, user.telegram_id, raw, filename, as_photo=as_photo

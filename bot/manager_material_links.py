@@ -127,31 +127,50 @@ async def upload_materials(token: str, files: list[UploadFile] = File(...), comm
         if operation["fingerprint"] != fingerprint.hexdigest():
             raise HTTPException(409, "Идентификатор загрузки уже использован для других файлов")
         uploaded = operation["ids"]
+        from bot.file_service_client import ufs_enabled
+        from bot.ufs_upload import mirror_to_ufs_or_fail
+
         async def send(bot):
             for raw, name in buffers[len(uploaded):]:
                 linked_application(token)
-                telegram_id, kind = await store_receipt_in_telegram(bot, app.customer_telegram_id, raw, name, as_photo=False)
                 file_id = f"{app.id}_{uuid4().hex[:20]}"
-                item = {"id": file_id, "file_id": telegram_id, "name": name, "size": len(raw), "kind": kind, "mime": resolve_content_mime(raw, "", name), "category": "material", "source": "Ссылка · заказчик", "hash": hashlib.sha256(raw).hexdigest(), "at": utc_now_iso(), "comment": comment}
-                from bot.file_service_client import FileServiceError, ufs_enabled, upload_bytes
-
+                item = {
+                    "id": file_id,
+                    "name": name,
+                    "size": len(raw),
+                    "mime": resolve_content_mime(raw, "", name),
+                    "category": "material",
+                    "source": "Ссылка · заказчик",
+                    "hash": hashlib.sha256(raw).hexdigest(),
+                    "at": utc_now_iso(),
+                    "comment": comment,
+                }
                 if ufs_enabled():
-                    try:
-                        item["ufs_version_id"] = await asyncio.to_thread(
-                            upload_bytes,
-                            scope_id=app.id,
-                            actor_id=f"customer:{app.customer_telegram_id}",
-                            name=name,
-                            raw=raw,
-                            idempotency_key=f"{operation_id}:{name}:{item['hash']}",
-                            source="customer_link",
-                        )
-                    except FileServiceError:
-                        pass
+                    version_id = await mirror_to_ufs_or_fail(
+                        scope_id=app.id,
+                        actor_id=f"customer:{app.customer_telegram_id}",
+                        name=name,
+                        raw=raw,
+                        idempotency_key=f"{operation_id}:{name}:{item['hash']}",
+                        source="customer_link",
+                    )
+                    item["ufs_version_id"] = version_id
+                    item["file_id"] = f"ufs:{version_id}"
+                    item["kind"] = "document"
+                else:
+                    telegram_id, kind = await store_receipt_in_telegram(
+                        bot, app.customer_telegram_id, raw, name, as_photo=False
+                    )
+                    item["file_id"] = telegram_id
+                    item["kind"] = kind
                 app.manager_panel.setdefault("files", []).append(item)
                 uploaded.append(file_id)
                 store.save()
-        await _with_bot(send)
+
+        if ufs_enabled():
+            await send(None)
+        else:
+            await _with_bot(send)
         if not app.manager_panel.get("customer_upload_notified", {}).get(operation_id):
             manager_id = panel.owner(store, app)
             bucket = app.manager_panel.setdefault("unread", {}).setdefault(str(manager_id), {})

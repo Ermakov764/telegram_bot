@@ -23,10 +23,34 @@ from app.models import FileJob
 from app.workers.leases import lease_valid
 
 log = logging.getLogger(__name__)
+WORKER_ID = str(uuid.uuid4())
+
+
+def recover_stale_jobs(db) -> None:
+    now = datetime.now(timezone.utc)
+    stale = db.scalars(
+        select(FileJob).where(
+            FileJob.state == "processing",
+            FileJob.lease_until.is_not(None),
+            FileJob.lease_until < now,
+        )
+    ).all()
+    for job in stale:
+        if job.attempts >= job.max_attempts:
+            job.state = "failed"
+            job.last_error = job.last_error or "lease_expired"
+        else:
+            job.state = "queued"
+            job.last_error = "lease_expired"
+            job.next_run_at = now
+        job.lease_owner = None
+        job.lease_until = None
+        db.add(job)
 
 
 def _claim_job(db) -> tuple[FileJob | None, str | None, int | None]:
     now = datetime.now(timezone.utc)
+    recover_stale_jobs(db)
     job = db.scalars(
         select(FileJob)
         .where(FileJob.state == "queued", FileJob.next_run_at <= now)
@@ -36,16 +60,15 @@ def _claim_job(db) -> tuple[FileJob | None, str | None, int | None]:
     ).first()
     if not job:
         return None, None, None
-    owner = threading.current_thread().name
     job.state = "processing"
     job.attempts += 1
-    job.lease_owner = owner
+    job.lease_owner = WORKER_ID
     job.lease_until = now + timedelta(seconds=settings.job_timeout_sec)
     job.fencing_token += 1
     token = job.fencing_token
     db.add(job)
     db.flush()
-    return job, owner, token
+    return job, WORKER_ID, token
 
 
 def _execute(job_id: uuid.UUID, owner: str, token: int) -> None:
@@ -56,24 +79,24 @@ def _execute(job_id: uuid.UUID, owner: str, token: int) -> None:
             db.rollback()
             return
         try:
-            if job.kind == "preview":
-                run_preview_job(db, job)
-            elif job.kind == "diff":
-                run_diff_job(db, job)
-            elif job.kind == "ocr":
-                run_ocr_job(db, job)
-            elif job.kind == "manifest_zip":
-                run_zip_job(db, job)
-            elif job.kind == "maintenance":
-                run_maintenance_job(db, job)
-            elif job.kind == "watermark":
-                run_watermark_job(db, job)
-            elif job.kind == "archive_extract":
-                run_archive_extract_job(db, job)
-            else:
-                job.state = "completed"
+            handlers = {
+                "preview": run_preview_job,
+                "diff": run_diff_job,
+                "ocr": run_ocr_job,
+                "manifest_zip": run_zip_job,
+                "maintenance": run_maintenance_job,
+                "watermark": run_watermark_job,
+                "archive_extract": run_archive_extract_job,
+            }
+            handler = handlers.get(job.kind)
+            if not handler:
+                job.state = "failed"
+                job.last_error = f"unknown_kind:{job.kind}"
                 db.add(job)
-            if not lease_valid(db.get(FileJob, job_id), owner, token):
+            else:
+                handler(db, job)
+            refreshed = db.get(FileJob, job_id)
+            if not refreshed or not lease_valid(refreshed, owner, token):
                 db.rollback()
                 return
             db.commit()
@@ -85,6 +108,8 @@ def _execute(job_id: uuid.UUID, owner: str, token: int) -> None:
                 job.state = "failed" if job.attempts >= job.max_attempts else "queued"
                 job.last_error = str(exc)[:500]
                 job.next_run_at = datetime.now(timezone.utc) + timedelta(seconds=min(60, job.attempts * 5))
+                job.lease_owner = None
+                job.lease_until = None
                 db.add(job)
                 db.commit()
             log.exception("UFS job %s failed", job_id)
@@ -108,7 +133,7 @@ def process_jobs_once() -> bool:
 
 
 def worker_loop(stop_event: threading.Event) -> None:
-    log.info("UFS worker started")
+    log.info("UFS worker started id=%s", WORKER_ID)
     while not stop_event.is_set():
         worked = process_jobs_once()
         if not worked:

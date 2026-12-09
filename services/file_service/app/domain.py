@@ -61,6 +61,7 @@ def create_upload(
     source: str,
     idempotency_key: str | None,
     fingerprint: str | None,
+    target_file_id: uuid.UUID | None = None,
 ) -> UploadSession:
     assert_upload_size(size_bytes)
     if idempotency_key:
@@ -89,6 +90,7 @@ def create_upload(
         state="uploading",
         upload_method=method,
         chunk_size=chunk,
+        target_file_id=target_file_id,
     )
     db.add(session)
     db.flush()
@@ -170,6 +172,41 @@ def stream_sha256_upload(db: Session, session: UploadSession) -> tuple[bytes, st
     return raw, digest.hexdigest()
 
 
+def _cleanup_upload_parts(db: Session, session: UploadSession) -> None:
+    for part in list(session.parts):
+        try:
+            s3.delete_object(settings.s3_bucket_quarantine, part.storage_key)
+        except Exception:
+            pass
+        db.delete(part)
+
+
+def _materialize_quarantine_object(db: Session, session: UploadSession) -> None:
+    """Assemble parts into session.storage_key (UFS-01)."""
+    parts = sorted(session.parts, key=lambda p: p.part_no)
+    if session.upload_method == "single-part":
+        if len(parts) != 1:
+            raise UfsError("CHECKSUM_MISMATCH", "Ожидается одна часть", status=409)
+        data = s3.get_bytes(settings.s3_bucket_quarantine, parts[0].storage_key)
+        if parts[0].storage_key != session.storage_key:
+            s3.put_bytes(settings.s3_bucket_quarantine, session.storage_key, data)
+        return
+    expected = _part_count(session)
+    if len(parts) != expected:
+        raise UfsError("CHECKSUM_MISMATCH", "Не все части загружены", status=409)
+    digest = hashlib.sha256()
+    buf = io.BytesIO()
+    for part in parts:
+        chunk = s3.get_bytes(settings.s3_bucket_quarantine, part.storage_key)
+        digest.update(chunk)
+        buf.write(chunk)
+    if buf.tell() != session.expected_bytes:
+        raise UfsError("CHECKSUM_MISMATCH", "Итоговый размер не совпадает", status=422)
+    s3.put_bytes(settings.s3_bucket_quarantine, session.storage_key, buf.getvalue())
+    _cleanup_upload_parts(db, session)
+    db.flush()
+
+
 def _assemble_upload_bytes(db: Session, session: UploadSession) -> bytes:
     if session.upload_method == "single-part":
         part = db.scalars(select(UploadPart).where(UploadPart.session_id == session.id, UploadPart.part_no == 0)).first()
@@ -190,13 +227,21 @@ def _assemble_upload_bytes(db: Session, session: UploadSession) -> bytes:
 
 
 def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str) -> FileVersion:
-    session = db.get(UploadSession, session_id)
+    session = db.scalars(
+        select(UploadSession).where(UploadSession.id == session_id).with_for_update()
+    ).first()
     if not session:
         raise UfsError("FILE_NOT_FOUND", "Сессия загрузки не найдена", status=404)
+    if session.state == "completed" and session.completed_version_id:
+        existing = db.get(FileVersion, session.completed_version_id)
+        if existing:
+            return existing
     upload_not_expired(session.expires_at)
     if session.received_bytes != session.expected_bytes:
         raise UfsError("CHECKSUM_MISMATCH", "Загрузка не завершена", status=409)
-    raw, digest = stream_sha256_upload(db, session)
+    _materialize_quarantine_object(db, session)
+    raw = s3.get_bytes(settings.s3_bucket_quarantine, session.storage_key)
+    digest = hashlib.sha256(raw).hexdigest()
     mime = detect_mime(session.display_name, raw)
     from app.security.password import is_encrypted_office, is_password_protected_zip
 
@@ -219,7 +264,7 @@ def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str) -> Fil
     if scan_status == "scan_unavailable":
         session.state = "scan_error"
         db.add(session)
-        release_scope_quota(db, session.scope_id, session.expected_bytes)
+        db.flush()
         raise UfsError("SCAN_UNAVAILABLE", "Проверка безопасности недоступна", status=503, retryable=True)
     blob = db.scalars(
         select(FileBlob).where(
@@ -246,10 +291,19 @@ def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str) -> Fil
         db.flush()
     else:
         s3.delete_object(settings.s3_bucket_quarantine, session.storage_key)
-    file_row = FileRow(scope_id=session.scope_id, created_by=actor_id, display_name=session.display_name)
-    db.add(file_row)
-    db.flush()
-    version_no = 1
+    if session.target_file_id:
+        file_row = db.get(FileRow, session.target_file_id)
+        if not file_row or file_row.scope_id != session.scope_id:
+            raise UfsError("FILE_NOT_FOUND", "Целевой файл не найден", status=404)
+        max_no = db.scalar(
+            select(func.max(FileVersion.version_no)).where(FileVersion.file_id == file_row.id)
+        ) or 0
+        version_no = int(max_no) + 1
+    else:
+        file_row = FileRow(scope_id=session.scope_id, created_by=actor_id, display_name=session.display_name)
+        db.add(file_row)
+        db.flush()
+        version_no = 1
     version = FileVersion(
         file_id=file_row.id,
         version_no=version_no,
@@ -261,9 +315,12 @@ def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str) -> Fil
         preview_status="queued",
     )
     db.add(version)
+    db.flush()
     file_row.current_version_id = version.id
+    file_row.display_name = session.display_name
     db.add(file_row)
     session.state = "completed"
+    session.completed_version_id = version.id
     db.add(session)
     commit_scope_quota(db, session.scope_id, session.expected_bytes)
     enqueue_job(
@@ -375,6 +432,11 @@ def run_preview_job(db: Session, job: FileJob) -> None:
 
 
 def create_manifest(db: Session, *, scope_id: str, business_ref: str, items: list[dict]) -> FileManifest:
+    for item in items:
+        version = db.get(FileVersion, uuid.UUID(item["version_id"]))
+        if not version:
+            raise UfsError("FILE_NOT_FOUND", "Версия не найдена", status=404)
+        assert_version_scope(db, version.id, scope_id)
     digest = hashlib.sha256(repr(items).encode()).hexdigest()
     manifest = FileManifest(scope_id=scope_id, business_ref=business_ref, manifest_hash=digest, items_json=items, frozen=True)
     db.add(manifest)
@@ -407,6 +469,14 @@ def assert_version_scope(db: Session, version_id: uuid.UUID, scope_id: str) -> F
     file_row = db.get(FileRow, version.file_id)
     if not file_row or file_row.scope_id != scope_id:
         raise UfsError("FILE_NOT_FOUND", "Версия не найдена", status=404)
+    return version
+
+
+def assert_version_downloadable(db: Session, version_id: uuid.UUID, scope_id: str) -> FileVersion:
+    version = assert_version_scope(db, version_id, scope_id)
+    blob = version.blob
+    if not blob or blob.scan_status != "clean":
+        raise UfsError("SCAN_PENDING", "Файл ещё не прошёл проверку безопасности", status=403)
     return version
 
 
@@ -576,6 +646,7 @@ def run_diff_job(db: Session, job: FileJob) -> None:
     from app.processors.diff import process_bytes
 
     payload = job.payload_json
+    scope_id = payload.get("scope_id")
     version_a = db.get(FileVersion, uuid.UUID(payload["version_a"]))
     version_b = db.get(FileVersion, uuid.UUID(payload["version_b"]))
     if not version_a or not version_b:
@@ -583,6 +654,17 @@ def run_diff_job(db: Session, job: FileJob) -> None:
         job.last_error = "version_missing"
         db.add(job)
         return
+    if scope_id:
+        assert_version_scope(db, version_a.id, scope_id)
+        assert_version_scope(db, version_b.id, scope_id)
+    elif version_a and version_b:
+        row_a = db.get(FileRow, version_a.file_id)
+        row_b = db.get(FileRow, version_b.file_id)
+        if not row_a or not row_b or row_a.scope_id != row_b.scope_id:
+            job.state = "failed"
+            job.last_error = "scope_mismatch"
+            db.add(job)
+            return
     blob_a = db.get(FileBlob, version_a.blob_id)
     blob_b = db.get(FileBlob, version_b.blob_id)
     raw_a = s3.get_bytes(blob_a.bucket, blob_a.storage_key)
