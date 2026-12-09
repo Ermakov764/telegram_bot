@@ -9,6 +9,20 @@ from bot.manager_panel_commands import order_for, require
 from bot.payment_verify_contract import validate_manager_payment_confirm
 from bot.storage import utc_now_iso
 
+_PAYMENT_MUTATION_ERRORS: dict[str, tuple[int, str]] = {
+    "NOT_FOUND": (404, "Заявка не найдена"),
+    "BAD_STATUS": (400, "Сейчас нельзя выполнить операцию с оплатой"),
+    "NO_TASK": (400, "Нет ожидающей проверки оплаты"),
+    "NO_RECEIPT": (400, "Клиент не приложил чек"),
+}
+
+
+def _payment_mutation_http(error: str | None, *, fallback: str) -> HTTPException:
+    if error and error in _PAYMENT_MUTATION_ERRORS:
+        status, detail = _PAYMENT_MUTATION_ERRORS[error]
+        return HTTPException(status, detail)
+    return HTTPException(409, error or fallback)
+
 
 def payment_payload_for_telegram_confirm(app) -> dict:
     """Manager explicitly confirmed in Telegram after reviewing receipt."""
@@ -26,7 +40,8 @@ async def verify_manager_payment(st, app, user, payload: dict):
 
     async def run(bot):
         updated, error = await confirm_payment(bot, app, manager_id=user.telegram_id)
-        require(updated, error or "Подтверждение оплаты недоступно", 409)
+        if not updated:
+            raise _payment_mutation_http(error, fallback="Подтверждение оплаты недоступно")
 
     await _with_bot(run)
 
@@ -40,7 +55,8 @@ async def reject_manager_payment(st, app, user, payload: dict):
 
     async def run(bot):
         updated, error = await reject_payment(bot, app, manager_id=user.telegram_id, note=reason)
-        require(updated, error or "Отклонение оплаты недоступно", 409)
+        if not updated:
+            raise _payment_mutation_http(error, fallback="Отклонение оплаты недоступно")
 
     await _with_bot(run)
 
