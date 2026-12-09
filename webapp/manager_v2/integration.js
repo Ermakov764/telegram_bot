@@ -428,6 +428,7 @@ function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
       });
     }
   }
+  window.managerCloseReasons = snapshot.closeReasons || [];
   window.managerCapacity = snapshot.capacity || {ready:0, paused:0};
   document.querySelector(".manager-static228").textContent = `Менеджер · ${snapshot.manager.name}`;
   if (selected && !rows.some(row => row.id === selected)) {
@@ -563,6 +564,11 @@ async function runServerCommand(row, command, payload = {}, after) {
           return true;
         }
       } catch { /* Fall through to bootstrap refresh. */ }
+      if (
+        typeof window.v230AddReconcile === "function" &&
+        ["payout.confirm", "refund.confirm", "payment.resend"].includes(command)
+      )
+        window.v230AddReconcile(row.id);
     }
     if ([403,409,502].includes(error.status)) {
       const snapshot = await serverApi.bootstrap(true).catch(() => null);

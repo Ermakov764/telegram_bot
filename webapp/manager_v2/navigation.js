@@ -6,7 +6,7 @@
   const ux29Offsets = {};
   const ux29Scroll = {};
   const ux29ListKey = () =>
-    [page, filter, ux29Stages[page] || "all", search, boardSort].join("|");
+    [page, filter, ux29Stages[page] || "all", search, boardSort, JSON.stringify(window.ManagerWorkspaceQuery?.(page) || {})].join("|");
   let ux29ListRequest = 0;
 
   function ux29MergeRows(list) {

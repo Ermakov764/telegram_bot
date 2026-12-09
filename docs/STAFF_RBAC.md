@@ -3,7 +3,8 @@
 ## Модель
 
 - Таблица `crm_staff_roles` (telegram_id PK, role, active, note).
-- Роли: `manager`, `executor`, `ufs_admin`.
+- Роли: `manager`, `executor`, `ufs_admin`, `administrator`, `superuser`.
+- Админ Mini App: `/admin` (Telegram WebApp), API `/api/admin/*`, доступ по `ADMIN_TELEGRAM_IDS` или роли `administrator` в CRM staff.
 - `CRM_STAFF_FROM_DB=1` — `config.manager_ids()` / `executor_ids()` / `ufs_admin_ids()` читают **только** активные строки БД (если не пусто).
 - Без БД или пустой таблицы — fallback на `MANAGER_TELEGRAM_IDS`, `EXECUTOR_TELEGRAM_IDS`, `UFS_ADMIN_TELEGRAM_IDS`.
 - **UFS admin больше не подставляется из списка менеджеров** — только `UFS_ADMIN_TELEGRAM_IDS` или БД.

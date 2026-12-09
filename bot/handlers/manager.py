@@ -176,6 +176,27 @@ async def chat_close_cb(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.message.answer("Меню:", reply_markup=main_menu_kb("manager"))  # type: ignore[union-attr]
 
 
+@router.message(F.text == "🛡 Админ-панель")
+async def mgr_admin_panel_hint(message: Message) -> None:
+    from bot.manager_workspace_api import admin_ids
+
+    uid = message.from_user.id  # type: ignore[union-attr]
+    if uid not in admin_ids():
+        return
+    pub = (settings.webapp_public_url or "").strip().rstrip("/")
+    if pub:
+        await message.answer(
+            "Административная панель V1.1:",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text="🛡 Открыть админ-панель", web_app=WebAppInfo(url=pub + "/admin"))]
+                ]
+            ),
+        )
+        return
+    await message.answer("Задайте WEBAPP_PUBLIC_URL в .env для Mini App.")
+
+
 @router.message(F.text == "📱 Панель")
 async def mgr_webapp_panel_hint(message: Message) -> None:
     if not _is_manager(message.from_user.id):  # type: ignore[union-attr]

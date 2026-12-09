@@ -9,3 +9,4 @@ data/*.out
 data/.bot.lock
 bin/cloudflared
 bin/ngrok
+data/staff-files/

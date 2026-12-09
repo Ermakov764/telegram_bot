@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>Биржа · Администратор V1.1+</title>
+  <style>
+    :root{--bg:#f4f6fa;--surface:#fff;--ink:#17243a;--sub:#596a80;--line:#d8e0ec;--soft:#eef3fc;--blue:#245ad1;--green:#1f8f55;--red:#c43b3b}
+    @media(prefers-color-scheme:dark){:root{--bg:#141b28;--surface:#1c2533;--ink:#eef3fc;--sub:#b1bfd2;--line:#344156;--soft:#293e62;--blue:#8eb1ff}}
+    html,body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink)}
+    #boot{position:fixed;inset:0;display:grid;place-items:center;padding:24px;font:14px/1.5 system-ui,sans-serif;color:var(--sub)}
+    html.ready #boot{display:none}
+  </style>
+  <link rel="stylesheet" href="/admin-static/admin.css?v=__BUILD__">
+</head>
+<body class="ad-mode">
+  <div id="boot" role="status">Загрузка панели администратора…</div>
+  <section id="adRoot" hidden></section>
+  <dialog id="adDialog" class="ad-dialog" aria-labelledby="adTitle"></dialog>
+  <dialog id="adFilePreview" class="ad-dialog ad-file-preview-dialog" aria-labelledby="adFilePreviewTitle">
+    <div class="ad-file-preview-head">
+      <div>
+        <h2 id="adFilePreviewTitle">Файл</h2>
+        <small id="adFilePreviewMeta"></small>
+      </div>
+      <div class="ad-row">
+        <button type="button" class="ad-btn secondary" id="adFileCompare" hidden>Сравнить версии</button>
+        <button type="button" class="ad-btn secondary" id="adFilePreviewToggle">Текстовая версия</button>
+        <a href="#" class="ad-btn secondary" id="adFilePreviewDownload">Скачать</a>
+        <button type="button" class="ad-btn secondary ad-iconbtn" id="adFilePreviewClose" aria-label="Закрыть">×</button>
+      </div>
+    </div>
+    <div class="ad-file-preview-body" id="adFilePreviewBody"></div>
+  </dialog>
+  <div id="adToast" class="ad-notice" hidden role="status"></div>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="/admin-static/api.js?v=__BUILD__"></script>
+  <script src="/manager-static/pdf-viewer.js?v=__BUILD__"></script>
+  <script src="/admin-static/admin_preview.js?v=__BUILD__"></script>
+  <script src="/admin-static/admin_chat.js?v=__BUILD__"></script>
+  <script src="/admin-static/admin.js?v=__BUILD__"></script>
+  <script>
+    document.getElementById("adFilePreviewClose")?.addEventListener("click", () => {
+      document.getElementById("adFilePreview")?.close();
+    });
+  </script>
+</body>
+</html>

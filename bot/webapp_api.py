@@ -118,7 +118,7 @@ async def webapp_http_middleware(request: Request, call_next):
     p = request.url.path
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
-    if p.startswith(("/manager-v2", "/manager", "/customer", "/materials", "/api")):
+    if p.startswith(("/manager-v2", "/manager", "/admin", "/customer", "/materials", "/api")):
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "script-src 'self' https://telegram.org; "
@@ -130,7 +130,7 @@ async def webapp_http_middleware(request: Request, call_next):
             "base-uri 'none'"
         )
     # Mini App entry pages must work inside client and tunnel wrapper frames.
-    if p not in {"/", "/manager-v2", "/manager/chat", "/customer/payment"}:
+    if p not in {"/", "/manager-v2", "/manager/chat", "/manager/staff-inbox", "/admin", "/customer/payment"}:
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
     if p == "/" or p.startswith(("/static", "/manager-static", "/api", "/materials")):
         response.headers["Cache-Control"] = "no-store, must-revalidate"
@@ -839,6 +839,21 @@ async def delete_requisites_template(
     if not delete_template(store, user.telegram_id, template_id):
         raise HTTPException(404, "Шаблон не найден")
     return {"ok": True}
+
+
+@app.get("/api/manager/global-message-templates")
+async def get_global_message_templates(
+    user: WebAppUser = Depends(get_webapp_user),
+) -> dict:
+    from bot import global_macros
+
+    if not is_manager(user.telegram_id):
+        raise HTTPException(403, "Недостаточно прав")
+    rows = global_macros.list_global_macros(store)
+    return {
+        "customer": [r for r in rows if r.get("role") == "customer"],
+        "executor": [r for r in rows if r.get("role") == "executor"],
+    }
 
 
 @app.get("/api/manager/message-templates")
@@ -2514,14 +2529,19 @@ async def manager_index() -> HTMLResponse:
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
+from bot.admin_panel_api import router as admin_panel_router
 from bot.manager_panel_api import router as manager_panel_router
 from bot.ufs_admin_api import router as ufs_admin_router
 
+app.include_router(admin_panel_router)
 app.include_router(manager_panel_router)
 app.include_router(ufs_admin_router)
 from bot.manager_material_links import router as material_links_router
 app.include_router(material_links_router)
 app.mount("/manager-static", StaticFiles(directory=WEBAPP_DIR.parent / "manager_v2"), name="manager_panel_static")
+ADMIN_DIR = WEBAPP_DIR.parent / "admin_v1"
+if ADMIN_DIR.is_dir():
+    app.mount("/admin-static", StaticFiles(directory=ADMIN_DIR), name="admin_panel_static")
 
 # /static/customer — раньше общего /static (иначе 404 на app.js у заказчика)
 if CUSTOMER_PAYMENT_DIR.is_dir():
@@ -2532,3 +2552,38 @@ if CUSTOMER_PAYMENT_DIR.is_dir():
     )
 if WEBAPP_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=WEBAPP_DIR), name="static")
+
+from bot.manager_workspace_api import router as manager_workspace_router
+app.include_router(manager_workspace_router)
+
+
+@app.get("/admin")
+async def admin_panel_index() -> HTMLResponse:
+    directory = WEBAPP_DIR.parent / "admin_v1"
+    html = (directory / "index.html").read_text(encoding="utf-8")
+    build = max(int(path.stat().st_mtime) for path in directory.iterdir() if path.is_file())
+    html = html.replace("__BUILD__", str(build))
+    if settings.webapp_dev_bypass and not settings.webapp_production:
+        from bot.manager_workspace_api import admin_ids
+
+        aids = sorted(admin_ids())
+        if aids:
+            html = html.replace(
+                "</head>",
+                f'<meta name="dev-admin-id" content="{aids[0]}"></head>',
+                1,
+            )
+    prod = "1" if settings.webapp_production else "0"
+    html = html.replace("</head>", f'<meta name="webapp-production" content="{prod}"></head>', 1)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/manager/staff-inbox")
+async def staff_inbox_index() -> HTMLResponse:
+    directory = WEBAPP_DIR.parent / "manager_v2"
+    html = (directory / "staff-inbox.html").read_text(encoding="utf-8")
+    build = max(int(path.stat().st_mtime) for path in directory.iterdir() if path.is_file())
+    html = html.replace("__BUILD__", str(build))
+    prod = "1" if settings.webapp_production else "0"
+    html = html.replace("</head>", f'<meta name="webapp-production" content="{prod}"></head>')
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})

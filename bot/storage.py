@@ -150,7 +150,16 @@ class MemoryStore:
         self.customer_apps_list_extra: dict[int, list[int]] = {}
         self.customer_pick_app_mid: dict[int, int] = {}
         self.manager_requisites_templates: dict[str, list[dict[str, Any]]] = {}
+        self.manager_workspace: dict[str, dict[str, Any]] = {}
         self.manager_message_templates: dict[str, list[dict[str, Any]]] = {}
+        self.admin_global_macros: list[dict[str, Any]] = []
+        self.admin_disputes: list[dict[str, Any]] = []
+        self.admin_owner_thread: list[dict[str, Any]] = []
+        self.admin_executor_meta: dict[str, dict[str, Any]] = {}
+        self.admin_executor_invites: list[dict[str, Any]] = []
+        self.admin_settings: dict[str, Any] = {}
+        self.admin_announcements: list[dict[str, Any]] = []
+        self.admin_finance_notes: dict[str, str] = {}
         self.executor_offers: list[dict[str, Any]] = []
         self.executor_messages: list[dict[str, Any]] = []
         self.executor_payouts: list[dict[str, Any]] = []
@@ -176,6 +185,7 @@ class MemoryStore:
             return
         try:
             raw = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+            self.manager_workspace = raw.get("manager_workspace", {})
             self.roles = {int(k): v for k, v in raw.get("roles", {}).items()}
             for app in raw.get("applications", []):
                 fields = set(ApplicationDraft.__dataclass_fields__)
@@ -232,6 +242,14 @@ class MemoryStore:
             self.manager_message_templates = raw.get(
                 "manager_message_templates"
             ) or {}
+            self.admin_global_macros = list(raw.get("admin_global_macros") or [])
+            self.admin_disputes = list(raw.get("admin_disputes") or [])
+            self.admin_owner_thread = list(raw.get("admin_owner_thread") or [])
+            self.admin_executor_meta = dict(raw.get("admin_executor_meta") or {})
+            self.admin_executor_invites = list(raw.get("admin_executor_invites") or [])
+            self.admin_settings = dict(raw.get("admin_settings") or {})
+            self.admin_announcements = list(raw.get("admin_announcements") or [])
+            self.admin_finance_notes = dict(raw.get("admin_finance_notes") or {})
             self.executor_paused = [int(x) for x in (raw.get("executor_paused") or [])]
             self.executor_offers = list(raw.get("executor_offers") or [])
             self.executor_messages = list(raw.get("executor_messages") or [])
@@ -387,6 +405,15 @@ class MemoryStore:
             },
             "manager_requisites_templates": self.manager_requisites_templates,
             "manager_message_templates": self.manager_message_templates,
+            "admin_global_macros": self.admin_global_macros,
+            "admin_disputes": self.admin_disputes,
+            "admin_owner_thread": self.admin_owner_thread,
+            "admin_executor_meta": self.admin_executor_meta,
+            "admin_executor_invites": self.admin_executor_invites,
+            "admin_settings": self.admin_settings,
+            "admin_announcements": self.admin_announcements,
+            "admin_finance_notes": self.admin_finance_notes,
+            "manager_workspace": self.manager_workspace,
             "executor_paused": self.executor_paused,
             "executor_offers": self.executor_offers,
             "executor_messages": self.executor_messages,
@@ -1268,9 +1295,13 @@ class MemoryStore:
         self.save()
         return row, None
 
+    def executor_has_capacity(self, executor_id: int) -> bool:
+        limit = int((self.admin_executor_meta.get(str(executor_id)) or {}).get("work_limit") or 0)
+        return limit <= 0 or len(self.executor_orders(executor_id)) < limit
+
     def pending_offers_for_executor(self, executor_id: int) -> list[dict]:
         from bot.config import settings
-        if executor_id in self.executor_paused:
+        if executor_id in self.executor_paused or not self.executor_has_capacity(executor_id):
             return []
         out: list[dict] = []
         for o in self.executor_offers:
@@ -1313,7 +1344,7 @@ class MemoryStore:
         if not order or order.status != "awaiting_executor":
             return None, "Заказ уже не ждёт исполнителя"
         from bot.config import settings
-        if int(executor_id) in self.executor_paused or int(executor_id) in order.previous_executor_ids:
+        if int(executor_id) in self.executor_paused or int(executor_id) in order.previous_executor_ids or not self.executor_has_capacity(executor_id):
             return None, "Предложение недоступно"
         if not settings.allow_self_assignment and int(executor_id) in {order.customer_telegram_id, order.manager_telegram_id}:
             return None, "Нельзя принять собственный заказ"

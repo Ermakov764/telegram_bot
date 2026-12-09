@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 from bot import manager_panel as panel
 from bot.storage import MemoryStore
 
@@ -143,11 +146,15 @@ def list_requests(
     offset: int = 0,
     limit: int = 12,
     board: bool = True,
+    quick: str = "",
+    pinned: str = "",
 ) -> dict:
     limit = max(1, min(limit, 50))
     offset = max(0, offset)
     if panel_name == "orders" and ui_filter == "all":
         ui_filter = "active"
+    quick_filters = set(quick.split(",")) - {""}
+    pinned_ids = set(pinned.split(",")) - {""}
     rows_out: list[dict] = []
     status_counts: dict[str, int] = {}
     search_l = (search or "").strip().lower()
@@ -185,6 +192,8 @@ def list_requests(
                 continue
             if not row.get("owner") and not _row_hot(row) and not row.get("unread"):
                 continue
+        if not workspace_matches(row, quick_filters, pinned_ids):
+            continue
         st_key = row.get("status") or "unknown"
         status_counts[st_key] = status_counts.get(st_key, 0) + 1
         if status not in ("all", "") and st_key != status:
@@ -198,7 +207,7 @@ def list_requests(
                 continue
         rows_out.append(row)
 
-    rows_out.sort(key=lambda r: _sort_key(r, sort))
+    rows_out.sort(key=lambda r: (not (r["id"] in pinned_ids and r.get("owner")), _sort_key(r, sort)))
     total = len(rows_out)
     page_rows = rows_out[offset : offset + limit]
     return {
@@ -216,3 +225,29 @@ def list_requests(
 
 def panel_mod_owner(st: MemoryStore, app) -> int | None:
     return panel.owner(st, app)
+
+def workspace_matches(row: dict, filters: set[str], pinned: set[str]) -> bool:
+    if "pin" in filters and not (row.get("owner") and row["id"] in pinned):
+        return False
+    if "unread" in filters and not row.get("unread"):
+        return False
+    stages = row.get("paymentStages") or []
+    stage_index = row.get("stageIndex") or 0
+    stage = stages[stage_index] if 0 <= stage_index < len(stages) else {}
+    executor_phase = row.get("status") in {"assign", "found", "agree", "work", "revision"}
+    due = (stage.get("execDue") if executor_phase else stage.get("clientDue")) or (row.get("executorDeadline") if executor_phase else row.get("customerDeadline")) or row.get("customerDeadline")
+    if filters & {"today", "overdue"}:
+        if not due or row.get("status") == "closed":
+            return False
+        try:
+            deadline = datetime.fromisoformat(due.replace("Z", "+00:00"))
+            if deadline.tzinfo is None:
+                deadline = deadline.replace(tzinfo=ZoneInfo("Europe/Moscow"))
+        except (ValueError, TypeError):
+            return False
+        now = datetime.now(ZoneInfo("Europe/Moscow"))
+        if "today" in filters and deadline.astimezone(now.tzinfo).date() != now.date():
+            return False
+        if "overdue" in filters and deadline >= now:
+            return False
+    return True

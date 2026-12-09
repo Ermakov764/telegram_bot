@@ -212,6 +212,9 @@
         limit: String(limit),
         board: board ? "true" : "false",
       });
+      const workspace = window.ManagerWorkspaceQuery?.(panel);
+      if (workspace?.quick) q.set("quick", workspace.quick);
+      if (workspace?.pinned) q.set("pinned", workspace.pinned);
       if (statuses) q.set("statuses", statuses);
       return request(`/api/manager/requests?${q}`);
     },

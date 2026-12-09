@@ -66,6 +66,7 @@ async def transfer(st, app, user, payload):
             task.claimed_by = manager_id
             task.status = "claimed"
             task.updated_at = utc_now_iso()
+    app.manager_panel.setdefault("transfers", []).append({"from": user.telegram_id, "to": manager_id, "reason": reason, "time": utc_now_iso()})
     app.manager_panel["owner_id"] = manager_id
     for event in app.manager_panel.get("outbox", []):
         if event.get("pending") and event.get("kind") == "manager_materials":

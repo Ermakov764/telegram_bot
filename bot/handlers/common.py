@@ -51,9 +51,10 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
             await sync_executor_offers(message.bot, uid)
             await notify_executor_messages(message.bot, uid)
         return
+    from bot.formatting import escape_html
+    welcome = (store.admin_settings.get("bot_welcome") or "Биржа интеллектуального труда (тестовый бот).").strip()
     await message.answer(
-        "Биржа интеллектуального труда (тестовый бот).\n"
-        "Выберите роль для демо:",
+        escape_html(welcome) + "\nВыберите роль:",
         reply_markup=role_choice_kb(),
     )
 

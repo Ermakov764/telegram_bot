@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     ufs_base_url: str = "http://127.0.0.1:8090"
     ufs_internal_auth_key: str = ""
     ufs_admin_telegram_ids: str = ""
+    """Telegram IDs for administrator chat in manager workspace (fallback without CRM staff DB)."""
+    admin_telegram_ids: str = ""
     """When set, CRM outbox + command journal are mirrored to PostgreSQL (CRM-06/08)."""
     crm_database_url: str = ""
     """Mirror full store.json payload to CRM PostgreSQL on each save."""

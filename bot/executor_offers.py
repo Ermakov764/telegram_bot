@@ -87,7 +87,7 @@ def create_offers_for_order(st: MemoryStore, order_id: str, *, save: bool = True
     created: list[dict] = []
     now = utc_now_iso()
     for eid in sorted(executors):
-        if eid in st.executor_paused or eid in order.previous_executor_ids:
+        if eid in st.executor_paused or eid in order.previous_executor_ids or not st.executor_has_capacity(eid):
             continue
         if not settings.allow_self_assignment and eid in {order.customer_telegram_id, order.manager_telegram_id}:
             continue
@@ -135,7 +135,7 @@ async def _notify_pending_offers_locked(bot: Bot, offers: list[dict]) -> None:
             continue
         app = store.applications.get(order.application_id)
         eid = int(offer["executor_telegram_id"])
-        if eid in store.executor_paused or eid in order.previous_executor_ids or (not settings.allow_self_assignment and eid in {order.customer_telegram_id, order.manager_telegram_id}) or store.get_role(eid) != "executor":
+        if eid in store.executor_paused or eid in order.previous_executor_ids or not store.executor_has_capacity(eid) or (not settings.allow_self_assignment and eid in {order.customer_telegram_id, order.manager_telegram_id}) or store.get_role(eid) != "executor":
             continue
         text = offer_format(order, app, offer)
         try:

@@ -51,6 +51,20 @@ def is_customer(user_id: int) -> bool:
     return store.get_role(user_id) == "customer"
 
 
+def dev_admin_from_headers(headers: dict[str, str]) -> WebAppUser | None:
+    if settings.webapp_production or not settings.webapp_dev_bypass:
+        return None
+    raw = headers.get("x-dev-admin-id", "").strip()
+    if not raw.isdigit():
+        return None
+    from bot.manager_workspace_api import admin_ids
+
+    uid = int(raw)
+    if uid not in admin_ids():
+        return None
+    return WebAppUser(telegram_id=uid, username="dev-admin")
+
+
 def dev_user_from_headers(headers: dict[str, str]) -> WebAppUser | None:
     if settings.webapp_production or not settings.webapp_dev_bypass:
         return None

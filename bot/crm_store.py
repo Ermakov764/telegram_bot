@@ -79,7 +79,16 @@ def apply_payload_to_store(st: object, raw: dict, *, source: str = "postgresql")
         }
         st.customer_pick_app_mid = {int(k): int(v) for k, v in (raw.get("customer_pick_app_mid") or {}).items()}
         st.manager_requisites_templates = raw.get("manager_requisites_templates", {})
+        st.manager_workspace = raw.get("manager_workspace", {})
         st.manager_message_templates = raw.get("manager_message_templates", {})
+        st.admin_global_macros = list(raw.get("admin_global_macros") or [])
+        st.admin_disputes = list(raw.get("admin_disputes") or [])
+        st.admin_owner_thread = list(raw.get("admin_owner_thread") or [])
+        st.admin_executor_meta = dict(raw.get("admin_executor_meta") or {})
+        st.admin_executor_invites = list(raw.get("admin_executor_invites") or [])
+        st.admin_settings = dict(raw.get("admin_settings") or {})
+        st.admin_announcements = list(raw.get("admin_announcements") or [])
+        st.admin_finance_notes = dict(raw.get("admin_finance_notes") or {})
         st.executor_paused = [int(x) for x in (raw.get("executor_paused") or [])]
         st.executor_offers = raw.get("executor_offers", [])
         st.executor_messages = raw.get("executor_messages", [])

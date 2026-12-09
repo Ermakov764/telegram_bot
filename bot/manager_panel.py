@@ -228,11 +228,11 @@ def chat_message_rows(st, app, order, catalog: dict[str, dict]) -> dict[str, lis
     return out
 
 
-def row_projection(st, app, manager_id):
+def row_projection(st, app, manager_id, *, admin_view: bool = False):
     from bot.forum_topics import forum_topic_deep_link
     order = st.order_for_application(app.id)
     assigned = owner(st, app)
-    own = assigned == manager_id
+    own = assigned == manager_id or admin_view
     meta = app.manager_panel
     status = row_status(st, app, order)
     base = {
@@ -515,6 +515,7 @@ def bootstrap(
         "notes": {},
         "files": {},
         "quoteDrafts": {},
+        "closeReasons": st.admin_settings.get("reasons") or [],
     }
     for app in sorted(st.applications.values(), key=lambda value: value.created_at, reverse=True):
         assigned = owner(st, app)

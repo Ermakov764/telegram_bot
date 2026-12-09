@@ -154,6 +154,8 @@ async def get_request_list(
     offset: int = 0,
     limit: int = 12,
     board: bool = True,
+    quick: str = "",
+    pinned: str = "",
     user: WebAppUser = Depends(manager_user),
 ):
     if panel not in {"tasks", "apps", "orders", "chats", "finance"}:
@@ -172,6 +174,8 @@ async def get_request_list(
         offset=offset,
         limit=limit,
         board=board,
+        quick=quick,
+        pinned=pinned,
     )
 
 
@@ -401,14 +405,53 @@ async def upload_files(
     return result
 
 
-def resolve_file(file_id, user):
+def resolve_file_entry(file_id: str):
     app_id, separator, _ = file_id.partition("_")
     app = application(app_id)
-    panel.accessible(store, app, user.telegram_id)
     item = panel.file_catalog(store, app).get(file_id)
     if not separator or not item:
         raise HTTPException(404, "Файл не найден")
     return app, item
+
+
+def resolve_file(file_id, user):
+    app, item = resolve_file_entry(file_id)
+    panel.accessible(store, app, user.telegram_id)
+    return app, item
+
+
+async def serve_catalog_file(
+    app,
+    item: dict,
+    request: Request,
+    *,
+    inline: bool = False,
+) -> Response:
+    ufs_version = item.get("ufs_version_id")
+    from bot.file_service_client import FileServiceError, fetch_derivative_bytes, fetch_original, ufs_enabled
+
+    if ufs_enabled() and ufs_version:
+        derivative = (request.query_params.get("derivative") or "").strip()
+        try:
+            if derivative:
+                raw, mime = await asyncio.to_thread(
+                    fetch_derivative_bytes, ufs_version, app.id, derivative
+                )
+            else:
+                raw, mime = await asyncio.to_thread(fetch_original, ufs_version, app.id)
+        except FileServiceError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+        return _file_range_response(raw, mime, item["name"], request, inline=inline)
+    if ufs_enabled() and not ufs_version:
+        raise HTTPException(409, "Файл доступен только через UFS, версия не привязана")
+    from bot.webapp_api import _with_bot
+    from bot.webapp_files import download_telegram_file
+
+    async def load(bot):
+        return await download_telegram_file(bot, item["file_id"])
+
+    raw, mime, _ = await _with_bot(load)
+    return _file_range_response(raw, mime, item["name"], request, inline=inline)
 
 
 def _file_range_response(
@@ -459,34 +502,8 @@ async def download_file(
     user: WebAppUser = Depends(manager_user),
 ):
     app, item = resolve_file(file_id, user)
-    ufs_version = item.get("ufs_version_id")
-    from bot.file_service_client import FileServiceError, fetch_derivative_bytes, fetch_original, ufs_enabled
-    import asyncio
-
-    if ufs_enabled() and ufs_version:
-        derivative = (request.query_params.get("derivative") or "").strip()
-        try:
-            if derivative:
-                raw, mime = await asyncio.to_thread(
-                    fetch_derivative_bytes, ufs_version, app.id, derivative
-                )
-            else:
-                raw, mime = await asyncio.to_thread(fetch_original, ufs_version, app.id)
-        except FileServiceError as exc:
-            raise HTTPException(exc.status, str(exc)) from exc
-        inline = request.query_params.get("inline") == "1"
-        return _file_range_response(raw, mime, item["name"], request, inline=inline)
-    if ufs_enabled() and not ufs_version:
-        raise HTTPException(409, "Файл доступен только через UFS, версия не привязана")
-    from bot.webapp_api import _with_bot
-    from bot.webapp_files import download_telegram_file
-
-    async def load(bot):
-        return await download_telegram_file(bot, item["file_id"])
-
-    raw, mime, _ = await _with_bot(load)
     inline = request.query_params.get("inline") == "1"
-    return _file_range_response(raw, mime, item["name"], request, inline=inline)
+    return await serve_catalog_file(app, item, request, inline=inline)
 
 
 @router.get("/files/preview-capabilities")

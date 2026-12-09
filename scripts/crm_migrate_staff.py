@@ -29,6 +29,8 @@ def main() -> int:
         upsert_staff_role(telegram_id=uid, role="executor", note="env seed")
     for uid in _env_ids(settings.ufs_admin_telegram_ids):
         upsert_staff_role(telegram_id=uid, role="ufs_admin", note="env seed")
+    for uid in _env_ids(settings.admin_telegram_ids):
+        upsert_staff_role(telegram_id=uid, role="administrator", note="env seed")
     print("OK crm staff migrate")
     return 0
 

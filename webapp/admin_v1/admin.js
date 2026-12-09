@@ -1,0 +1,1306 @@
+(() => {
+  "use strict";
+  const api = () => window.AdminAPI;
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) =>
+    String(s ?? "").replace(
+      /[&<>"']/g,
+      (c) =>
+        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+    );
+  const root = $("adRoot");
+  const dlg = $("adDialog");
+  const toastEl = $("adToast");
+  const mainNav = [
+    ["overview", "Обзор", "overview"],
+    ["team", "Команда", "users"],
+    ["apps", "Заявки", "inbox"],
+    ["orders", "Заказы", "orders"],
+    ["finance", "Финансы", "wallet"],
+    ["chat", "Переписка", "chat"],
+  ];
+  const extrasNav = [
+    ["disputes", "Жалобы и споры", "flag"],
+    ["analytics", "Операционная аналитика", "chart"],
+    ["audit", "Журнал действий", "history"],
+    ["macros", "Общие макросы", "file"],
+    ["announcements", "Объявления", "announce"],
+    ["settings", "Рабочие настройки", "settings"],
+    ["health", "Состояние системы", "activity"],
+  ];
+  const nav = [...mainNav, ...extrasNav];
+  const icons = {
+    overview: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+    users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2"/>',
+    inbox: '<path d="M4 5h16l2 10v5H2v-5z"/>',
+    orders: '<rect x="4" y="6" width="16" height="15" rx="2"/>',
+    wallet: '<rect x="3" y="5" width="18" height="15" rx="2"/>',
+    flag: '<path d="M5 22V3m0 1c5-5 9 5 15 0v10"/>',
+    activity: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+    chat: '<path d="M4 4h16v13H9l-5 4z"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18"/>',
+    search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
+    transfer: '<path d="M3 7h17m-4-4 4 4-4 4"/>',
+    close: '<path d="m6 6 12 12M18 6 6 18"/>',
+    check: '<path d="m5 12 5 5L19 7"/>',
+    file: '<path d="M6 3h8l4 4v14H6z"/>',
+    chart:
+      '<path d="M4 19V5m0 14h16"/><path d="m8 17 3-6 3 4 4-8"/>',
+    history: '<path d="M3 12a9 9 0 1 0 3 6"/><path d="M3 12h4m0 0V8"/>',
+    announce:
+      '<path d="m4 10 5 0 10-5v14l-10-5H4zm5 4 2 7h3m8-13v8"/>',
+    settings:
+      '<circle cx="12" cy="12" r="3"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    more:
+      '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+    list: '<path d="M8 5h13M8 12h13M8 19h13M3 5h1M3 12h1M3 19h1"/>',
+  };
+  const ico = (k) =>
+    `<svg class="ad-icon" viewBox="0 0 24 24" aria-hidden="true">${icons[k] || icons.file}</svg>`;
+  const btn = (act, title, icon = "", value = "", cls = "secondary") =>
+    `<button type="button" class="ad-btn ${cls}" data-ad="${act}" data-av="${esc(value)}">${icon ? ico(icon) : ""}<span>${esc(title)}</span></button>`;
+  const empty = (t, s = "") =>
+    `<div class="ad-empty">${ico("inbox")}<b>${esc(t)}</b>${s ? `<small>${esc(s)}</small>` : ""}</div>`;
+
+  let boot = null;
+  let page = "overview";
+  let query = "";
+  let appTab = "free";
+  let selected = new Set();
+  let bulkMode = false;
+  let orderView = "board";
+  let orderManager = "all";
+  let orderStatus = "all";
+  let detailTab = "overview";
+  let detailCache = null;
+  let statusLabels = {};
+  let bulkMulti = false;
+  const bulkMap = new Map();
+  let teamTab = "managers";
+  let appOwner = "all";
+  let orderArchive = false;
+  let attentionFilter = "all";
+  let financeFilter = "all";
+  let financeOwner = "all";
+  let issueFilter = "all";
+  const dialogBack = [];
+  let adBulk = null;
+  let notices = [];
+
+  const currency = (n) =>
+    n == null || n === ""
+      ? "—"
+      : Number(n).toLocaleString("ru-RU", { maximumFractionDigits: 0 }) + " ₽";
+
+  function filtersOwner(selectId, value) {
+    const opts = [
+      ["all", "Все менеджеры"],
+      ...(boot?.managers || []).map((m) => [m.id, m.name]),
+      ["orphan", "Требуют распределения"],
+    ];
+    return `<select id="${esc(selectId)}" aria-label="Ответственный">${opts
+      .map(
+        ([k, n]) =>
+          `<option value="${esc(k)}" ${value === k ? "selected" : ""}>${esc(n)}</option>`,
+      )
+      .join("")}</select>`;
+  }
+
+  function signalTags(r) {
+    return (r.signals || [])
+      .map((s) => `<span class="ad-tag ad-signal-${esc(s.code)}">${esc(s.label)}</span>`)
+      .join("");
+  }
+
+  function toast(text) {
+    clearTimeout(toast._t);
+    toastEl.innerHTML = ico("check") + `<span>${esc(text)}</span>`;
+    toastEl.hidden = false;
+    toast._t = setTimeout(() => (toastEl.hidden = true), 3000);
+  }
+
+  function openDlg(title, sub, body, foot = "", push = false) {
+    if (push && dlg.open) dialogBack.push(dlg.innerHTML);
+    const backBtn = dialogBack.length
+      ? btn("dlgBack", "Назад", "history", "", "secondary")
+      : "";
+    dlg.innerHTML = `<header class="ad-dhead"><div><h2 id="adTitle">${esc(title)}</h2>${sub ? `<small>${esc(sub)}</small>` : ""}</div><div class="ad-row">${backBtn}<button type="button" class="ad-btn secondary ad-iconbtn" data-ad="closeDlg">${ico("close")}</button></div></header><div class="ad-dbody">${body}</div><footer class="ad-dfoot">${foot}</footer>`;
+    if (!dlg.open) dlg.showModal();
+  }
+
+  function closeDlg(force = false) {
+    if (!force && dialogBack.length) {
+      dlg.innerHTML = dialogBack.pop();
+      return;
+    }
+    dialogBack.length = 0;
+    if (dlg.open) dlg.close();
+  }
+
+  function mname(id) {
+    return boot?.managers?.find((m) => m.id === String(id))?.name || `Менеджер ${id}`;
+  }
+
+  function navBtn([id, title, icon]) {
+    return `<button type="button" data-ad="page" data-av="${id}" class="${page === id ? "ad-active" : ""}">${ico(icon)}<span>${esc(title)}</span></button>`;
+  }
+
+  async function loadRows(params) {
+    const q = new URLSearchParams(params);
+    return api().request("/requests?" + q.toString());
+  }
+
+  function kpi(label, value, sub = "", act = "", av = "", cls = "") {
+    const attrs = act ? ` data-ad="${esc(act)}" data-av="${esc(av)}"` : "";
+    return `<button class="ad-kpi ${esc(cls)}" type="button"${attrs}><span>${esc(label)}</span><strong>${esc(value)}</strong><span>${esc(sub)}</span></button>`;
+  }
+
+  function fileBtns(fileId) {
+    return `${btn("filePreview", "Просмотр", "file", fileId)}${btn("fileDownload", "Скачать", "file", fileId)}`;
+  }
+
+  function fileNameHint(fileId) {
+    const btnEl = document.querySelector(
+      `[data-ad=filePreview][data-av="${CSS.escape(fileId)}"]`,
+    );
+    return btnEl?.closest(".ad-item")?.querySelector("b")?.textContent || fileId;
+  }
+
+  async function previewFile(fileId) {
+    if (window.AdminPreview) {
+      try {
+        await window.AdminPreview.open(api(), fileId, fileNameHint(fileId));
+        return;
+      } catch (err) {
+        toast(err.message || "Не удалось открыть просмотр");
+        return;
+      }
+    }
+    toast("Модуль просмотра не загружен");
+  }
+
+  async function downloadFile(fileId, nameHint = "file") {
+    const blob = await api().request("/files/" + encodeURIComponent(fileId) + "/download", {
+      blob: true,
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = nameHint;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+
+  function rowItem(r) {
+    const mgr = r.orphan
+      ? "Требуется распределение"
+      : r.managerId
+        ? mname(r.managerId)
+        : "Не назначен";
+    const lateCls = r.late ? "ad-danger" : "";
+    return `<article class="ad-card">
+      <div class="ad-row"><small>${esc(r.displayId || r.id)} · ${esc(r.statusLabel || r.status)}</small>${bulkMode ? `<input type="checkbox" data-pick="${esc(r.id)}" ${selected.has(r.id) ? "checked" : ""}>` : `<button type="button" class="ad-btn secondary ad-iconbtn" data-ad="rowMenu" data-av="${esc(r.id)}" aria-label="Действия">${ico("more")}</button>`}</div>
+      <button class="ad-open" type="button" data-ad="detail" data-av="${esc(r.id)}"><b>${esc(r.title)}</b><small>${esc(r.person)} · ${esc(mgr)}</small></button>
+      <div class="ad-row ad-wrap-row">${signalTags(r)}${r.free ? `<span class="ad-tag">Свободная</span>` : ""}<b>${r.amount ? currency(r.amount) : "—"}</b></div>
+      ${r.due ? `<small class="${lateCls}">${esc(r.due)}${r.late ? " · просрочено" : ""}</small>` : ""}
+      ${r.kind === "order" && r.managerId ? `<div class="ad-actions">${btn("orderChat", "Заказчик", "chat", r.id + "|customer")}${r.executor ? btn("orderChat", "Исполнитель", "chat", r.id + "|executor") : ""}</div>` : ""}
+      ${r.free ? btn("assign", "Назначить менеджера", "", r.id, "primary") : btn("detail", "Открыть", "", r.id)}
+    </article>`;
+  }
+
+  function selectionBar(count) {
+    return `<div class="ad-toolbar">${btn("bulkMode", bulkMode ? "Отмена" : "Выбрать", "list")}${
+      bulkMode
+        ? `<label class="ad-check"><input type="checkbox" id="adSelectAll">Все в списке</label><small>Выбрано: ${selected.size}</small>${btn("bulkSel", "Передать выбранные", "transfer", "", "primary")}`
+        : ""
+    }</div>`;
+  }
+
+  async function pageOverview() {
+    const all = await loadRows({ limit: "120" });
+    const rows = all.rows || [];
+    const attention = rows
+      .filter((r) => (r.signals || []).length)
+      .filter(
+        (r) =>
+          attentionFilter === "all" ||
+          (r.signals || []).some((s) => s.code === attentionFilter),
+      )
+      .slice(0, 12);
+    const issues = await api().request("/issues");
+    const openIssues = (issues.issues || []).filter(
+      (i) => !["Решено", "Закрыто"].includes(i.state),
+    );
+    const attnOpts = [
+      ["all", "Все сигналы"],
+      ["free", "Свободные"],
+      ["orphan", "Без менеджера"],
+      ["late", "Просроченные"],
+      ["fin", "Сверка"],
+    ];
+    const c = boot.counts || {};
+    return `<div class="ad-kpis">${kpi("Свободные заявки", c.free ?? 0, "Назначить менеджера", "page", "apps")}${kpi("Активные заказы", c.activeOrders ?? 0, "Все менеджеры", "page", "orders")}${kpi("Просроченные объекты", c.late ?? 0, "По срокам", "signal", "late", c.late ? "ad-danger" : "")}${kpi("Финансовая сверка", c.reconcile ?? 0, "Расхождение", "signal", "fin", c.reconcile ? "ad-warn" : "")}</div>
+    ${(c.orphan ?? 0) > 0 ? `<div class="ad-offline"><span>${c.orphan} объектов без действующего менеджера</span>${btn("bulk", "Перераспределить", "transfer", "orphan", "primary")}</div>` : ""}
+    <div class="ad-columns"><section class="ad-panel"><div class="ad-panel-head"><h2>Требуют внимания</h2><select id="adAttention" aria-label="Фильтр внимания">${attnOpts.map(([k, n]) => `<option value="${esc(k)}" ${attentionFilter === k ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div><div class="ad-list">${attention.map((r) => `<div class="ad-item">${ico("file")}<div class="ad-item-main"><button class="ad-open" data-ad="detail" data-av="${esc(r.id)}"><b>${esc(r.title)}</b><small>${esc(r.id)} · ${signalTags(r)}</small></button></div>${r.free ? btn("assign", "Назначить", "", r.id) : btn("detail", "Открыть", "", r.id)}</div>`).join("") || empty("Нет объектов по фильтру")}</div></section>
+    <section class="ad-panel"><div class="ad-panel-head"><h2>Жалобы и споры</h2>${btn("page", "Открыть", "", "disputes")}</div><div class="ad-list">${openIssues.slice(0, 6).map((i) => `<div class="ad-item">${ico("flag")}<div class="ad-item-main"><button class="ad-open" data-ad="issue" data-av="${esc(i.id)}"><b>${esc(i.title)}</b><small>${esc(i.state)}</small></button></div></div>`).join("") || empty("Нет открытых обращений")}</div></section></div>
+    <section class="ad-panel" style="margin-top:14px"><div class="ad-panel-head"><h2>Команда</h2>${btn("page", "Открыть", "", "team")}</div><div class="ad-list">${boot.managers.map((m) => `<div class="ad-item"><span class="ad-avatar">${esc(m.name.slice(-1))}</span><div class="ad-item-main"><b>${esc(m.name)}</b><small>${m.apps} заявок · ${m.orders} заказов</small></div>${btn("mgrProfile", "Профиль", "", m.id)}${btn("chat", "Написать", "chat", m.id)}</div>`).join("")}</div></section>`;
+  }
+
+  function pageTeam() {
+    return `<div class="ad-toolbar">${btn("bulk", "Перераспределить", "transfer", "all", "primary")}${btn("announce", "Объявление", "chat")}${btn("execInvite", "Приглашение исполнителю", "file")}</div><div class="ad-grid">${boot.managers.map((m) => `<article class="ad-card"><div class="ad-row"><span class="ad-avatar">${esc(m.name.slice(-1))}</span><div class="ad-item-main"><b>${esc(m.name)}</b><small>Менеджер</small></div></div><div class="ad-mini-grid">${[["Заявки", m.apps], ["Заказы", m.orders]].map(([k, v]) => `<div><b>${v}</b><small>${k}</small></div>`).join("")}</div><div class="ad-actions">${btn("mgrProfile", "Профиль", "", m.id)}${btn("chat", "Сообщение", "chat", m.id)}${btn("bulk", "Передать работу", "transfer", m.id)}</div></article>`).join("")}</div><h3 style="margin-top:20px">Исполнители</h3><div class="ad-grid">${boot.executors.map((e) => `<article class="ad-card"><b>${esc(e.name)}</b><small>${e.state === "ready" ? "Принимает офферы" : "Не принимает"} · активных ${e.activeWorks}${e.special ? " · " + esc(e.special) : ""}</small><div class="ad-actions">${btn("execEdit", "Настройки", "", e.id)}</div></article>`).join("") || empty("Нет исполнителей")}</div>`;
+  }
+
+  async function pageApps() {
+    const data = await loadRows({
+      kind: "app",
+      ...(appTab === "free" ? { free: "true" } : { assigned: "true" }),
+      manager_id: appTab === "work" ? appOwner : "all",
+      search: query,
+      limit: "40",
+    });
+    return `<div class="ad-tabs">${btn("appTab", "Свободные", "", "free", appTab === "free" ? "ad-active" : "")}${btn("appTab", "В работе", "", "work", appTab === "work" ? "ad-active" : "")}</div>
+    <div class="ad-toolbar"><input id="adQuery" placeholder="Номер, название, категория" value="${esc(query)}">${appTab === "work" ? filtersOwner("adAppOwner", appOwner) : ""}</div>
+    ${selectionBar(data.rows.length)}<div class="ad-grid" id="adResults">${data.rows.map(rowItem).join("") || empty("Нет заявок по фильтру")}</div>`;
+  }
+
+  function orderFiltersHtml() {
+    return `<div class="ad-toolbar"><input id="adQuery" placeholder="Номер, название, исполнитель" value="${esc(query)}">${filtersOwner("adOrderOwner", orderManager)}<select id="adOrderStatus" aria-label="Статус"><option value="all">Все статусы</option><option value="late" ${orderStatus === "late" ? "selected" : ""}>Просроченные</option>${Object.entries(statusLabels)
+      .map(
+        ([k, v]) =>
+          `<option value="${esc(k)}" ${orderStatus === k ? "selected" : ""}>${esc(v)}</option>`,
+      )
+      .join("")}</select>${btn("archive", orderArchive ? "Активные" : "Архив", "history")}</div><div class="ad-row ad-wrap-row"><div class="ad-tabs">${btn("orderView", "Воронка", "", "board", orderView === "board" ? "ad-active" : "")}${btn("orderView", "Таблица", "", "table", orderView === "table" ? "ad-active" : "")}${btn("orderView", "Список", "", "list", orderView === "list" ? "ad-active" : "")}</div><small>${esc(String(dataTotal))} заказов</small></div>`;
+  }
+
+  let dataTotal = 0;
+
+  async function pageOrders() {
+    const params = {
+      kind: "order",
+      search: query,
+      limit: orderView === "board" ? "200" : "40",
+      view: orderView === "board" ? "board" : "list",
+      manager_id: orderManager,
+      status: orderStatus,
+      include_closed: orderArchive ? "true" : "false",
+    };
+    const data = await loadRows(params);
+    dataTotal = data.total;
+    const head = orderFiltersHtml();
+  const tailStart = selectionBar(data.rows.length);
+    if (orderView === "board" && data.lanes) {
+      return `${head}${tailStart}<div class="ad-board" id="adResults">${data.lanes
+        .map(
+          (lane) =>
+            `<section class="ad-lane"><h3>${esc(lane.label)} · ${lane.rows.length}</h3>${lane.rows.map((r) => rowCardCompact(r)).join("")}</section>`,
+        )
+        .join("")}</div>`;
+    }
+    if (orderView === "list") {
+      return `${head}${tailStart}<div class="ad-grid" id="adResults">${data.rows.map(rowItem).join("") || empty("Нет заказов")}</div>`;
+    }
+    return `${head}${tailStart}<div class="ad-table-wrap" id="adResults"><table class="ad-table"><thead><tr>${bulkMode ? "<th></th>" : ""}<th>Заказ</th><th>Менеджер</th><th>Статус</th><th>Срок</th><th>Стоимость</th><th></th></tr></thead><tbody>${data.rows
+      .map(
+        (r) =>
+          `<tr>${bulkMode ? `<td><input type="checkbox" data-pick="${esc(r.id)}" ${selected.has(r.id) ? "checked" : ""}></td>` : ""}<td data-label="Заказ"><b>${esc(r.id)}</b>${esc(r.title)}</td><td data-label="Менеджер">${esc(r.managerId ? mname(r.managerId) : "—")}</td><td data-label="Статус">${esc(r.statusLabel)}</td><td data-label="Срок" class="${r.late ? "ad-danger" : ""}">${esc(r.due || "—")}</td><td data-label="Стоимость">${r.amount ? currency(r.amount) : "—"}</td><td>${btn("detail", "Открыть", "", r.id)}</td></tr>`,
+      )
+      .join("")}</tbody></table></div>`;
+  }
+
+  function rowCardCompact(r) {
+    return `<article class="ad-card"><button class="ad-open" type="button" data-ad="detail" data-av="${esc(r.id)}"><small>${esc(r.id)}</small><b>${esc(r.title)}</b><small>${esc(mname(r.managerId))}</small></button>${btn("detail", "Открыть", "", r.id)}</article>`;
+  }
+
+  async function pageAnalytics() {
+    const data = await api().request("/analytics");
+    return `<div class="ad-rule">Операционный срез текущего состояния. Историческая конверсия и среднее время ответа требуют полного журнала событий.</div><div class="ad-kpis">${kpi("Передач в системе", data.transferCount, "")}${kpi("Открытых обращений", data.openIssues, "")}</div>${boot.managers
+      .map((m) => {
+        const s = data.managers.find((x) => x.id === m.id) || m;
+        const objPct = Math.round(((s.apps + s.orders) / data.maxObjects) * 100);
+        const taskPct = Math.round(((s.verify + s.review + s.payout) / data.maxTasks) * 100);
+        return `<section class="ad-panel" style="margin-bottom:12px"><div class="ad-panel-body"><div class="ad-row"><b>${esc(m.name)}</b><small>${s.apps + s.orders} объектов · проверка ${s.verify} · ревью ${s.review} · финансы ${s.payout}</small></div><div class="ad-progress" style="margin:8px 0"><i style="width:${objPct}%"></i></div><div class="ad-progress"><i style="width:${taskPct}%;background:var(--signal-warn,#a66520)"></i></div>${btn("page", "Заказы менеджера", "", "orders")}</div></section>`;
+      })
+      .join("")}`;
+  }
+
+  async function pageMacros() {
+    const data = await api().request("/macros");
+    return `<div class="ad-toolbar">${btn("macroNew", "Создать макрос", "file", "", "primary")}</div><div class="ad-rule">Общие шаблоны доступны менеджерам в чатах заказчика и исполнителя (префикс «Общий ·»). Не отправляются автоматически.</div><div class="ad-list ad-panel">${data.macros
+      .map(
+        (m) =>
+          `<div class="ad-item"><div class="ad-item-main"><b>${esc(m.title)}</b><small>${m.role === "customer" ? "Заказчик" : "Исполнитель"}</small><p class="ad-text">${esc(m.body)}</p></div>${btn("macroEdit", "Изменить", "", m.id)}</div>`,
+      )
+      .join("") || empty("Нет общих макросов")}</div>`;
+  }
+
+  async function pageFinance() {
+    const data = await api().request(
+      "/finance/operations?" +
+        new URLSearchParams({
+          manager_id: financeOwner,
+          kind: financeFilter === "all" ? "all" : financeFilter,
+          search: query,
+        }).toString(),
+    );
+    const ops = data.operations || [];
+    const all = await api().request(
+      "/finance/operations?" + new URLSearchParams({ manager_id: financeOwner }).toString(),
+    );
+    const fs = all.operations || [];
+    const sum = (pred) =>
+      fs.filter(pred).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+    return `<div class="ad-kpis">${kpi("Поступления с подтверждением", currency(sum((x) => x.kind === "in" && x.state === "Подтверждена")), "Подтверждённые этапы", "finFilter", "in")}${kpi("Подтверждённые выплаты", currency(sum((x) => x.kind === "out" && x.state === "Подтверждена")), "Факт выплат", "finFilter", "out")}${kpi("Ожидают выплат", currency(sum((x) => x.kind === "out" && x.state !== "Подтверждена")), "Обязательства", "finFilter", "out")}${kpi("Требуют сверки", fs.filter((x) => x.kind === "check").length, "Не повторять перевод", "finFilter", "check", "ad-warn")}</div>
+    <div class="ad-rule">Операции строятся по этапам оплаты и флагу сверки у менеджера — не полный банковский журнал.</div>
+    <div class="ad-toolbar" style="margin-top:12px"><input id="adQuery" placeholder="Номер или название" value="${esc(query)}">${filtersOwner("adFinanceOwner", financeOwner)}<select id="adFinanceFilter" aria-label="Тип"><option value="all">Все операции</option><option value="in" ${financeFilter === "in" ? "selected" : ""}>Поступления</option><option value="out" ${financeFilter === "out" ? "selected" : ""}>Выплаты</option><option value="refund" ${financeFilter === "refund" ? "selected" : ""}>Возвраты</option><option value="check" ${financeFilter === "check" ? "selected" : ""}>Сверки</option></select></div>
+    <div class="ad-list ad-panel">${ops.map((op) => `<div class="ad-item">${ico("wallet")}<div class="ad-item-main"><b>${esc(op.appId)} · ${esc(op.kindLabel)}</b><small>${esc(op.state)} · ${esc(op.row?.title || "")} · ${esc(op.row?.managerId ? mname(op.row.managerId) : "—")}</small></div><b>${op.amount != null ? currency(op.amount) : "—"}</b>${btn("finDetail", "Детали", "", op.id)}${op.kind === "check" ? btn("reconcile", "Сверка", "flag", op.appId) : ""}${op.row?.managerId ? btn("chat", "Менеджеру", "chat", op.row.managerId) : ""}</div>`).join("") || empty("Нет операций по фильтру")}</div>`;
+  }
+
+  async function pageDisputes() {
+    const data = await api().request("/issues");
+    const list = (data.issues || []).filter((i) =>
+      issueFilter === "open"
+        ? !["Решено", "Закрыто"].includes(i.state)
+        : issueFilter === "closed"
+          ? ["Решено", "Закрыто"].includes(i.state)
+          : true,
+    );
+    return `<div class="ad-toolbar">${btn("disputeNew", "Новый спор", "flag", "", "primary")}<select id="adIssueFilter" aria-label="Статус обращений"><option value="open" ${issueFilter === "open" ? "selected" : ""}>Открытые</option><option value="all" ${issueFilter === "all" ? "selected" : ""}>Все</option><option value="closed" ${issueFilter === "closed" ? "selected" : ""}>Закрытые</option></select></div><div class="ad-list ad-panel">${list.map((i) => `<div class="ad-item">${ico("flag")}<div class="ad-item-main"><button class="ad-open" data-ad="issue" data-av="${esc(i.id)}"><b>${esc(i.title)}</b><small>${esc(i.kind === "admin" ? "Админ" : "Менеджер " + i.manager)} · ${esc(i.state)}${i.row ? " · " + esc(i.row) : ""}</small></button></div></div>`).join("") || empty("Нет обращений по фильтру")}</div>`;
+  }
+
+  async function pageAnnouncements() {
+    const data = await api().request("/announcements");
+    return `<div class="ad-toolbar">${btn("announce", "Новое объявление", "announce", "", "primary")}</div><div class="ad-rule">История рассылок менеджерам в рабочую переписку.</div><div class="ad-list ad-panel">${(data.announcements || []).map((a) => `<div class="ad-item">${ico("announce")}<div class="ad-item-main"><b>${esc(a.text)}</b><small>${(a.to || []).length} получателей · ${esc(a.time || "")}</small></div></div>`).join("") || empty("Объявлений пока нет")}</div>`;
+  }
+
+  async function pageSettings() {
+    const s = await api().request("/settings");
+    const cats = (s.categories || []).join("\n");
+    const reasons = (s.reasons || []).join("\n");
+    const tariffs = JSON.stringify(s.tariffs || [], null, 2);
+    return `<div class="ad-rule">Категории, причины отказа и тарифы используются менеджерами в карточках. Порог напоминания — в минутах.</div><form class="ad-form" id="settingsForm"><label>Категории работ (по строке)<textarea id="setCategories" rows="5">${esc(cats)}</textarea></label><label>Причины отказа<textarea id="setReasons" rows="6">${esc(reasons)}</textarea></label><label>Тарифы (JSON)<textarea id="setTariffs" rows="6">${esc(tariffs)}</textarea></label><label>Порог напоминания, мин<input id="setThreshold" type="number" min="1" max="1440" value="${esc(String(s.threshold ?? 30))}"></label><label>Приветствие бота<textarea id="setWelcome" rows="3">${esc(s.bot_welcome || "")}</textarea></label><motionless class="ad-actions">${btn("settingsSave", "Сохранить", "check", "", "primary")}</motionless></form>`.replace("<motionless", "<div").replace("</motionless>", "</div>");
+  }
+
+  async function pageJournal() {
+    const data = await api().request("/journal");
+    return `<div class="ad-rule">Системный журнал: аудит карточек, передачи и эскалации суперпользователю.</div><div class="ad-list ad-panel">${data.entries.map((e) => `<div class="ad-item">${ico("file")}<div class="ad-item-main"><b>${esc(e.text)}</b><small>${esc(e.kind)} · ${esc(e.appId || "—")} · ${esc(e.who || "—")} · ${esc(e.at)}</small></div>${e.appId ? btn("detail", "Карточка", "", e.appId) : ""}</div>`).join("") || empty("Журнал пуст")}</div>`;
+  }
+
+  async function pageChat() {
+    window.__adminChatCtx = { api: api(), esc, ico, mname };
+    const html = await window.AdminChat.page(api(), esc, btn, ico, mname, empty);
+    return html;
+  }
+
+  async function pageHealth() {
+    const data = await api().request("/health");
+    return `<div class="ad-list ad-panel">${data.items.map((i) => `<div class="ad-item">${ico("activity")}<div class="ad-item-main"><b>${esc(i.name)}</b><small>${esc(i.detail || "")}</small></div><span class="ad-tag ${i.status === "ok" ? "ad-ok" : ""}">${esc(i.status)}</span></div>`).join("")}</div>`;
+  }
+
+  const pages = {
+    overview: pageOverview,
+    team: () => Promise.resolve(pageTeam()),
+    apps: pageApps,
+    orders: pageOrders,
+    finance: pageFinance,
+    chat: pageChat,
+    disputes: pageDisputes,
+    audit: pageJournal,
+    journal: pageJournal,
+    announcements: pageAnnouncements,
+    settings: pageSettings,
+    analytics: pageAnalytics,
+    macros: pageMacros,
+    health: pageHealth,
+  };
+
+  async function draw() {
+    const title = nav.find((n) => n[0] === page)?.[1] || "Обзор";
+    const body = await pages[page]();
+    $("adContent").innerHTML = body;
+    const inp = $("adQuery");
+    if (inp) {
+      inp.oninput = () => {
+        query = inp.value;
+        void draw();
+      };
+    }
+    const om = $("adOrderOwner");
+    const os = $("adOrderStatus");
+    const att = $("adAttention");
+    const fo = $("adFinanceOwner");
+    const ff = $("adFinanceFilter");
+    const ao = $("adAppOwner");
+    const iff = $("adIssueFilter");
+    if (att) att.onchange = () => { attentionFilter = att.value; void draw(); };
+    if (ao) ao.onchange = () => { appOwner = ao.value; void draw(); };
+    if (fo) fo.onchange = () => { financeOwner = fo.value; void draw(); };
+    if (ff) ff.onchange = () => { financeFilter = ff.value; void draw(); };
+    if (iff) iff.onchange = () => { issueFilter = iff.value; void draw(); };
+    const selAll = $("adSelectAll");
+    if (selAll) selAll.onchange = async () => {
+      const data = await loadRows(
+        page === "apps"
+          ? { kind: "app", ...(appTab === "free" ? { free: "true" } : { assigned: "true", manager_id: appOwner }), search: query, limit: "40" }
+          : { kind: "order", manager_id: orderManager, status: orderStatus, search: query, limit: "40", include_closed: orderArchive ? "true" : "false" },
+      );
+      for (const r of data.rows || []) selAll.checked ? selected.add(r.id) : selected.delete(r.id);
+      void draw();
+    };
+    if (om) om.onchange = () => {
+      orderManager = om.value;
+      void draw();
+    };
+    if (os) os.onchange = () => {
+      orderStatus = os.value;
+      void draw();
+    };
+    if (page === "chat" && window.AdminChat) {
+      window.__adminChatCtx = { api: api(), esc, ico, mname };
+      const search = $("adThreadSearch");
+      if (search) search.oninput = () => {
+        const term = search.value.trim().toLocaleLowerCase("ru");
+        $("adChatThreads")?.querySelectorAll("[data-ad=chatPick]").forEach((item) => {
+          item.hidden = !item.textContent.toLocaleLowerCase("ru").includes(term);
+        });
+      };
+      const form = $("adChatForm");
+      if (form) {
+        form.oninput = () => window.AdminChat.clearKey();
+        form.onsubmit = (e) => {
+          e.preventDefault();
+          void window.AdminChat.send(api());
+        };
+      }
+      if ($("adChatThreads")?.querySelector("[data-ad=chatPick].ad-active")) {
+        void window.AdminChat.refreshPane(api(), esc, ico, mname);
+      }
+    }
+  }
+
+  async function render() {
+    const title = nav.find((n) => n[0] === page)?.[1] || "Обзор";
+    const unread = boot?.adminUnread ? ` · ${boot.adminUnread}` : "";
+    const noticeBtn = notices.length ? btn("notices", String(notices.length), "bell", "", "secondary ad-iconbtn") : "";
+    root.innerHTML = `<aside class="ad-rail"><div class="ad-brand"><span class="ad-logo">Б</span><div><b>Биржа</b><small>Панель администратора<br>V1.1+</small></div></div>${mainNav.map(navBtn).join("")}<div class="ad-rail-label">ИНСТРУМЕНТЫ</div>${extrasNav.map(navBtn).join("")}</aside><main class="ad-main"><div class="ad-wrap"><header class="ad-header"><div><div class="ad-eyebrow">Управление биржей</div><h1>${esc(title)}</h1></div><div class="ad-header-controls">${noticeBtn}${btn("search", "Поиск по CRM", "search", "", "secondary ad-iconbtn")}<span class="ad-label">${btn("page", "Чат" + unread, "chat", "chat")}</span>${btn("refresh", "Обновить", "check", "", "secondary ad-iconbtn")}</div></header><div id="adContent"></div></div></main><nav class="ad-bottom">${mainNav.slice(0, 5).map(navBtn).join("")}</nav>`;
+    await draw();
+  }
+
+  function detailBody(data) {
+    const r = data.row;
+    const tabs = [
+      ["overview", "Условия"],
+      ["stages", "Этапы"],
+      ["files", "Файлы"],
+      ["finance", "Финансы"],
+      ["history", "История"],
+    ];
+    const navTabs = tabs
+      .map(([k, n]) => btn("detailTab", n, "", id + "|" + k, detailTab === k ? "primary" : "secondary"))
+      .join("");
+    let body = "";
+    if (detailTab === "overview") {
+      const notes = (data.adminNotes || [])
+        .map(
+          (n) =>
+            `<div class="ad-item"><div class="ad-item-main"><b>${esc(n.text)}</b><small>${esc(n.author || "")} · ${esc(n.at || "")}</small></div></div>`,
+        )
+        .join("");
+      body = `<div class="ad-profile-grid">${kpi("Стоимость", (r.amount || 0) + " ₽", "")}${kpi("Вознаграждение", (r.payout || "—") + (r.payout ? " ₽" : ""), "")}</div><p class="ad-text">${esc(r.desc || "Нет описания")}</p><p><b>Исполнитель:</b> ${esc(r.executor || "Не назначен")}</p><div class="ad-actions" style="margin-top:12px">${btn("orderChat", "Чат заказчика", "chat", r.id + "|customer")}${r.executor ? btn("orderChat", "Чат исполнителя", "chat", r.id + "|executor") : ""}${btn("adminNote", "Заметка", "", r.id)}${btn("detailTab", "Финансы", "", r.id + "|finance")}</div>${notes ? `<h3>Заметки администратора</h3><div class="ad-list ad-panel">${notes}</div>` : ""}`;
+    } else if (detailTab === "stages") {
+      const stages = r.paymentStages || [];
+      body = stages.length
+        ? `<div class="ad-list ad-panel">${stages
+            .map(
+              (s, i) =>
+                `<div class="ad-item"><div class="ad-item-main"><b>Этап ${i + 1} · ${esc(s.name)}</b><small>${s.paid ? "Оплачен" : "Не оплачен"} · ${s.paidOut ? "Выплачен" : "Выплата не подтверждена"}</small><small>${esc(s.result || "")}</small></div><b>${esc(String(s.price))} ₽</b></div>`,
+            )
+            .join("")}</div>`
+        : empty("Один этап", "Заказ не разбит на этапы");
+    } else if (detailTab === "files") {
+      body = data.files?.length
+        ? `<div class="ad-list ad-panel">${data.files
+            .map(
+              (f) =>
+                `<div class="ad-item">${ico("file")}<div class="ad-item-main"><b>${esc(f.name)}</b><small>${esc(f.category)}</small></div>${fileBtns(f.id)}</div>`,
+            )
+            .join("")}</div>`
+        : empty("Нет файлов в каталоге");
+    } else if (detailTab === "finance") {
+      if (!data.finance) {
+        body = `<p class="ad-muted">Загрузка финансовых данных…</p>`;
+      } else {
+        const fin = data.finance;
+        body = `<div class="ad-kpis">${kpi("Сумма", (fin.row.amount || 0) + " ₽", "")}${kpi("Проверка", fin.verifyOpen ? "Открыта" : "Нет", "")}</div><div class="ad-list ad-panel">${fin.receipts
+          .map(
+            (f) =>
+              `<div class="ad-item">${ico("wallet")}<div class="ad-item-main"><b>${esc(f.name)}</b><small>${esc(f.category)}${f.size ? " · " + f.size + " б" : ""}</small></div>${fileBtns(f.id)}</div>`,
+          )
+          .join("") || empty("Нет чеков")}</div>`;
+      }
+    } else {
+      const items = [
+        ...(data.audit || []).map((a) => ({
+          text: a.text || "",
+          who: "Менеджер " + (a.manager_id || "—"),
+          time: a.at || "",
+        })),
+        ...(data.transfers || []).map((t) => ({
+          text: `Передача: ${t.from} → ${t.to}. ${t.reason || ""}`,
+          who: "Передача",
+          time: t.time || "",
+        })),
+      ];
+      body = `<div class="ad-list ad-panel">${items
+        .map(
+          (x) =>
+            `<div class="ad-item">${ico("history")}<div class="ad-item-main"><b>${esc(x.text || "")}</b><small>${esc(x.who)} · ${esc(x.time)}</small></div></div>`,
+        )
+        .join("") || empty("История пока пуста")}</div>`;
+    }
+    return `<p><b>Менеджер:</b> ${esc(r.managerId ? mname(r.managerId) : "Не назначен")} · <b>Заказчик:</b> ${esc(r.person)}</p><div class="ad-detail-nav">${navTabs}</div>${body}`;
+  }
+
+  let id = "";
+
+  async function showDetail(rowId, tab = "overview") {
+    id = rowId;
+    detailTab = tab;
+    if (!detailCache || detailCache.row?.id !== rowId) {
+      detailCache = await api().request("/requests/" + encodeURIComponent(rowId));
+    }
+    if (detailTab === "finance" && !detailCache.finance) {
+      detailCache.finance = await api().request(
+        "/requests/" + encodeURIComponent(rowId) + "/finance",
+      );
+    }
+    const r = detailCache.row;
+    dlg.classList.add("ad-wide");
+    openDlg(
+      r.id + " · " + r.title,
+      statusLabels[r.status] || r.status,
+      detailBody(detailCache),
+      `${!r.managerId ? btn("assign", "Назначить менеджера", "transfer", rowId, "primary") : ""}${btn("chat", "Менеджеру", "chat", r.managerId || "")}${btn("orderChat", "Заказчик", "chat", rowId + "|customer")}${r.executor ? btn("orderChat", "Исполнитель", "chat", rowId + "|executor") : ""}${btn("closeDlg", "Закрыть")}`,
+    );
+  }
+
+  function macroForm(existing) {
+    const m = existing || { title: "", body: "", role: "customer" };
+    openDlg(
+      existing ? "Редактировать макрос" : "Новый общий макрос",
+      "Шаблон для менеджеров",
+      `<form class="ad-form" id="macroForm"><label>Название<input id="macroTitle" required maxlength="80" value="${esc(m.title)}"></label><label>Получатель<select id="macroRole"><option value="customer" ${m.role === "customer" ? "selected" : ""}>Заказчик</option><option value="executor" ${m.role === "executor" ? "selected" : ""}>Исполнитель</option></select></label><label>Текст<textarea id="macroBody" required rows="5" maxlength="4000">${esc(m.body)}</textarea></label><p class="ad-hint">Переменные: {order}, {recipient}, {amount}, {deadline}, {customer}</p></form>`,
+      btn("macroSave", "Сохранить", "check", m.id || "", "primary") +
+        (existing ? btn("macroDelete", "Удалить", "", m.id) : "") +
+        btn("closeDlg", "Отмена"),
+    );
+  }
+
+  function assignForm(id) {
+    const opts = boot.managers.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
+    openDlg(
+      "Назначить менеджера",
+      id,
+      `<form id="assignForm" class="ad-form"><label>Менеджер<select id="assignManager" required><option value="">Выберите</option>${opts}</select></label><label>Причина<textarea id="assignReason" rows="2" required maxlength="500">Назначение администратором</textarea></label></form>`,
+      btn("assignSubmit", "Подтвердить", "check", id, "primary") + btn("closeDlg", "Отмена"),
+    );
+  }
+
+  async function assign(id) {
+    const manager_id = +$("assignManager").value;
+    const reason = $("assignReason").value.trim();
+    if (!manager_id || !reason) return toast("Укажите менеджера и причину");
+    await api().request("/requests/" + encodeURIComponent(id) + "/assign", {
+      method: "POST",
+      body: { manager_id, reason },
+    });
+    closeDlg(true);
+    boot = await api().request("/bootstrap");
+    toast("Назначено");
+    await render();
+  }
+
+  function bulkRowsFiltered() {
+    if (!adBulk) return [];
+    const q = (adBulk.q || "").trim().toLowerCase();
+    return (adBulk.rows || []).filter((r) => {
+      if (adBulk.kind === "app" && r.kind !== "app") return false;
+      if (adBulk.kind === "order" && r.kind !== "order") return false;
+      if (!q) return true;
+      return [r.id, r.title, r.person, r.managerId]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }
+
+  function captureBulkForm() {
+    if (!adBulk) return;
+    adBulk.why = $("adBulkWhy")?.value || adBulk.why || "";
+    adBulk.ack = !!$("adBulkAck")?.checked;
+    adBulk.default = $("adBulkTarget")?.value || adBulk.default || "";
+    adBulk.multi = !!dlg.querySelector('input[name=bulkDest][value=multi]')?.checked;
+  }
+
+  async function beginBulk(source = "all", preIds = []) {
+    let params = { limit: "200" };
+    if (source === "free") params = { kind: "app", free: "true", limit: "200" };
+    else if (source === "orphan") params = { manager_id: "orphan", limit: "200" };
+    else if (source !== "all") params = { manager_id: source, limit: "200" };
+    const data = await loadRows(params);
+    adBulk = {
+      source,
+      kind: "all",
+      q: "",
+      ids: new Set(preIds.length ? preIds : selected.size ? [...selected] : []),
+      map: {},
+      default: "",
+      multi: false,
+      why: preIds.length === 1 ? "Распределение" : "",
+      ack: false,
+      rows: data.rows || [],
+    };
+    bulkScreen();
+  }
+
+  function bulkScreen() {
+    if (!adBulk) return;
+    captureBulkForm();
+    const opts = boot.managers.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
+    const sourceChoices = [
+      ["all", "Все активные объекты"],
+      ["free", "Свободные заявки"],
+      ["orphan", "Очередь перераспределения"],
+      ...(boot.managers || []).map((m) => [m.id, m.name]),
+    ];
+    const rs = bulkRowsFiltered();
+    const recon = new Set(boot.reconcileIds || []);
+    const body = `<SecureForm class="ad-form"><label>Текущий ответственный<select id="adBulkSource">${sourceChoices.map(([k, n]) => `<option value="${esc(k)}" ${adBulk.source === k ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label><div class="ad-toolbar"><select id="adBulkKind"><option value="all" ${adBulk.kind === "all" ? "selected" : ""}>Заявки и заказы</option><option value="app" ${adBulk.kind === "app" ? "selected" : ""}>Заявки</option><option value="order" ${adBulk.kind === "order" ? "selected" : ""}>Заказы</option></select><input id="adBulkQuery" value="${esc(adBulk.q)}" placeholder="Номер или название"></div><div class="ad-row"><label class="ad-check"><input type="checkbox" id="adBulkAll" ${rs.length && rs.every((r) => adBulk.ids.has(r.id)) ? "checked" : ""}>Выбрать все в списке</label><small>Выбрано: ${adBulk.ids.size}</small></div><div id="adBulkList" class="ad-transfer-list">${rs.map((r) => `<div class="ad-item"><input type="checkbox" data-bulkpick="${esc(r.id)}" ${adBulk.ids.has(r.id) ? "checked" : ""}><div class="ad-item-main"><b>${esc(r.id)}</b><small>${esc(r.title)} · ${esc(r.managerId ? mname(r.managerId) : "—")}${recon.has(r.id) ? " · сверка" : ""}</small></div>${adBulk.multi ? `<select data-bulkto="${esc(r.id)}"><option value="">Менеджер</option>${opts}</select>` : ""}</div>`).join("") || empty("Нет объектов")}</div><label class="ad-check"><input type="radio" name="bulkDest" value="one" ${adBulk.multi ? "" : "checked"}> Одному менеджеру</label><label class="ad-check"><input type="radio" name="bulkDest" value="multi" ${adBulk.multi ? "checked" : ""}> Разным менеджерам</label><label id="adBulkOneWrap">Новый ответственный<select id="adBulkTarget"><option value="">Выберите</option>${opts}</select></label><label>Причина<textarea id="adBulkWhy" required rows="2" maxlength="500">${esc(adBulk.why)}</textarea></label>${[...adBulk.ids].some((id) => recon.has(id)) ? `<label class="ad-check"><input type="checkbox" id="adBulkAck" ${adBulk.ack ? "checked" : ""}> Подтверждаю необходимость финансовой сверки по выбранным объектам</label>` : ""}</SecureForm>`.replace("<SecureForm", "<form").replace("</SecureForm>", "</form>");
+    openDlg("Перераспределение", "Мастер передачи объектов", body, btn("bulkWizardReview", "Проверить", "check", "", "primary") + btn("closeDlg", "Отмена"));
+    dlg.querySelectorAll('input[name=bulkDest]').forEach((r) => {
+      r.onchange = () => {
+        adBulk.multi = !!dlg.querySelector('input[name=bulkDest][value=multi]')?.checked;
+        const wrap = $("adBulkOneWrap");
+        if (wrap) wrap.hidden = adBulk.multi;
+        const list = $("adBulkList");
+        if (list) {
+          list.querySelectorAll("[data-bulkto]").forEach((sel) => {
+            sel.hidden = !adBulk.multi;
+          });
+        }
+      };
+    });
+    $("adBulkSource")?.addEventListener("change", (e) => { void beginBulk(e.target.value); });
+    $("adBulkKind")?.addEventListener("change", (e) => { adBulk.kind = e.target.value; bulkScreen(); });
+    $("adBulkQuery")?.addEventListener("input", (e) => { adBulk.q = e.target.value; bulkScreen(); });
+    $("adBulkAll")?.addEventListener("change", (e) => {
+      for (const r of rs) e.target.checked ? adBulk.ids.add(r.id) : adBulk.ids.delete(r.id);
+      bulkScreen();
+    });
+    dlg.querySelectorAll("[data-bulkpick]").forEach((cb) => {
+      cb.onchange = () => {
+        cb.checked ? adBulk.ids.add(cb.dataset.bulkpick) : adBulk.ids.delete(cb.dataset.bulkpick);
+        bulkScreen();
+      };
+    });
+    dlg.querySelectorAll("[data-bulkto]").forEach((sel) => {
+      sel.value = adBulk.map[sel.dataset.bulkto] || "";
+      sel.onchange = () => { adBulk.map[sel.dataset.bulkto] = sel.value; };
+    });
+    const oneWrap = $("adBulkOneWrap");
+    if (oneWrap) oneWrap.hidden = adBulk.multi;
+  }
+
+  function bulkWizardReview() {
+    captureBulkForm();
+    if (!adBulk?.ids.size || !adBulk.why.trim()) return toast("Выберите объекты и укажите причину");
+    const recon = new Set(boot.reconcileIds || []);
+    if ([...adBulk.ids].some((id) => recon.has(id)) && !adBulk.ack) return toast("Подтвердите финансовую сверку");
+    const items = [];
+    for (const id of adBulk.ids) {
+      const manager_id = +(adBulk.multi ? adBulk.map[id] || adBulk.default : adBulk.default);
+      if (!manager_id) return toast("Назначьте менеджера для " + id);
+      items.push({ id, manager_id });
+    }
+    openDlg(
+      "Подтверждение перераспределения",
+      items.length + " объектов",
+      `<ul class="ad-list">${items.map((i) => `<li class="ad-item"><b>${esc(i.id)}</b> → ${esc(mname(i.manager_id))}</li>`).join("")}</ul><p class="ad-muted">${esc(adBulk.why)}</p>`,
+      btn("bulkWizardSubmit", "Подтвердить", "transfer", "", "primary") + btn("bulkWizardBack", "Назад"),
+      true,
+    );
+    dlg.dataset.bulkPayload = JSON.stringify({ items, reason: adBulk.why, reconcile_ack: !!adBulk.ack });
+  }
+
+  function bulkForm() {
+    const opts = boot.managers.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
+    const ids = [...selected];
+    bulkMap.clear();
+    ids.forEach((id) => bulkMap.set(id, ""));
+    openDlg(
+      "Перераспределение",
+      "Выбрано: " + selected.size,
+      `<form class="ad-form" id="bulkForm"><label class="ad-check"><input type="radio" name="bulkMode" value="one" ${bulkMulti ? "" : "checked"}> Одному менеджеру</label><label class="ad-check"><input type="radio" name="bulkMode" value="multi" ${bulkMulti ? "checked" : ""}> Разным менеджерам</label><div id="bulkOne"><label>Новый ответственный<select id="bulkManager"><option value="">Выберите</option>${opts}</select></label></div><div id="bulkMulti" hidden class="ad-transfer-list">${ids
+        .map(
+          (id) =>
+            `<div class="ad-item"><div class="ad-item-main"><b>${esc(id)}</b></div><select class="ad-recipient" data-bulk-row="${esc(id)}"><option value="">Менеджер</option>${opts}</select></div>`,
+        )
+        .join("")}</div><label>Причина<textarea id="bulkReason" required rows="2" maxlength="500"></textarea></label><label class="ad-check"><input type="checkbox" id="bulkReconcileAck">Учитываю незавершённую финансовую сверку</label></form>`,
+      btn("bulkReview", "Проверить", "check", "", "primary") + btn("closeDlg", "Отмена"),
+    );
+    const sync = () => {
+      bulkMulti = !!dlg.querySelector('input[name=bulkMode][value=multi]')?.checked;
+      const one = dlg.querySelector("#bulkOne");
+      const multi = dlg.querySelector("#bulkMulti");
+      if (one) one.hidden = bulkMulti;
+      if (multi) multi.hidden = !bulkMulti;
+    };
+    dlg.querySelectorAll('input[name=bulkMode]').forEach((r) => {
+      r.onchange = sync;
+    });
+    sync();
+  }
+
+  function bulkReviewDlg() {
+    const reason = $("bulkReason")?.value.trim();
+    if (!reason || !selected.size) return toast("Укажите причину");
+    const items = [];
+    if (bulkMulti) {
+      for (const id of selected) {
+        const sel = dlg.querySelector(`select[data-bulk-row="${CSS.escape(id)}"]`);
+        const manager_id = +(sel?.value || 0);
+        if (!manager_id) return toast("Назначьте менеджера для " + id);
+        items.push({ id, manager_id });
+      }
+    } else {
+      const manager_id = +$("bulkManager").value;
+      if (!manager_id) return toast("Выберите менеджера");
+      items.push(...[...selected].map((id) => ({ id, manager_id })));
+    }
+    const needsReconcile = items.some((item) => (boot.reconcileIds || []).includes(item.id));
+    if (needsReconcile && !$("bulkReconcileAck")?.checked) return toast("Подтвердите финансовую сверку");
+    openDlg(
+      "Подтверждение передачи",
+      reason,
+      `<ul class="ad-list">${items.map((i) => `<li class="ad-item"><b>${esc(i.id)}</b> → ${esc(mname(i.manager_id))}</li>`).join("")}</ul>`,
+      btn("bulkSubmit", "Подтвердить", "transfer", "", "primary") + btn("bulkFormBack", "Назад"),
+    );
+    dlg.dataset.bulkPayload = JSON.stringify({ items, reason, reconcile_ack: needsReconcile });
+  }
+
+  async function bulkSubmit() {
+    const payload = JSON.parse(dlg.dataset.bulkPayload || "{}");
+    if (!payload.items?.length) return;
+    const result = await api().request("/bulk-transfer", {
+      method: "POST",
+      body: { items: payload.items, reason: payload.reason, reconcile_ack: !!payload.reconcile_ack },
+    });
+    const ok = result.results.filter((r) => r.ok).length;
+    closeDlg();
+    selected.clear();
+    bulkMode = false;
+    bulkMulti = false;
+    boot = await api().request("/bootstrap");
+    toast(`Передано ${ok} из ${result.results.length}`);
+    await render();
+  }
+
+  async function showIssue(id) {
+    const data = await api().request("/issues");
+    const issue = data.issues.find((x) => x.id === id);
+    if (!issue) return;
+    const locked = issue.state === "Передано суперпользователю";
+    const states = locked
+      ? `<option selected>Передано суперпользователю</option>`
+      : `<option>На рассмотрении</option><option>Требуется уточнение</option><option>Решено</option><option>Закрыто</option>`;
+    openDlg(
+      issue.title,
+      issue.state,
+      `${locked ? `<div class="ad-rule">Эскалированное обращение закрывает владелец. Администратор может только дописать комментарий.</div>` : ""}<div class="ad-list">${(issue.messages || []).map((m) => `<div class="ad-bubble"><small>${esc(m.who)}</small>${esc(m.text)}</div>`).join("")}</div><form class="ad-form" id="issueForm"><label>Новый статус<select id="issueState" ${locked ? "disabled" : ""}>${states}</select></label><label>Ответ<textarea id="issueReply" required rows="3"></textarea></label></form>`,
+      (locked ? "" : btn("issueSubmit", "Сохранить", "check", id, "primary")) +
+        (locked ? "" : btn("issueEscalate", "Суперпользователю", "flag", id)) +
+        btn("closeDlg", "Закрыть"),
+    );
+  }
+
+  async function issueSubmit(id) {
+    await api().request("/issues/" + encodeURIComponent(id), {
+      method: "POST",
+      body: { state: $("issueState").value, text: $("issueReply").value.trim() },
+    });
+    closeDlg();
+    toast("Обращение обновлено");
+    await render();
+  }
+
+  function announceForm() {
+    const picks = boot.managers
+      .map(
+        (m) =>
+          `<label class="ad-check"><input type="checkbox" class="annMgr" value="${esc(m.id)}" checked> ${esc(m.name)}</label>`,
+      )
+      .join("");
+    openDlg(
+      "Рабочее объявление",
+      "Менеджеры получат сообщение в переписке",
+      `<form class="ad-form"><label>Сообщение<textarea id="annText" rows="4" required maxlength="2000"></textarea></label><div class="ad-panel-body">${picks}</div></form>`,
+      btn("announceSend", "Отправить", "chat", "", "primary") + btn("closeDlg", "Отмена"),
+    );
+  }
+
+  async function announceSend() {
+    const text = $("annText").value.trim();
+    if (!text) return;
+    const manager_ids = [...dlg.querySelectorAll(".annMgr")]
+      .filter((x) => x.checked)
+      .map((x) => +x.value);
+    if (!manager_ids.length) return toast("Выберите получателей");
+    await api().request("/announce", {
+      method: "POST",
+      body: { text, manager_ids },
+    });
+    closeDlg();
+    toast("Объявление отправлено");
+  }
+
+  function disputeNewForm() {
+    openDlg(
+      "Новый спор",
+      "Внутреннее обращение администратора",
+      `<form class="ad-form"><label>Тема<input id="dispTitle" required maxlength="120"></label><label>Заявка (необязательно)<input id="dispRow" maxlength="80" placeholder="A-0001"></label><label>Описание<textarea id="dispText" required rows="4" maxlength="2000"></textarea></label></form>`,
+      btn("disputeCreate", "Создать", "flag", "", "primary") + btn("closeDlg", "Отмена"),
+    );
+  }
+
+  async function finDetailDlg(opId) {
+    const parts = String(opId).split("|");
+    const rowId = parts[0];
+    const kind = parts[1] || "";
+    const stageIndex = parts[2] !== undefined && parts[2] !== "" ? +parts[2] : null;
+    const data = await api().request("/requests/" + encodeURIComponent(rowId) + "/finance");
+    const stage =
+      stageIndex != null && !Number.isNaN(stageIndex) ? data.stages?.[stageIndex] : null;
+  const finNote = data.financeNote || "";
+    openDlg(
+      "Финансы · " + rowId,
+      (kind ? kind + " · " : "") + (data.row.statusLabel || data.row.status),
+      `<div class="ad-kpis">${kpi("Сумма", currency(data.row.amount || 0), "")}${kpi("Проверка", data.verifyOpen ? "Открыта" : "Нет", "")}${stage ? kpi("Этап", stage.name || "—", currency(stage.price)) : ""}</div><h3>Чеки и оплаты</h3><div class="ad-list ad-panel">${data.receipts.map((f) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(f.name)}</b><small>${esc(f.category)}</small></div>${fileBtns(f.id)}</div>`).join("") || empty("Нет вложений оплаты")}</div><h3>Этапы</h3><div class="ad-list ad-panel">${data.stages.map((s) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(s.name)}</b><small>${s.paid ? "Оплачен" : "Не оплачен"} · ${s.paidOut ? "Выплачен" : "Выплата не подтверждена"}</small></div><b>${currency(s.price)}</b></div>`).join("") || empty("Один этап")}</div><form class="ad-form"><label>Комментарий к сверке<textarea id="finNoteText" rows="3">${esc(finNote)}</textarea></label></form>`,
+      btn("finNoteSave", "Сохранить комментарий", "check", rowId) + btn("reconcile", "Запросить сверку", "flag", rowId) + btn("closeDlg", "Закрыть"),
+      true,
+    );
+  }
+
+  async function mgrProfileDlg(mid) {
+    const data = await api().request("/managers/" + encodeURIComponent(mid) + "/workspace");
+    const stats = `<div class="ad-mini-grid">${[["Заявки", data.stats.apps], ["Заказы", data.stats.orders], ["Проверка", data.stats.verify], ["Новых", data.unread]]
+      .map(([k, v]) => `<div><b>${esc(String(v))}</b><small>${esc(k)}</small></div>`)
+      .join("")}</div>`;
+    const tasks = `<div class="ad-list ad-panel">${data.tasks
+      .map(
+        (t) =>
+          `<div class="ad-item"><div class="ad-item-main"><b>${esc(t.id)}</b><small>${esc(t.statusLabel)} · ${esc(t.title)}</small></div>${btn("detail", "Открыть", "", t.id)}</div>`,
+      )
+      .join("") || empty("Нет горячих задач")}</div>`;
+    const recon = data.reconcile.length
+      ? `<p class="ad-hint">Сверки: ${data.reconcile.map((x) => esc(x)).join(", ")}</p>`
+      : "";
+    openDlg(
+      mname(mid),
+      "Задачи и сверки",
+      stats + tasks + recon,
+      btn("ordersMgr", "Заказы менеджера", "", mid) +
+        btn("chat", "Написать", "chat", mid) +
+        btn("closeDlg", "Закрыть"),
+    );
+  }
+
+  async function execEditDlg(eid) {
+    const data = await api().request("/executors/" + encodeURIComponent(eid));
+    openDlg(
+      "Исполнитель " + eid,
+      "Лимиты и специализация",
+      `<form class="ad-form"><label>Специализация<input id="execSpec" maxlength="200" value="${esc(data.special)}"></label><label>Лимит активных (0 = без лимита)<input id="execLimit" type="number" min="0" max="99" value="${esc(String(data.workLimit))}"></label><label class="ad-check"><input id="execPaused" type="checkbox" ${data.paused ? "checked" : ""}> Не принимает офферы</label></form>`,
+      btn("execSave", "Сохранить", "check", eid, "primary") + btn("closeDlg", "Отмена"),
+    );
+  }
+
+  function execInviteForm() {
+    openDlg(
+      "Приглашение исполнителя",
+      "Запись в журнал (ручной онбординг)",
+      `<form class="ad-form"><label>Комментарий<textarea id="execInviteNote" rows="3" maxlength="500"></textarea></label></form>`,
+      btn("execInviteSave", "Сохранить", "check", "", "primary") + btn("closeDlg", "Отмена"),
+    );
+  }
+
+  function extMsgForm(payload) {
+    const [rowId, role] = payload.split("|");
+    openDlg(
+      role === "customer" ? "Сообщение заказчику" : "Сообщение исполнителю",
+      rowId,
+      `<form class="ad-form"><label>Текст<textarea id="extMsgText" required rows="4" maxlength="4000"></textarea></label><p class="ad-hint">Отправится от имени ответственного менеджера с пометкой администратора.</p></form>`,
+      btn("extMsgSend", "Отправить", "chat", payload, "primary") + btn("closeDlg", "Отмена"),
+    );
+  }
+
+  async function orderChatDlg(value) {
+    const [rowId, role] = value.split("|");
+    const who = role === "customer" ? "Заказчик" : "Исполнитель";
+    const conv = await api().request(
+      "/requests/" + encodeURIComponent(rowId) + "/conversation?role=" + encodeURIComponent(role),
+    );
+    const log =
+      conv.messages
+        ?.map((m) => {
+          const files = (m.fileIds || [])
+            .map(
+              (fid) =>
+                `<div class="ad-attachment"><span>${esc(fid.split("_").pop())}</span>${fileBtns(fid)}</div>`,
+            )
+            .join("");
+          return `<div class="ad-bubble ${m.me ? "mine" : ""}"><small>${m.me ? "Менеджер" : esc(who)}</small>${esc(m.text)}${files}${m.file ? `<div class="ad-attachment"><span>${esc(m.file)}</span></div>` : ""}<time>${esc(m.time)}</time></div>`;
+        })
+        .join("") || empty("Нет сообщений");
+    dlg.classList.add("ad-wide", "ad-chat-dialog");
+    openDlg(
+      who,
+      rowId,
+      `<div class="ad-rule">Просмотр переписки заказа. Ответ уходит в чат с пометкой администратора.</div><div class="ad-thread-scroll" style="max-height:42vh">${log}</div><form class="ad-form" id="orderChatForm"><label>Ответ<textarea id="orderChatText" rows="3" maxlength="4000"></textarea></label></form>`,
+      btn("orderChatSend", "Отправить", "chat", value, "primary") + btn("closeDlg", "Закрыть"),
+    );
+  }
+
+  function adminNoteForm(rowId) {
+    openDlg(
+      "Заметка администратора",
+      rowId,
+      `<form class="ad-form"><label>Текст<textarea id="adminNoteText" required rows="3" maxlength="2000"></textarea></label></form>`,
+      btn("adminNoteSave", "Сохранить", "check", rowId, "primary") + btn("closeDlg", "Отмена"),
+    );
+  }
+
+  function searchDlg() {
+    openDlg(
+      "Поиск по CRM",
+      "Заявки, менеджеры и файлы",
+      `<input id="adGlobalSearch" placeholder="Номер, имя, файл"><div id="adGlobalResults" class="ad-list ad-panel"></div>`,
+      btn("closeDlg", "Закрыть"),
+    );
+    $("adGlobalSearch").oninput = async () => {
+      const q = $("adGlobalSearch").value.trim();
+      if (!q) return ($("adGlobalResults").innerHTML = "");
+      const data = await api().request("/search?" + new URLSearchParams({ q }).toString());
+      const blocks = [
+        ...(data.rows || []).map(
+          (r) =>
+            `<div class="ad-item">${ico("file")}<div class="ad-item-main"><b>${esc(r.id)}</b><small>${esc(r.title)} · ${esc(r.statusLabel || "")}</small></div>${btn("detail", "Открыть", "", r.id)}</div>`,
+        ),
+        ...(data.managers || []).map(
+          (m) =>
+            `<div class="ad-item">${ico("users")}<div class="ad-item-main"><b>${esc(m.name)}</b><small>Менеджер</small></div>${btn("mgrProfile", "Профиль", "", m.id)}${btn("chat", "Написать", "chat", m.id)}</div>`,
+        ),
+        ...(data.files || []).map(
+          (f) =>
+            `<div class="ad-item">${ico("file")}<div class="ad-item-main"><b>${esc(f.name)}</b><small>${esc(f.appId)} · ${esc(f.label)}</small></div>${btn("filePreview", "Просмотр", "file", f.id)}${btn("detail", "Карточка", "", f.appId)}</div>`,
+        ),
+      ];
+      $("adGlobalResults").innerHTML = blocks.join("") || empty("Ничего не найдено");
+    };
+  }
+
+  function rowMenuDlg(rowId) {
+    openDlg(
+      rowId,
+      "Действия",
+      `<div class="ad-actions">${btn("detail", "Открыть карточку", "", rowId, "primary")}${btn("assign", "Назначить менеджера", "transfer", rowId)}${btn("bulkBeginOne", "Передать", "transfer", rowId)}${btn("orderChat", "Чат заказчика", "chat", rowId + "|customer")}</div>`,
+      btn("closeDlg", "Закрыть"),
+    );
+  }
+
+  async function dispatch(act, value) {
+    switch (act) {
+      case "page":
+        page = value;
+        query = "";
+        selected.clear();
+        bulkMode = false;
+        await render();
+        break;
+      case "appTab":
+        appTab = value;
+        await draw();
+        break;
+      case "refresh":
+        boot = await api().request("/bootstrap");
+        await render();
+        break;
+      case "orderView":
+        orderView = value;
+        await draw();
+        break;
+      case "detail":
+        detailCache = null;
+        await showDetail(value);
+        break;
+      case "detailTab": {
+        const [rid, tab] = value.split("|");
+        await showDetail(rid, tab);
+        break;
+      }
+      case "macroNew":
+        macroForm(null);
+        break;
+      case "macroEdit": {
+        const data = await api().request("/macros");
+        macroForm(data.macros.find((x) => x.id === value));
+        break;
+      }
+      case "macroSave":
+        await api().request(
+          value ? "/macros/" + encodeURIComponent(value) : "/macros",
+          {
+            method: value ? "PUT" : "POST",
+            body: {
+              title: $("macroTitle").value.trim(),
+              body: $("macroBody").value.trim(),
+              role: $("macroRole").value,
+            },
+          },
+        );
+        closeDlg();
+        toast("Макрос сохранён");
+        if (page === "macros") await draw();
+        break;
+      case "macroDelete":
+        await api().request("/macros/" + encodeURIComponent(value), {
+          method: "DELETE",
+        });
+        closeDlg();
+        toast("Удалено");
+        if (page === "macros") await draw();
+        break;
+      case "assign":
+        assignForm(value);
+        break;
+      case "assignSubmit":
+        await assign(value);
+        break;
+      case "bulkMode":
+        bulkMode = !bulkMode;
+        selected.clear();
+        await draw();
+        break;
+      case "bulk":
+        bulkMode = true;
+        selected.clear();
+        page = "apps";
+        appTab = "work";
+        await render();
+        break;
+      case "bulkSel":
+        bulkForm();
+        break;
+      case "bulkReview":
+        bulkReviewDlg();
+        break;
+      case "bulkFormBack":
+        bulkForm();
+        break;
+      case "bulkSubmit":
+        await bulkSubmit();
+        break;
+      case "disputeNew":
+        disputeNewForm();
+        break;
+      case "disputeCreate":
+        await api().request("/disputes", {
+          method: "POST",
+          body: {
+            title: $("dispTitle").value.trim(),
+            row: $("dispRow").value.trim(),
+            text: $("dispText").value.trim(),
+          },
+        });
+        closeDlg();
+        toast("Спор создан");
+        if (page === "disputes") await draw();
+        break;
+      case "issue":
+        await showIssue(value);
+        break;
+      case "issueSubmit":
+        await issueSubmit(value);
+        break;
+      case "issueEscalate":
+        await api().request("/issues/" + encodeURIComponent(value) + "/escalate", {
+          method: "POST",
+          body: { text: $("issueReply")?.value.trim() || "" },
+        });
+        closeDlg();
+        toast("Эскалация отправлена");
+        if (page === "disputes") await draw();
+        break;
+      case "finDetail":
+        await finDetailDlg(value);
+        break;
+      case "mgrProfile":
+        await mgrProfileDlg(value);
+        break;
+      case "execEdit":
+        await execEditDlg(value);
+        break;
+      case "execSave":
+        await api().request("/executors/" + encodeURIComponent(value), {
+          method: "PUT",
+          body: {
+            special: $("execSpec").value.trim(),
+            work_limit: +$("execLimit").value,
+            paused: $("execPaused").checked,
+          },
+        });
+        closeDlg();
+        boot = await api().request("/bootstrap");
+        toast("Сохранено");
+        if (page === "team") await draw();
+        break;
+      case "execInvite":
+        execInviteForm();
+        break;
+      case "execInviteSave":
+        await api().request("/executors/invites", {
+          method: "POST",
+          body: { note: $("execInviteNote").value.trim() },
+        });
+        closeDlg();
+        toast("Запись добавлена");
+        break;
+      case "orderChat":
+        await orderChatDlg(value);
+        break;
+      case "orderChatSend": {
+        const [rowId, role] = value.split("|");
+        const text = $("orderChatText")?.value.trim();
+        if (!text) return toast("Введите сообщение");
+        await api().request("/requests/" + encodeURIComponent(rowId) + "/external-message", {
+          method: "POST",
+          body: { role, text },
+        });
+        toast("Отправлено");
+        await orderChatDlg(value);
+        break;
+      }
+      case "filePreview":
+        await previewFile(value);
+        break;
+      case "fileDownload": {
+        const name =
+          dlg.querySelector(`[data-ad=fileDownload][data-av="${CSS.escape(value)}"]`)?.closest(".ad-item")
+            ?.querySelector("b")?.textContent || "file";
+        await downloadFile(value, name);
+        break;
+      }
+      case "extMsg":
+        extMsgForm(value);
+        break;
+      case "extMsgSend": {
+        const [rowId, role] = value.split("|");
+        await api().request("/requests/" + encodeURIComponent(rowId) + "/external-message", {
+          method: "POST",
+          body: { role, text: $("extMsgText").value.trim() },
+        });
+        closeDlg();
+        toast("Сообщение отправлено");
+        break;
+      }
+      case "adminNote":
+        adminNoteForm(value);
+        break;
+      case "adminNoteSave":
+        await api().request("/requests/" + encodeURIComponent(value) + "/notes", {
+          method: "POST",
+          body: { text: $("adminNoteText").value.trim() },
+        });
+        closeDlg();
+        detailCache = null;
+        toast("Заметка сохранена");
+        if (dlg.open) await showDetail(value);
+        break;
+      case "ordersMgr":
+        orderManager = value;
+        page = "orders";
+        await render();
+        break;
+      case "chatPick":
+        await window.AdminChat.pick(api(), esc, ico, mname, value);
+        break;
+      case "chatBack":
+        document.querySelector(".ad-chat")?.classList.remove("ad-thread-open");
+        break;
+      case "chatReply":
+        window.AdminChat.reply(value);
+        break;
+      case "chatSend":
+        await window.AdminChat.send(api());
+        break;
+      case "chatFile":
+        await window.AdminChat.download(api(), value);
+        break;
+      case "announce":
+        announceForm();
+        break;
+      case "announceSend":
+        await announceSend();
+        break;
+      case "search":
+        searchDlg();
+        break;
+      case "chat":
+        if (value) window.AdminChat?.setPendingThread(value);
+        page = "chat";
+        await render();
+        if (value) await window.AdminChat?.pick(api(), esc, ico, mname, value);
+        break;
+      case "reconcile":
+        await api().request("/reconcile", { method: "POST", body: { row: value } });
+        toast("Запрошена сверка у менеджера");
+        break;
+      case "closeDlg":
+        dlg.classList.remove("ad-wide", "ad-chat-dialog");
+        detailCache = null;
+        closeDlg();
+        break;
+      default:
+        break;
+    }
+  }
+
+  root.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-ad]");
+    if (!b) return;
+    e.preventDefault();
+    void dispatch(b.dataset.ad, b.dataset.av || "");
+  });
+  dlg.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-ad]");
+    if (!b) return;
+    e.preventDefault();
+    void dispatch(b.dataset.ad, b.dataset.av || "");
+  });
+  root.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.matches("[data-pick]")) {
+      t.checked ? selected.add(t.dataset.pick) : selected.delete(t.dataset.pick);
+    }
+  });
+
+  (async () => {
+    try {
+      boot = await api().request("/bootstrap");
+      statusLabels = boot.statusLabels || {};
+      root.hidden = false;
+      document.documentElement.classList.add("ready");
+      await render();
+    } catch (err) {
+      $("boot").textContent = err.message || "Не удалось загрузить панель";
+    }
+  })();
+})();

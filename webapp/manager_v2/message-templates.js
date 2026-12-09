@@ -2,7 +2,7 @@
 (() => {
   "use strict";
   const api = () => window.ManagerAPI;
-  const store = { customer: [], executor: [] };
+  const store = { customer: [], executor: [], globalCustomer: [], globalExecutor: [] };
 
   function pathFor(role) {
     return role === "executor"
@@ -56,6 +56,13 @@
   }
 
   function chatTemplatesFor(r, role) {
+    const globalKey = role === "executor" ? "globalExecutor" : "globalCustomer";
+    const global = (store[globalKey] || []).map((t) => ({
+      id: "g" + t.id,
+      name: "Общий · " + t.title,
+      text: t.body,
+      builtin: true,
+    }));
     const builtin =
       typeof macrosFor === "function"
         ? macrosFor(r, role).map(([name, text], i) => ({
@@ -71,7 +78,7 @@
       text: t.body,
       builtin: false,
     }));
-    return [...saved, ...builtin];
+    return [...global, ...saved, ...builtin];
   }
 
   function resolveTemplate(r, role, entry) {
@@ -90,8 +97,24 @@
     }
   }
 
+  async function loadGlobalMessageTemplates() {
+    if (!api()?.request) return;
+    try {
+      const data = await api().request("/api/manager/global-message-templates");
+      store.globalCustomer = data.customer || [];
+      store.globalExecutor = data.executor || [];
+    } catch {
+      store.globalCustomer = store.globalCustomer || [];
+      store.globalExecutor = store.globalExecutor || [];
+    }
+  }
+
   async function loadAllMessageTemplates() {
-    await Promise.all([loadMessageTemplates("customer"), loadMessageTemplates("executor")]);
+    await Promise.all([
+      loadGlobalMessageTemplates(),
+      loadMessageTemplates("customer"),
+      loadMessageTemplates("executor"),
+    ]);
   }
 
   async function saveTemplate(role, { id, title, body }) {

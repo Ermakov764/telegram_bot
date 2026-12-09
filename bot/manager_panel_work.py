@@ -109,6 +109,8 @@ async def cancel_order(st, app, user, payload):
     order = st.order_for_application(app.id)
     if not order:
         require(app.status in {"awaiting_price", "awaiting_payment"}, "Отмена недоступна", 409)
+        require(not any(stage.get("paid_at") for stage in app.payment_stages), "Есть оплаченные этапы", 409)
+        app.manager_panel["close_reason"] = reason
         updated, error = st.terminalize_application(app.id, status="cancelled")
     else:
         amount = integer(payload.get("amount"), "сумму возврата")

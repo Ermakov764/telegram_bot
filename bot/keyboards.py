@@ -19,7 +19,7 @@ def role_choice_kb() -> InlineKeyboardMarkup:
     )
 
 
-def main_menu_kb(role: str, *, customer_unread: int = 0, customer_review_pending: bool = False, executor_offers: int = 0, executor_unread: int = 0, executor_paused: bool = False) -> ReplyKeyboardMarkup:
+def main_menu_kb(role: str, *, customer_unread: int = 0, customer_review_pending: bool = False, executor_offers: int = 0, executor_unread: int = 0, executor_paused: bool = False, admin_panel: bool = False) -> ReplyKeyboardMarkup:
     if role == "customer":
         my_apps = "Мои заявки"
         if customer_unread > 0:
@@ -47,9 +47,9 @@ def main_menu_kb(role: str, *, customer_unread: int = 0, customer_review_pending
         ]
         pub = (settings.webapp_public_url or "").strip().rstrip("/")
         if pub:
-            rows.append(
-                [KeyboardButton(text="📱 Панель")]
-            )
+            rows.append([KeyboardButton(text="📱 Панель")])
+        if admin_panel and pub:
+            rows.append([KeyboardButton(text="🛡 Админ-панель")])
         rows.append([KeyboardButton(text="Сменить роль")])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
