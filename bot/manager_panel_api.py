@@ -13,6 +13,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from bot import manager_panel as panel
+from bot import manager_panel_list
+from bot.manager_panel_commands import store_quote_draft
 from bot.config import settings
 from bot.storage import store, utc_now_iso
 from bot.webapp_auth import WebAppUser
@@ -50,6 +52,59 @@ def check_version(request, app):
 @router.get("/bootstrap")
 async def get_bootstrap(user: WebAppUser = Depends(manager_user)):
     return panel.bootstrap(store, user.telegram_id)
+
+
+class QuoteDraftIn(BaseModel):
+    values: dict = Field(default_factory=dict)
+
+
+@router.put("/requests/{app_id}/quote-draft")
+async def put_quote_draft(
+    app_id: str,
+    body: QuoteDraftIn,
+    request: Request,
+    user: WebAppUser = Depends(manager_user),
+):
+    app = application(app_id)
+    panel.accessible(store, app, user.telegram_id)
+    if request.headers.get("if-match"):
+        check_version(request, app)
+    draft = store_quote_draft(store, app, user, body.values)
+    _touch_panel_feed()
+    return {
+        "quoteDraft": draft,
+        "version": panel.revision(store, app),
+    }
+
+
+@router.get("/requests")
+async def get_request_list(
+    panel: str = "apps",
+    ui_filter: str = "all",
+    search: str = "",
+    status: str = "all",
+    sort: str = "priority",
+    offset: int = 0,
+    limit: int = 12,
+    board: bool = True,
+    user: WebAppUser = Depends(manager_user),
+):
+    if panel not in {"tasks", "apps", "orders", "chats", "finance"}:
+        raise HTTPException(422, "Неизвестный раздел")
+    if sort not in {"priority", "deadline", "unread", "amount"}:
+        raise HTTPException(422, "Неизвестная сортировка")
+    return manager_panel_list.list_requests(
+        store,
+        user.telegram_id,
+        panel_name=panel,
+        ui_filter=ui_filter,
+        search=search,
+        status=status,
+        sort=sort,
+        offset=offset,
+        limit=limit,
+        board=board,
+    )
 
 
 @router.get("/events")
@@ -191,7 +246,7 @@ async def download_file(file_id: str, user: WebAppUser = Depends(manager_user)):
 async def preview_office_file(file_id: str, user: WebAppUser = Depends(manager_user)):
     _, item = resolve_file(file_id, user)
     suffix = PurePath(item["name"]).suffix.lower()
-    if suffix not in {".docx", ".xlsx"}:
+    if suffix not in {".docx", ".xlsx", ".pdf"}:
         raise HTTPException(400, "Просмотр этого формата недоступен")
     from bot.webapp_api import _with_bot
     from bot.webapp_files import download_telegram_file
@@ -199,8 +254,27 @@ async def preview_office_file(file_id: str, user: WebAppUser = Depends(manager_u
     async def load(bot):
         return await download_telegram_file(bot, item["file_id"])
 
-    raw, _, _ = await _with_bot(load)
+    raw, mime, _ = await _with_bot(load)
     try:
+        if suffix == ".pdf":
+            text = ""
+            try:
+                from pypdf import PdfReader
+
+                reader = PdfReader(BytesIO(raw))
+                if len(reader.pages) > 80:
+                    raise HTTPException(413, "PDF слишком большой для просмотра")
+                chunks = []
+                for page in reader.pages[:80]:
+                    chunks.append(page.extract_text() or "")
+                text = "\n".join(chunks)
+            except HTTPException:
+                raise
+            except Exception:
+                raise HTTPException(422, "Не удалось извлечь текст PDF. Скачайте оригинал")
+            if not text.strip():
+                text = "Текст в документе не найден. Откройте файл в стороннем просмотрщике."
+            return {"kind": "pdf", "text": text[:200_000], "mime": mime}
         with ZipFile(BytesIO(raw)) as archive:
             entries = archive.infolist()
             if len(entries) > 5000 or sum(entry.file_size for entry in entries) > 50 * 1024 * 1024:

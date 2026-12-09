@@ -147,6 +147,34 @@
   window.ManagerAPI = Object.freeze({
     request, authHeaders, initData, desktopLike, applyTelegramChrome, applyDesktopViewport, syncTelegramTheme, maximizeWebApp,
     bootstrap: () => request("/api/manager/bootstrap"),
+    listRequests: ({
+      panel = "apps",
+      filter: uiFilter = "all",
+      search = "",
+      status = "all",
+      sort = "priority",
+      offset = 0,
+      limit = 12,
+      board = true,
+    } = {}) => {
+      const q = new URLSearchParams({
+        panel,
+        ui_filter: uiFilter,
+        search,
+        status,
+        sort,
+        offset: String(offset),
+        limit: String(limit),
+        board: board ? "true" : "false",
+      });
+      return request(`/api/manager/requests?${q}`);
+    },
+    saveQuoteDraft: (appId, values, version) =>
+      request(`/api/manager/requests/${encodeURIComponent(appId)}/quote-draft`, {
+        method: "PUT",
+        body: { values },
+        version,
+      }),
     command: (id, command, payload, version, requestId) => request(`/api/manager/requests/${encodeURIComponent(id)}/commands`, {method:"POST", body:{command,payload}, version, requestId}),
     upload: (id, files, category, version, requestId, comment = "") => {
       const body = new FormData();

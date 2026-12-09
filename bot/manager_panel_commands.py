@@ -86,13 +86,31 @@ async def transfer(st, app, user, payload):
     panel.audit(app, user.telegram_id, f"Передано менеджеру {manager_id}. {reason}")
 
 
-async def quote_draft(st, app, user, payload):
-    require(app.status in ("awaiting_price", "awaiting_payment"), "Условия уже зафиксированы", 409)
-    values = payload.get("values")
-    require(isinstance(values, dict), "Некорректный черновик")
+def store_quote_draft(st, app, user, values: dict) -> dict:
     import json
-    require(len(json.dumps(values)) <= 100_000, "Черновик слишком большой")
-    app.manager_panel["quote_draft"] = {"number": app.id[:8], "values": values, "files": [], "edit": app.status == "awaiting_payment"}
+
+    from bot import manager_panel as panel
+
+    require(app.status in ("awaiting_price", "awaiting_payment"), "Условия уже зафиксированы", 409)
+    require(isinstance(values, dict), "Некорректный черновик")
+    require(len(json.dumps(values, ensure_ascii=False)) <= 100_000, "Черновик слишком большой")
+    draft = {
+        "number": app.manager_panel.get("quote_draft", {}).get("number") or app.id[:8],
+        "values": values,
+        "files": [],
+        "edit": app.status == "awaiting_payment",
+        "saved_at": utc_now_iso(),
+        "saved_by": user.telegram_id,
+        "base_revision": panel.revision(st, app),
+    }
+    app.manager_panel["quote_draft"] = draft
+    st.save()
+    return draft
+
+
+async def quote_draft(st, app, user, payload):
+    values = payload.get("values")
+    store_quote_draft(st, app, user, values)
 
 
 def validated_quote(payload):

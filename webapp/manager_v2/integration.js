@@ -277,15 +277,31 @@ saveQuoteDraft = function (announce = false) {
   clearTimeout(quoteSaveTimer);
   const row = quoteRow;
   const values = quoteValues();
+  const state = $("quoteDraftState");
   quoteSaveTimer = setTimeout(async () => {
     if (!$("modal").open) return;
+    if (!serverConnected) {
+      if (state) state.textContent = "Офлайн · черновик только в этом сеансе";
+      return;
+    }
     if (requestBusy) {
       quoteSaveTimer = setTimeout(() => saveQuoteDraft(announce), 500);
       return;
     }
-    const saved = await runServerCommand(row, "quote.save_draft", {values});
-    if (saved && $("quoteDraftState")) $("quoteDraftState").textContent = "Черновик сохранён";
-    if (saved && announce) toast("Черновик сохранён");
+    if (state) state.textContent = "Сохранение черновика…";
+    try {
+      const result = await serverApi.saveQuoteDraft(row.id, values, row.version);
+      if (result.version != null) row.version = result.version;
+      if (result.quoteDraft) quoteDrafts[row.id] = result.quoteDraft;
+      if (state) state.textContent = "Сохранено на сервере";
+      if (announce) toast("Черновик сохранён");
+    } catch (error) {
+      if (error.status === 409) {
+        if (state) state.textContent = "Запись изменилась — обновите карточку";
+        toast("Карточка изменилась на сервере. Обновите снимок перед сохранением.");
+        void connectManagerFrontend({ background: true });
+      } else if (state) state.textContent = "Ошибка сохранения черновика";
+    }
   }, announce ? 0 : 1200);
 };
 
@@ -405,7 +421,7 @@ previewFile = async function (id) {
       item.type = blob.type;
     } catch (error) { return toast(error.message); }
   }
-  if (/\.(docx|xlsx)$/i.test(item.name)) {
+  if (/\.(docx|xlsx|pdf)$/i.test(item.name)) {
     try {
       const preview = await serverApi.preview(id);
       $("filePreviewTitle").textContent = item.name;
@@ -414,7 +430,7 @@ previewFile = async function (id) {
       $("filePreviewDownload").download = item.name;
       const body = $("filePreviewBody");
       body.replaceChildren();
-      if (preview.kind === "docx") {
+      if (preview.kind === "docx" || preview.kind === "pdf") {
         const text = document.createElement("pre");
         text.textContent = preview.text;
         body.append(text);
