@@ -90,7 +90,11 @@ API и статика: `http://127.0.0.1:8787` (при `WEBAPP_LISTEN=1`). То�
 ```bash
 pip install -r requirements-dev.txt
 python scripts/test_manager_panel_v2.py
+python scripts/test_manager_list_api.py
+python scripts/test_manager_responsive_e2e.py   # нужен playwright + chromium
 ```
+
+Серверный список (UX-03): `GET /api/manager/requests` — фильтр, поиск, сортировка, `offset`/`limit` (мобильная доска использует его при подключении к API). Черновик заказа: `PUT /api/manager/requests/{id}/quote-draft` с `If-Match`. Просмотр файлов: docx, xlsx, pdf через `/api/manager/files/{id}/preview`.
 
 ### Вариант A — только бот (без Web App)
 
