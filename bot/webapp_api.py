@@ -117,7 +117,9 @@ async def webapp_http_middleware(request: Request, call_next):
     p = request.url.path
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    # Mini App entry pages must work inside client and tunnel wrapper frames.
+    if p not in {"/", "/manager-v2", "/manager/chat", "/customer/payment"}:
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
     if p == "/" or p.startswith(("/static", "/manager-static", "/api", "/materials")):
         response.headers["Cache-Control"] = "no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"

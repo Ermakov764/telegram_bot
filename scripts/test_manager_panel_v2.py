@@ -56,6 +56,14 @@ async def main():
 
         transport = httpx.ASGITransport(app=api.app)
         async with httpx.AsyncClient(transport=transport, base_url='http://test', headers={'X-Dev-Manager-Id':'2'}) as client:
+            for path in ('/', '/manager-v2', '/manager/chat', '/customer/payment'):
+                page = await client.get(path)
+                assert page.status_code == 200, path
+                assert 'x-frame-options' not in page.headers, path
+                assert page.headers['x-content-type-options'] == 'nosniff'
+            health = await client.get('/api/health')
+            assert health.headers['x-frame-options'] == 'SAMEORIGIN'
+
             async def snapshot():
                 response = await client.get('/api/manager/bootstrap')
                 assert response.status_code == 200, response.text
