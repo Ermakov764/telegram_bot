@@ -1,0 +1,88 @@
+[
+  {
+    "case": "320x568 navigation and width",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "360x640 navigation and width",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "375x667 navigation and width",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "390x844 navigation and width",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "430x932 navigation and width",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "540x720 navigation and width",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "844x390 navigation and width",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "768x1024 navigation and width",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "820x1180 navigation and width",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "1024x768 navigation and width",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "1180x820 navigation and width",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "1280x720 navigation and width",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "1920x1080 navigation and width",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "Mobile chat: draft + create and insert macro",
+    "result": "PASS"
+  },
+  {
+    "case": "Wizard → materials → real text preview → zoom → restore form",
+    "result": "PASS"
+  },
+  {
+    "case": "Payment verification dialog opens on phone",
+    "result": "PASS"
+  },
+  {
+    "case": "Review results opens on phone",
+    "result": "PASS"
+  },
+  {
+    "case": "Uncaught JS errors in detailed checks",
+    "result": "PASS",
+    "detail": []
+  }
+]
