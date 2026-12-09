@@ -442,6 +442,28 @@ def version_descriptor(db: Session, version_id: uuid.UUID) -> dict:
     }
 
 
+def _job_publish_gate(db: Session, job: FileJob, publish_token: int) -> bool:
+    current = db.get(FileJob, job.id)
+    return bool(current and current.state == "processing" and current.fencing_token == publish_token)
+
+
+def _discard_staged_objects(bucket: str, keys: list[str]) -> None:
+    for key in keys:
+        try:
+            s3.delete_object(bucket, key)
+        except Exception:
+            pass
+
+
+def _abort_superseded_publish(db: Session, job: FileJob, bucket: str, staging_keys: list[str]) -> None:
+    _discard_staged_objects(bucket, staging_keys)
+    job.state = "queued"
+    job.last_error = "publish_superseded"
+    job.lease_owner = None
+    job.lease_until = None
+    db.add(job)
+
+
 def run_preview_job(db: Session, job: FileJob) -> None:
     version_id = uuid.UUID(job.payload_json["version_id"])
     version = db.get(FileVersion, version_id)
@@ -450,13 +472,25 @@ def run_preview_job(db: Session, job: FileJob) -> None:
         job.last_error = "version_missing"
         db.add(job)
         return
+    publish_token = job.fencing_token
     blob = db.get(FileBlob, version.blob_id)
     raw = s3.get_bytes(blob.bucket, blob.storage_key)
     result = process_preview(version.preview_kind or "binary", raw, version.original_name, version.detected_mime)
     version.preview_kind = result.preview_kind
+    deriv_bucket = settings.s3_bucket_derivatives
+    staged: list[tuple[str, str, str, int]] = []
+    staging_keys: list[str] = []
     for kind, payload, content_type in result.artifacts:
+        stage_key = f"staging/{job.id}/{publish_token}/{kind}"
+        s3.put_bytes(deriv_bucket, stage_key, payload, content_type=content_type)
+        staging_keys.append(stage_key)
+        staged.append((kind, stage_key, content_type, len(payload)))
+    if not _job_publish_gate(db, job, publish_token):
+        _abort_superseded_publish(db, job, deriv_bucket, staging_keys)
+        return
+    for kind, stage_key, content_type, nbytes in staged:
         key = f"derivatives/{version.id}/{kind}"
-        s3.put_bytes(settings.s3_bucket_derivatives, key, payload, content_type=content_type)
+        s3.move_object(deriv_bucket, stage_key, deriv_bucket, key)
         derivative = FileDerivative(
             version_id=version.id,
             kind=kind,
@@ -465,7 +499,7 @@ def run_preview_job(db: Session, job: FileJob) -> None:
             object_key=key,
             content_type=content_type,
             status="ready",
-            bytes=len(payload),
+            bytes=nbytes,
             metadata_json=result.metadata,
         )
         db.add(derivative)
@@ -754,12 +788,20 @@ def run_watermark_job(db: Session, job: FileJob) -> None:
         job.last_error = "version_missing"
         db.add(job)
         return
+    publish_token = job.fencing_token
     blob = db.get(FileBlob, version.blob_id)
     raw = s3.get_bytes(blob.bucket, blob.storage_key)
     original_hash = blob.sha256
     result = process_image(raw, text=job.payload_json.get("text", "PREVIEW"))
+    deriv_bucket = settings.s3_bucket_derivatives
+    stage_key = f"staging/{job.id}/{publish_token}/watermark"
+    payload = result.artifacts[0][1]
+    s3.put_bytes(deriv_bucket, stage_key, payload, content_type="image/webp")
+    if not _job_publish_gate(db, job, publish_token):
+        _abort_superseded_publish(db, job, deriv_bucket, [stage_key])
+        return
     key = f"derivatives/{version.id}/watermark"
-    s3.put_bytes(settings.s3_bucket_derivatives, key, result.artifacts[0][1], content_type="image/webp")
+    s3.move_object(deriv_bucket, stage_key, deriv_bucket, key)
     derivative = FileDerivative(
         version_id=version.id,
         kind="watermark",
@@ -902,8 +944,15 @@ def run_zip_job(db: Session, job: FileJob) -> None:
             used_names.add(name)
             archive.writestr(name, raw)
     payload = output.getvalue()
+    publish_token = job.fencing_token
+    deriv_bucket = settings.s3_bucket_derivatives
+    stage_key = f"staging/{job.id}/{publish_token}/manifest.zip"
+    s3.put_bytes(deriv_bucket, stage_key, payload, content_type="application/zip")
+    if not _job_publish_gate(db, job, publish_token):
+        _abort_superseded_publish(db, job, deriv_bucket, [stage_key])
+        return
     key = f"derivatives/manifests/{manifest_id}.zip"
-    s3.put_bytes(settings.s3_bucket_derivatives, key, payload, content_type="application/zip")
+    s3.move_object(deriv_bucket, stage_key, deriv_bucket, key)
     derivative = FileDerivative(
         version_id=uuid.UUID(manifest.items_json[0]["version_id"]) if manifest.items_json else manifest_id,
         kind="manifest_zip",

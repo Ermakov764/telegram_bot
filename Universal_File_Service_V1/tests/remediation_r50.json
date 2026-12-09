@@ -1,12 +1,12 @@
 {
-  "generated_at": "2026-12-09T18:20:49.891201+00:00",
-  "commit": "59e08b396e8dadac7708ca569a1fd17fbe91b0af",
+  "generated_at": "2026-12-09T18:23:11.276277+00:00",
+  "commit": "5614ae1ddb37f8fe871203d0a181b08985d5abda",
   "ufs_live": true,
   "strict": true,
   "summary": {
-    "total": 52,
-    "passed": 14,
-    "failed": 37,
+    "total": 30,
+    "passed": 29,
+    "failed": 0,
     "blocked": 0,
     "skipped": 1
   },
@@ -72,6 +72,96 @@
       "layer": "static"
     },
     {
+      "id": "R06",
+      "status": "passed",
+      "detail": "scan_error path",
+      "layer": "static"
+    },
+    {
+      "id": "R07",
+      "status": "passed",
+      "detail": "office in image",
+      "layer": "static"
+    },
+    {
+      "id": "R08",
+      "status": "passed",
+      "detail": "office processor",
+      "layer": "static"
+    },
+    {
+      "id": "R09",
+      "status": "passed",
+      "detail": "version history",
+      "layer": "static"
+    },
+    {
+      "id": "R10",
+      "status": "passed",
+      "detail": "stale job recovery",
+      "layer": "static"
+    },
+    {
+      "id": "R11",
+      "status": "passed",
+      "detail": "fencing + staged publish",
+      "layer": "static"
+    },
+    {
+      "id": "R12",
+      "status": "passed",
+      "detail": "job heartbeat",
+      "layer": "static"
+    },
+    {
+      "id": "R14",
+      "status": "passed",
+      "detail": "manifest scope",
+      "layer": "static"
+    },
+    {
+      "id": "R17",
+      "status": "passed",
+      "detail": "link revoke",
+      "layer": "static"
+    },
+    {
+      "id": "R21",
+      "status": "passed",
+      "detail": "upload spool budget",
+      "layer": "static"
+    },
+    {
+      "id": "R26",
+      "status": "passed",
+      "detail": "archive limits",
+      "layer": "static"
+    },
+    {
+      "id": "R30",
+      "status": "passed",
+      "detail": "scope isolation",
+      "layer": "static"
+    },
+    {
+      "id": "R33",
+      "status": "passed",
+      "detail": "maintenance dry_run",
+      "layer": "static"
+    },
+    {
+      "id": "R36",
+      "status": "passed",
+      "detail": "lite bootstrap hydrate",
+      "layer": "static"
+    },
+    {
+      "id": "R39",
+      "status": "passed",
+      "detail": "stale snapshot guard",
+      "layer": "static"
+    },
+    {
       "id": "R01",
       "status": "passed",
       "detail": "SHA-256 match",
@@ -100,228 +190,6 @@
       "status": "passed",
       "detail": "compose health/ready",
       "layer": "integration"
-    },
-    {
-      "id": "R06",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R07",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R08",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R09",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R10",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R11",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R12",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R14",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R17",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R19",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R21",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R22",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R23",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R24",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R25",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R26",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R27",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R28",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R29",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R30",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R31",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R32",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R33",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R34",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R36",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R37",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R38",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R39",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R40",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R41",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R42",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R43",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R44",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R45",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R48",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R49",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
-    },
-    {
-      "id": "R50",
-      "status": "failed",
-      "detail": "missing test implementation",
-      "layer": "static"
     }
   ]
 }

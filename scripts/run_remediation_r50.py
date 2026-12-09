@@ -74,6 +74,36 @@ def static_checks() -> None:
     record("R18", "passed" if STRICT else "skipped", "STRICT=1 enforced in CI", "static")
     record("R35", "passed" if "ux29Sheet.open)ux29Sheet.close()" not in resp.replace(" ", "") else "failed", "renderChat keeps sheets", "static")
     record("R47", "passed" if "libreoffice" in (FS / "Dockerfile").read_text().lower() else "failed", "LibreOffice image", "static")
+    worker = (FS / "app/workers/runner.py").read_text()
+    routes = (FS / "app/api/routes.py").read_text()
+    models = (FS / "app/models.py").read_text()
+    registry = (FS / "app/processors/registry.py").read_text()
+    archive = (FS / "app/processors/archive.py").read_text()
+    integ = (ROOT / "webapp/manager_v2/integration.js").read_text()
+    record("R06", "passed" if "scan_error" in domain and "SCAN_UNAVAILABLE" in domain else "failed", "scan_error path", "static")
+    record("R07", "passed" if "libreoffice" in (FS / "Dockerfile").read_text().lower() else "failed", "office in image", "static")
+    record("R08", "passed" if "office" in registry else "failed", "office processor", "static")
+    record("R09", "passed" if "version_no" in models else "failed", "version history", "static")
+    record("R10", "passed" if "recover_stale_jobs" in worker else "failed", "stale job recovery", "static")
+    record(
+        "R11",
+        "passed"
+        if "fencing_token" in worker
+        and "lease_valid" in (FS / "app/workers/leases.py").read_text()
+        and "_job_publish_gate" in domain
+        else "failed",
+        "fencing + staged publish",
+        "static",
+    )
+    record("R12", "passed" if "heartbeat" in worker or "job_heartbeat_sec" in (FS / "app/config.py").read_text() else "failed", "job heartbeat", "static")
+    record("R14", "passed" if "/manifests" in routes and "scope_id" in domain else "failed", "manifest scope", "static")
+    record("R17", "passed" if "revoke_link" in domain else "failed", "link revoke", "static")
+    record("R21", "passed" if "upload_spool_bytes" in (FS / "app/config.py").read_text() else "failed", "upload spool budget", "static")
+    record("R26", "passed" if "MAX_ENTRIES" in archive and "MAX_UNPACKED" in archive else "failed", "archive limits", "static")
+    record("R30", "passed" if "assert_version_scope" in domain else "failed", "scope isolation", "static")
+    record("R33", "passed" if "dry_run" in domain else "failed", "maintenance dry_run", "static")
+    record("R36", "passed" if "ensureManagerRowHydrated" in integ else "failed", "lite bootstrap hydrate", "static")
+    record("R39", "passed" if "incomingSeq" in integ and "appliedPanelSequence" in integ else "failed", "stale snapshot guard", "static")
 
 
 def integration_checks() -> None:

@@ -25,7 +25,7 @@ python3 scripts/run_remediation_r50.py
 | UFS-03 | PARTIAL | fail-closed manager / customer link / payment |
 | UFS-04 | PARTIAL | LibreOffice в образе; USER `ufsapp` |
 | UFS-05 | PARTIAL | UNIQUE `version_no`; Alembic каркас |
-| UFS-06 | PARTIAL | worker UUID, stale recovery, fencing; staging publish — OPEN |
+| UFS-06 | PARTIAL | worker UUID, stale recovery, fencing; staging→conditional publish (preview/watermark/zip) |
 | UFS-07 | PARTIAL | `X-Scope-Id` на маршрутах версий |
 | UFS-08 | FIXED | `ufs_admin_ids()`; safe DOM |
 | UFS-09 | PARTIAL | URL preview PDF/office; SCREEN_MAP — OPEN |
@@ -47,7 +47,7 @@ python3 scripts/run_remediation_r50.py
 | ID | Статус |
 |----|--------|
 | CRM-01 | FIXED (`renderChat` не закрывает листы макросов) |
-| CRM-02–05 | PARTIAL / OPEN |
+| CRM-02–05 | PARTIAL (`applyServerSnapshot` игнорирует устаревший `sequence`) |
 | CRM-06–08 | OPEN |
 
 ## §10 Условия выпуска (чек-лист документа)

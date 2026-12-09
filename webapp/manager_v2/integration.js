@@ -158,6 +158,10 @@ document.addEventListener(
 
 function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
   if (!Array.isArray(snapshot.rows) || !snapshot.manager?.id) throw new Error("Некорректный ответ сервера");
+  const incomingSeq = Number(snapshot.sequence) || 0;
+  if (incomingSeq > 0 && appliedPanelSequence > 0 && incomingSeq < appliedPanelSequence) {
+    return;
+  }
   managerId = snapshot.manager.id;
   if (loadedDraftManager !== managerId) {
     for (const key of Object.keys(drafts)) delete drafts[key];
