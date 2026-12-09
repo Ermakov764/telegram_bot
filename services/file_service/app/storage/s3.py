@@ -44,6 +44,10 @@ def get_bytes(bucket: str, key: str) -> bytes:
     return response["Body"].read()
 
 
+def object_size(bucket: str, key: str) -> int:
+    return int(_client().head_object(Bucket=bucket, Key=key)["ContentLength"])
+
+
 def get_range(bucket: str, key: str, start: int, end: int) -> bytes:
     response = _client().get_object(Bucket=bucket, Key=key, Range=f"bytes={start}-{end}")
     return response["Body"].read()

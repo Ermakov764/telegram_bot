@@ -1,0 +1,7 @@
+# Host-side UFS/CRM acceptance (not inside Docker). From repo root:
+#   .venv/bin/pip install -r scripts/requirements-host-test.txt
+#   .venv/bin/playwright install chromium
+-r ../requirements.txt
+-r ../services/file_service/requirements.txt
+httpx>=0.28
+playwright>=1.40

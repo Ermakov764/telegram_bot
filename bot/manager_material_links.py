@@ -73,13 +73,13 @@ def _customer_material_entry(app, catalog, key):
 @router.get("/api/materials/{token}/files/{file_id}/download")
 async def download_customer_material(token: str, file_id: str):
     from bot.webapp_api import _with_bot
-    from bot.webapp_files import download_telegram_file
+    from bot.catalog_file_bytes import download_catalog_item_bytes
 
     app = linked_application(token)
     catalog = panel.file_catalog(store, app)
     item = _customer_material_entry(app, catalog, file_id)
     async def load(bot):
-        return await download_telegram_file(bot, item["file_id"])
+        return await download_catalog_item_bytes(bot, app, item)
 
     raw, mime, filename = await _with_bot(load)
     from bot.webapp_api import _content_disposition_filename
@@ -182,11 +182,14 @@ async def upload_materials(token: str, files: list[UploadFile] = File(...), comm
             panel.audit(app, app.customer_telegram_id, f"Заказчик загрузил материалов: {len(uploaded)}")
             app.manager_panel.setdefault("customer_upload_notified", {})[operation_id] = True
             if manager_id:
-                app.manager_panel.setdefault("outbox", []).append({
-                    "id": uuid4().hex, "kind": "manager_materials", "recipient": manager_id,
-                    "text": f"Заказчик загрузил {len(uploaded)} файлов по заявке {app.id[:8]}. Проверьте материалы в панели.",
-                    "pending": True,
-                })
+                from bot.crm_outbox import append_manager_outbox
+
+                append_manager_outbox(
+                    app,
+                    kind="manager_materials",
+                    recipient=manager_id,
+                    text=f"Заказчик загрузил {len(uploaded)} файлов по заявке {app.id[:8]}. Проверьте материалы в панели.",
+                )
             store.save()
             panel.bump_panel_sequence()
     return await materials_status(token)

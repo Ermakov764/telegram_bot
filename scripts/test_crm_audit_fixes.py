@@ -17,7 +17,7 @@ from bot.manager_delivery_service import (
     manifest_record_file,
     validate_legacy_delivery_indices,
 )
-from bot.payment_verify_contract import validate_manager_payment_confirm
+from bot.payment_verify_contract import validate_manager_payment_confirm, validate_manager_payment_reject
 
 
 def test_telegram_id_accepts_large_manager_ids():
@@ -97,6 +97,19 @@ def test_executor_reuse_approved_file():
     assert bad is None and err
 
 
+def test_payment_reject_requires_receipt_version():
+    class App:
+        payment_receipt_version = "v1"
+
+    app = App()
+    validate_manager_payment_reject(app, {"receiptVersion": "v1", "reason": "сумма не совпала"})
+    try:
+        validate_manager_payment_reject(app, {"receiptVersion": "old", "reason": "x" * 10})
+        raise AssertionError("expected version mismatch")
+    except HTTPException:
+        pass
+
+
 def test_upload_safety_blocks_exe():
     from bot.upload_safety import assert_upload_allowed
 
@@ -110,6 +123,7 @@ def test_upload_safety_blocks_exe():
 def main() -> int:
     test_telegram_id_accepts_large_manager_ids()
     test_payment_confirm_requires_bank_and_amount()
+    test_payment_reject_requires_receipt_version()
     test_legacy_delivery_requires_approved_reviews()
     test_delivery_manifest_includes_manager_attachment()
     test_executor_reuse_approved_file()

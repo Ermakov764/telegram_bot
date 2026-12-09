@@ -365,6 +365,99 @@ def _unread_counts(st: MemoryStore, app, manager_id: int, assigned: int | None) 
     return customer_unread, executor_unread, customer_unread + executor_unread
 
 
+def row_lite(st: MemoryStore, app, manager_id: int):
+    """Lightweight list card without catalog/messages (CRM-07)."""
+    order = st.order_for_application(app.id)
+    assigned = owner(st, app)
+    own = assigned == manager_id
+    meta = app.manager_panel
+    status = row_status(st, app, order)
+    base = {
+        "id": app.id,
+        "requestKey": app.id,
+        "displayId": meta.get("number", app.id[:8]),
+        "version": revision(st, app),
+        "applicationId": app.id,
+        "orderId": order.id if order else None,
+        "managerId": str(assigned) if assigned else None,
+        "owner": own,
+        "kind": "order" if order else "app",
+        "status": status,
+        "title": app.topic or app.work_type_name,
+        "workType": app.work_type_name,
+        "person": meta.get("customer_name") or f"Заказчик {app.customer_telegram_id}",
+        "due": local_time(app.customer_deadline_at).replace("T", " "),
+        "customerDeadline": local_time(app.customer_deadline_at),
+        "createdAt": app.created_at,
+        "amount": app.price_rub or 0 if own else 0,
+        "desc": app.description if own else "",
+        "files": [],
+        "events": [],
+        "unread": 0,
+    }
+    if not own:
+        return base, {}, {}, []
+    base.update(
+        {
+            "conversationId": f"{order.id}:{order.assignment_version}" if order else None,
+            "orderStatus": order.status if order else None,
+            "receiptVersion": app.payment_receipt_version,
+            "stageIndex": app.current_stage,
+            "paymentStages": [
+                {
+                    "id": stage.get("id", f"{app.id}-{index}"),
+                    "name": stage.get("name", f"Этап {index + 1}"),
+                    "paid": bool(stage.get("paid_at")),
+                }
+                for index, stage in enumerate(app.payment_stages)
+            ]
+            if app.payment_stages
+            else [],
+        }
+    )
+    return base, {}, {}, []
+
+
+def conversation_bundle(
+    st: MemoryStore,
+    app,
+    manager_id: int,
+    role: str,
+    *,
+    after: str = "",
+    limit: int = 80,
+) -> dict:
+    require_role = role in ("customer", "executor")
+    if not require_role:
+        raise HTTPException(422, "Укажите собеседника")
+    order = st.order_for_application(app.id)
+    conversation_id = f"{order.id}:{order.assignment_version}" if order else None
+    catalog = file_catalog(st, app)
+    messages = chat_message_rows(st, app, order, catalog).get(role, [])
+    limit = max(1, min(limit, 150))
+    resync = False
+    if after:
+        ids = [row.get("msgId") for row in messages if row.get("msgId")]
+        if after not in ids:
+            resync = True
+            chunk = messages[-limit:]
+        else:
+            index = ids.index(after)
+            chunk = messages[index + 1 : index + 1 + limit]
+    else:
+        chunk = messages[-limit:]
+    cursor = messages[-1].get("msgId", "") if messages else ""
+    return {
+        "appId": app.id,
+        "role": role,
+        "conversationId": conversation_id,
+        "messages": chunk,
+        "cursor": cursor,
+        "resync": resync,
+        "key": f"{app.id}|{role}",
+    }
+
+
 def request_detail(st: MemoryStore, app_id: str, manager_id: int) -> dict:
     app = st.applications.get(app_id)
     if not app:
@@ -427,11 +520,13 @@ def bootstrap(
         assigned = owner(st, app)
         if assigned != manager_id and not (assigned is None and app.status == "awaiting_price"):
             continue
-        row, files, messages, notes = row_projection(st, app, manager_id)
+        if lite:
+            row, files, messages, notes = row_lite(st, app, manager_id)
+            row["_lite"] = True
+        else:
+            row, files, messages, notes = row_projection(st, app, manager_id)
         customer_unread, executor_unread, total_unread = _unread_counts(st, app, manager_id, assigned)
         row["unread"] = total_unread
-        if lite:
-            row["_lite"] = True
         result["rows"].append(row)
         result["unreadByRole"][app.id] = {"customer": customer_unread, "executor": executor_unread}
         if not lite:

@@ -193,8 +193,18 @@
   $("filePreview").addEventListener("close", () => {
     ux29PreviewObserver?.disconnect();
     ux29PreviewObserver = null;
+    const body = $("filePreviewBody");
+  if (body) {
+      for (const node of body.querySelectorAll("img,video,audio,iframe")) {
+        const src = node.currentSrc || node.src;
+        if (src?.startsWith("blob:")) URL.revokeObjectURL(src);
+      }
+      body.replaceChildren();
+    }
     ux29PreviewScope = null;
     ux29PreviewIds = [];
     ux29PreviewId = null;
+    ux29Zoom = 100;
+    ux29Rotate = 0;
   });
 })();

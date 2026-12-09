@@ -196,19 +196,12 @@ def abort_upload(db: Session, session_id: uuid.UUID) -> None:
 
 
 def stream_sha256_upload(db: Session, session: UploadSession) -> tuple[bytes, str]:
-    digest = hashlib.sha256()
-    if session.upload_method == "single-part":
-        raw = _assemble_upload_bytes(db, session)
-        digest.update(raw)
-        return raw, digest.hexdigest()
-    parts = sorted(session.parts, key=lambda p: p.part_no)
-    buf = io.BytesIO()
-    for part in parts:
-        chunk = s3.get_bytes(settings.s3_bucket_quarantine, part.storage_key)
-        digest.update(chunk)
-        buf.write(chunk)
-    raw = buf.getvalue()
-    return raw, digest.hexdigest()
+    """Legacy helper; complete_upload uses _materialize_quarantine_object (streaming)."""
+    hexdigest = _materialize_quarantine_object(db, session)
+    if session.upload_method == "single-part" and session.expected_bytes <= settings.max_scan_inline_bytes:
+        raw = s3.get_bytes(settings.s3_bucket_quarantine, session.storage_key)
+        return raw, hexdigest
+    return b"", hexdigest
 
 
 def _cleanup_upload_parts(db: Session, session: UploadSession) -> None:
@@ -282,13 +275,14 @@ def _assemble_upload_bytes(db: Session, session: UploadSession) -> bytes:
     return raw
 
 
-def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str) -> FileVersion:
+def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str | None = None) -> FileVersion:
     session = db.scalars(
         select(UploadSession).where(UploadSession.id == session_id).with_for_update()
     ).first()
     if not session:
         raise UfsError("FILE_NOT_FOUND", "Сессия загрузки не найдена", status=404)
-    if session.state == "completed" and session.completed_version_id:
+    actor_id = actor_id or session.actor_id
+    if session.completed_version_id:
         existing = db.get(FileVersion, session.completed_version_id)
         if existing:
             return existing
@@ -296,6 +290,11 @@ def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str) -> Fil
     if session.received_bytes != session.expected_bytes:
         raise UfsError("CHECKSUM_MISMATCH", "Загрузка не завершена", status=409)
     digest = _materialize_quarantine_object(db, session)
+    db.refresh(session)
+    if session.completed_version_id:
+        existing = db.get(FileVersion, session.completed_version_id)
+        if existing:
+            return existing
     q_bucket = settings.s3_bucket_quarantine
     q_key = session.storage_key
     size_bytes = session.expected_bytes
@@ -353,7 +352,9 @@ def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str) -> Fil
     else:
         s3.delete_object(settings.s3_bucket_quarantine, session.storage_key)
     if session.target_file_id:
-        file_row = db.get(FileRow, session.target_file_id)
+        file_row = db.scalars(
+            select(FileRow).where(FileRow.id == session.target_file_id).with_for_update()
+        ).first()
         if not file_row or file_row.scope_id != session.scope_id:
             raise UfsError("FILE_NOT_FOUND", "Целевой файл не найден", status=404)
         max_no = db.scalar(
@@ -557,6 +558,20 @@ def list_files(db: Session, scope_id: str, *, cursor: int = 0, limit: int = 50) 
     return {"items": items, "next_cursor": next_cursor}
 
 
+def assert_file_scope(db: Session, file_id: uuid.UUID, scope_id: str) -> FileRow:
+    row = db.get(FileRow, file_id)
+    if not row or row.scope_id != scope_id:
+        raise UfsError("FILE_NOT_FOUND", "Файл не найден", status=404)
+    return row
+
+
+def assert_manifest_scope(db: Session, manifest_id: uuid.UUID, scope_id: str) -> FileManifest:
+    manifest = db.get(FileManifest, manifest_id)
+    if not manifest or manifest.scope_id != scope_id:
+        raise UfsError("FILE_NOT_FOUND", "Манифест не найден", status=404)
+    return manifest
+
+
 def assert_version_scope(db: Session, version_id: uuid.UUID, scope_id: str) -> FileVersion:
     version = db.get(FileVersion, version_id)
     if not version:
@@ -652,12 +667,33 @@ def sheet_cells(db: Session, version_id: uuid.UUID, sheet_id: str, *, row: int =
     except (ValueError, IndexError) as exc:
         raise UfsError("FILE_NOT_FOUND", "Лист не найден", status=404) from exc
     all_rows = sheet.get("rows") or []
-    bounded = all_rows[row : row + min(rows, 100)][:]
+    page_rows = min(rows, 100)
+    bounded = all_rows[row : row + page_rows]
     cells = []
     for r_offset, r in enumerate(bounded):
         for c_offset, value in enumerate(r[col : col + min(cols, 30)]):
             cells.append({"row": row + r_offset, "col": col + c_offset, "value": value, "cached": True})
-    return {"cells": cells}
+    total_rows = len(all_rows)
+    next_row = row + len(bounded)
+    next_cursor = next_row if next_row < total_rows else None
+    return {
+        "cells": cells,
+        "next_cursor": next_cursor,
+        "row": row,
+        "total_rows": total_rows,
+        "sheet_id": sheet_id,
+    }
+
+
+def _derivative_ready(db: Session, version_id: uuid.UUID, kind: str) -> bool:
+    derivative = db.scalars(
+        select(FileDerivative).where(
+            FileDerivative.version_id == version_id,
+            FileDerivative.kind == kind,
+            FileDerivative.status == "ready",
+        )
+    ).first()
+    return derivative is not None
 
 
 def _metadata_derivative(db: Session, version_id: uuid.UUID) -> dict:
@@ -730,6 +766,10 @@ def set_lifecycle(db: Session, version_id: uuid.UUID, *, target: str, expected_r
         raise UfsError("VERSION_CONFLICT", "Версия состояния устарела", status=409)
     if target not in {"active", "trash"}:
         raise UfsError("UNSUPPORTED_FORMAT", "Недопустимое состояние", status=415)
+    if target == "trash" and file_row.legal_hold:
+        raise UfsError("POLICY_BLOCKED", "Файл под юридическим hold", status=409)
+    if file_row.retention_until and file_row.retention_until > _utcnow() and target == "trash":
+        raise UfsError("POLICY_BLOCKED", "Срок хранения ещё не истёк", status=409)
     file_row.lifecycle = target
     file_row.row_version += 1
     db.add(file_row)
@@ -737,8 +777,41 @@ def set_lifecycle(db: Session, version_id: uuid.UUID, *, target: str, expected_r
     return {"lifecycle": file_row.lifecycle, "row_version": file_row.row_version}
 
 
+def set_retention_policy(
+    db: Session,
+    version_id: uuid.UUID,
+    *,
+    legal_hold: bool | None = None,
+    retention_until: datetime | None = None,
+) -> dict:
+    version = db.get(FileVersion, version_id)
+    if not version:
+        raise UfsError("FILE_NOT_FOUND", "Версия не найдена", status=404)
+    file_row = db.get(FileRow, version.file_id)
+    if legal_hold is not None:
+        file_row.legal_hold = bool(legal_hold)
+    if retention_until is not None:
+        file_row.retention_until = retention_until
+    file_row.row_version += 1
+    db.add(file_row)
+    audit(
+        db,
+        actor="admin",
+        action="retention.update",
+        scope_id=file_row.scope_id,
+        entity_id=str(version_id),
+        outcome="ok",
+        details={"legal_hold": file_row.legal_hold, "retention_until": file_row.retention_until.isoformat() if file_row.retention_until else None},
+    )
+    return {
+        "legal_hold": file_row.legal_hold,
+        "retention_until": file_row.retention_until.isoformat() if file_row.retention_until else None,
+        "row_version": file_row.row_version,
+    }
+
+
 def run_diff_job(db: Session, job: FileJob) -> None:
-    from app.processors.diff import process_bytes
+    from app.processors.diff import process_with_kind
 
     payload = job.payload_json
     scope_id = payload.get("scope_id")
@@ -764,12 +837,23 @@ def run_diff_job(db: Session, job: FileJob) -> None:
     blob_b = db.get(FileBlob, version_b.blob_id)
     raw_a = s3.get_bytes(blob_a.bucket, blob_a.storage_key)
     raw_b = s3.get_bytes(blob_b.bucket, blob_b.storage_key)
-    result = process_bytes(raw_a, raw_b)
+    diff_kind = payload.get("kind", "text")
+    meta_a = meta_b = None
+    meta_a = meta_b = None
+    if diff_kind == "spreadsheet":
+        try:
+            if _derivative_ready(db, version_a.id, "metadata"):
+                meta_a = _metadata_derivative(db, version_a.id)
+            if _derivative_ready(db, version_b.id, "metadata"):
+                meta_b = _metadata_derivative(db, version_b.id)
+        except UfsError:
+            meta_a = meta_b = None
+    result = process_with_kind(kind=diff_kind, raw_a=raw_a, raw_b=raw_b, meta_a=meta_a, meta_b=meta_b)
     derivative = FileDerivative(
         version_id=version_b.id,
         kind="diff",
         processor_version=PROCESSOR_VERSION,
-        params_hash=payload.get("kind", "text"),
+        params_hash=diff_kind,
         status="ready",
         metadata_json=result.metadata,
     )
@@ -817,13 +901,48 @@ def run_watermark_job(db: Session, job: FileJob) -> None:
     db.add(job)
 
 
-def run_archive_extract_job(db: Session, job: FileJob) -> None:
+def _archive_extract_bytes(raw: bytes, name: str, entry_id: str) -> bytes:
+    import tarfile
     import zipfile
     from io import BytesIO
 
+    lower = name.lower()
+    if lower.endswith(".zip") or raw[:2] == b"PK":
+        with zipfile.ZipFile(BytesIO(raw)) as zf:
+            return zf.read(entry_id)
+    if lower.endswith(".7z"):
+        import py7zr
+
+        with py7zr.SevenZipFile(io.BytesIO(raw), mode="r") as archive:
+            data = archive.read([entry_id])
+            if entry_id not in data:
+                raise KeyError(entry_id)
+            bio = data[entry_id]
+            return bio.read() if hasattr(bio, "read") else bytes(bio)
+    if lower.endswith(".rar"):
+        import rarfile
+
+        with rarfile.RarFile(io.BytesIO(raw)) as rf:
+            return rf.read(entry_id)
+    if lower.endswith((".tar", ".tgz", ".tar.gz")):
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tf:
+            member = tf.getmember(entry_id)
+            f = tf.extractfile(member)
+            if not f:
+                raise KeyError(entry_id)
+            return f.read()
+    raise UfsError("UNSUPPORTED_FORMAT", "Архив не поддерживается", status=415)
+
+
+def run_archive_extract_job(db: Session, job: FileJob) -> None:
     version_id = uuid.UUID(job.payload_json["version_id"])
     entry_id = job.payload_json["entry_id"]
     version = db.get(FileVersion, version_id)
+    if not version:
+        job.state = "failed"
+        job.last_error = "version_missing"
+        db.add(job)
+        return
     blob = db.get(FileBlob, version.blob_id)
     raw = s3.get_bytes(blob.bucket, blob.storage_key)
     if ".." in entry_id or entry_id.startswith("/"):
@@ -831,8 +950,18 @@ def run_archive_extract_job(db: Session, job: FileJob) -> None:
         job.last_error = "ARCHIVE_LIMIT"
         db.add(job)
         return
-    with zipfile.ZipFile(BytesIO(raw)) as zf:
-        data = zf.read(entry_id)
+    try:
+        data = _archive_extract_bytes(raw, version.original_name, entry_id)
+    except Exception as exc:
+        job.state = "failed"
+        job.last_error = str(exc)[:200]
+        db.add(job)
+        return
+    if len(data) > settings.file_max_bytes:
+        job.state = "failed"
+        job.last_error = "ARCHIVE_LIMIT"
+        db.add(job)
+        return
     child_key = f"quarantine/extract/{version_id}/{uuid.uuid4().hex}"
     s3.put_bytes(settings.s3_bucket_quarantine, child_key, data)
     job.state = "completed"
@@ -841,7 +970,7 @@ def run_archive_extract_job(db: Session, job: FileJob) -> None:
 
 
 def run_ocr_job(db: Session, job: FileJob) -> None:
-    from app.processors.ocr import process_image
+    from app.processors.ocr import process_image, process_pdf_page_image
 
     version_id = uuid.UUID(job.payload_json["version_id"])
     version = db.get(FileVersion, version_id)
@@ -852,7 +981,18 @@ def run_ocr_job(db: Session, job: FileJob) -> None:
         return
     blob = db.get(FileBlob, version.blob_id)
     raw = s3.get_bytes(blob.bucket, blob.storage_key)
-    result = process_image(raw)
+    if (version.detected_mime or "").startswith("application/pdf") or version.original_name.lower().endswith(".pdf"):
+        try:
+            import fitz
+
+            doc = fitz.open(stream=raw, filetype="pdf")
+            page = doc.load_page(0)
+            pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+            result = process_pdf_page_image(pix.tobytes("png"))
+        except Exception:
+            result = process_image(raw)
+    else:
+        result = process_image(raw)
     derivative = FileDerivative(
         version_id=version.id,
         kind="ocr",
@@ -976,8 +1116,64 @@ def run_maintenance_job(db: Session, job: FileJob) -> None:
     dry_run = bool(job.payload_json.get("dry_run", True))
     summary = {"kind": kind, "dry_run": dry_run, "actions": []}
     if kind == "purge_derivatives":
-        summary["actions"].append("purge_derivatives_dry_run" if dry_run else "purge_derivatives_executed")
-    if kind == "backup_metadata":
+        trash_files = db.scalars(
+            select(FileRow).where(FileRow.lifecycle == "trash", FileRow.legal_hold.is_(False))
+        ).all()
+        deriv_deleted = 0
+        skipped_hold = int(
+            db.scalar(
+                select(func.count()).select_from(FileRow).where(FileRow.lifecycle == "trash", FileRow.legal_hold.is_(True))
+            )
+            or 0
+        )
+        if dry_run:
+            summary["actions"].append("purge_derivatives_dry_run")
+            summary["trash_files"] = len(trash_files)
+            summary["skipped_legal_hold"] = skipped_hold
+        else:
+            for row in trash_files:
+                versions = db.scalars(select(FileVersion).where(FileVersion.file_id == row.id)).all()
+                for version in versions:
+                    for deriv in db.scalars(
+                        select(FileDerivative).where(FileDerivative.version_id == version.id)
+                    ).all():
+                        if deriv.object_key:
+                            try:
+                                s3.delete_object(settings.s3_bucket_derivatives, deriv.object_key)
+                            except Exception:
+                                pass
+                        db.delete(deriv)
+                        deriv_deleted += 1
+            summary["actions"].append("purge_derivatives_executed")
+            summary["derivatives_deleted"] = deriv_deleted
+            summary["skipped_legal_hold"] = skipped_hold
+    if kind == "retention_enforce":
+        now = _utcnow()
+        rows = db.scalars(
+            select(FileRow).where(
+                FileRow.legal_hold.is_(False),
+                FileRow.retention_until.is_not(None),
+                FileRow.retention_until < now,
+                FileRow.lifecycle == "active",
+            )
+        ).all()
+        if dry_run:
+            summary["actions"].append("retention_enforce_dry_run")
+            summary["candidates"] = len(rows)
+        else:
+            for row in rows:
+                row.lifecycle = "trash"
+                row.row_version += 1
+                db.add(row)
+            summary["actions"].append("retention_enforce_executed")
+            summary["moved_to_trash"] = len(rows)
+    if kind == "backup_restore_rehearsal":
+        from app.backup import pg_restore_rehearsal
+
+        report = pg_restore_rehearsal(dry_run=dry_run, full_restore=not dry_run)
+        summary["actions"].extend(report.get("actions") or [])
+        summary["restore"] = report
+    elif kind in {"backup_metadata", "backup_database"}:
         counts = {
             "file_rows": int(db.scalar(select(func.count()).select_from(FileRow)) or 0),
             "file_versions": int(db.scalar(select(func.count()).select_from(FileVersion)) or 0),
@@ -993,6 +1189,30 @@ def run_maintenance_job(db: Session, job: FileJob) -> None:
             s3.put_bytes(settings.s3_bucket_derivatives, key, snapshot, content_type="application/json")
             summary["actions"].append("metadata_snapshot_written")
             summary["object_key"] = key
+        if kind == "backup_database" and not dry_run:
+            import os
+            import shutil
+            import subprocess
+
+            db_url = (os.environ.get("UFS_DATABASE_URL") or settings.database_url).replace(
+                "postgresql+psycopg://", "postgresql://"
+            )
+            if shutil.which("pg_dump") and db_url.startswith("postgresql"):
+                dump = subprocess.run(
+                    ["pg_dump", db_url, "--format=custom", "--no-owner", "--no-acl"],
+                    capture_output=True,
+                    timeout=600,
+                )
+                if dump.returncode == 0 and dump.stdout:
+                    pg_key = f"backups/pg-{job.id}.dump"
+                    s3.put_bytes(settings.s3_bucket_derivatives, pg_key, dump.stdout, content_type="application/octet-stream")
+                    summary["pg_dump_key"] = pg_key
+                    summary["actions"].append("pg_dump_written")
+                else:
+                    summary["actions"].append("pg_dump_failed")
+                    summary["pg_dump_error"] = (dump.stderr or b"").decode("utf-8", errors="replace")[:500]
+            else:
+                summary["actions"].append("pg_dump_skipped")
     job.state = "completed"
     job.last_error = None
     job.payload_json = {**job.payload_json, "report": summary}

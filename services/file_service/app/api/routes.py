@@ -3,6 +3,7 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, Header, Request, Response
+from starlette.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -50,6 +51,15 @@ class DiffIn(BaseModel):
 @public_router.get("/health/live")
 def health_live():
     return {"status": "live"}
+
+
+@public_router.get("/metrics")
+def prometheus_metrics(db: Session = Depends(get_db)):
+    from starlette.responses import Response
+
+    from app.metrics import render_metrics
+
+    return Response(render_metrics(db), media_type="text/plain; version=0.0.4; charset=utf-8")
 
 
 @public_router.get("/health/ready")
@@ -117,10 +127,7 @@ def get_upload(upload_id: str, db: Session = Depends(get_db)):
 
 @router.post("/uploads/{upload_id}/complete", status_code=202)
 def complete_upload(upload_id: str, db: Session = Depends(get_db)):
-    session = db.get(UploadSession, uuid.UUID(upload_id))
-    if not session:
-        raise UfsError("FILE_NOT_FOUND", "Сессия не найдена", status=404)
-    version = domain.complete_upload(db, uuid.UUID(upload_id), actor_id=session.actor_id)
+    version = domain.complete_upload(db, uuid.UUID(upload_id))
     db.commit()
     return {"version_id": str(version.id)}
 
@@ -131,12 +138,20 @@ def list_files(scope_id: str, cursor: int = 0, limit: int = 50, db: Session = De
 
 
 @router.get("/files/{file_id}")
-def get_file(file_id: str, db: Session = Depends(get_db)):
+def get_file(file_id: str, db: Session = Depends(get_db), scope_id: str = Depends(require_scope_id)):
+    domain.assert_file_scope(db, uuid.UUID(file_id), scope_id)
     return domain.get_file_row(db, uuid.UUID(file_id))
 
 
 @router.get("/files/{file_id}/versions")
-def get_file_versions(file_id: str, cursor: int = 0, limit: int = 50, db: Session = Depends(get_db)):
+def get_file_versions(
+    file_id: str,
+    cursor: int = 0,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    scope_id: str = Depends(require_scope_id),
+):
+    domain.assert_file_scope(db, uuid.UUID(file_id), scope_id)
     return domain.list_file_versions(db, uuid.UUID(file_id), cursor=cursor, limit=limit)
 
 
@@ -157,24 +172,32 @@ def download_original(
     vid = uuid.UUID(version_id)
     version = domain.assert_version_downloadable(db, vid, scope_id)
     blob = version.blob
-    raw = s3.get_bytes(blob.bucket, blob.storage_key)
-    range_header = request.headers.get("range")
+    size = s3.object_size(blob.bucket, blob.storage_key)
+    range_header = (request.headers.get("range") or "").strip()
+    base_headers = {"Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff"}
     if not range_header:
-        return Response(raw, media_type=version.detected_mime, headers={"Accept-Ranges": "bytes"})
-    if not range_header.startswith("bytes="):
+        return StreamingResponse(
+            s3.iter_chunks(blob.bucket, blob.storage_key),
+            media_type=version.detected_mime,
+            headers={**base_headers, "Content-Length": str(size)},
+        )
+    if not range_header.lower().startswith("bytes="):
         raise UfsError("UNSUPPORTED_FORMAT", "Некорректный Range", status=416)
-    start_s, _, end_s = range_header.removeprefix("bytes=").partition("-")
-    start = int(start_s) if start_s else 0
-    end = int(end_s) if end_s else len(raw) - 1
-    if start >= len(raw) or start > end:
+    start_s, _, end_s = range_header[6:].partition("-")
+    try:
+        start = int(start_s) if start_s else 0
+        end = int(end_s) if end_s else size - 1
+    except ValueError as exc:
+        raise UfsError("UNSUPPORTED_FORMAT", "Некорректный Range", status=416) from exc
+    if start < 0 or start >= size or end < start:
         raise UfsError("RANGE_NOT_SATISFIABLE", "Диапазон байтов вне файла", status=416)
-    end = min(end, len(raw) - 1)
-    chunk = raw[start : end + 1]
+    end = min(end, size - 1)
+    chunk = s3.get_range(blob.bucket, blob.storage_key, start, end)
     return Response(
         chunk,
         status_code=206,
         media_type=version.detected_mime,
-        headers={"Content-Range": f"bytes {start}-{end}/{len(raw)}", "Accept-Ranges": "bytes"},
+        headers={**base_headers, "Content-Range": f"bytes {start}-{end}/{size}"},
     )
 
 
@@ -225,6 +248,32 @@ def trash_version(
     vid = uuid.UUID(version_id)
     domain.assert_version_scope(db, vid, scope_id)
     result = domain.set_lifecycle(db, vid, target="trash", expected_row_version=expected_row_version)
+    db.commit()
+    return result
+
+
+class RetentionIn(BaseModel):
+    legal_hold: bool | None = None
+    retention_until: str | None = None
+
+
+@router.post("/versions/{version_id}/retention")
+def set_retention(
+    version_id: str,
+    body: RetentionIn,
+    db: Session = Depends(get_db),
+    scope_id: str = Depends(require_scope_id),
+):
+    from datetime import datetime
+
+    vid = uuid.UUID(version_id)
+    domain.assert_version_scope(db, vid, scope_id)
+    until = None
+    if body.retention_until:
+        until = datetime.fromisoformat(body.retention_until.replace("Z", "+00:00"))
+    result = domain.set_retention_policy(
+        db, vid, legal_hold=body.legal_hold, retention_until=until
+    )
     db.commit()
     return result
 
@@ -327,20 +376,19 @@ def create_manifest(body: ManifestIn, db: Session = Depends(get_db)):
 
 
 @router.get("/manifests/{manifest_id}")
-def get_manifest(manifest_id: str, db: Session = Depends(get_db)):
-    manifest = db.get(FileManifest, uuid.UUID(manifest_id))
-    if not manifest:
-        raise UfsError("FILE_NOT_FOUND", "Манифест не найден", status=404)
+def get_manifest(manifest_id: str, db: Session = Depends(get_db), scope_id: str = Depends(require_scope_id)):
+    manifest = domain.assert_manifest_scope(db, uuid.UUID(manifest_id), scope_id)
     return {"id": str(manifest.id), "items": manifest.items_json, "hash": manifest.manifest_hash}
 
 
 @router.post("/manifests/{manifest_id}/zip", status_code=202)
-def manifest_zip(manifest_id: str, db: Session = Depends(get_db)):
+def manifest_zip(manifest_id: str, db: Session = Depends(get_db), scope_id: str = Depends(require_scope_id)):
+    domain.assert_manifest_scope(db, uuid.UUID(manifest_id), scope_id)
     job = domain.enqueue_job(
         db,
         kind="manifest_zip",
         dedup_key=f"manifest_zip:{manifest_id}",
-        payload={"manifest_id": manifest_id},
+        payload={"manifest_id": manifest_id, "scope_id": scope_id},
         priority=60,
     )
     db.commit()
@@ -356,6 +404,8 @@ def list_events(scope_id: str, cursor: int = 0, limit: int = 50, db: Session = D
 
 @router.post("/diff", status_code=202)
 def create_diff(body: DiffIn, db: Session = Depends(get_db)):
+    domain.assert_version_scope(db, uuid.UUID(body.version_a), body.scope_id)
+    domain.assert_version_scope(db, uuid.UUID(body.version_b), body.scope_id)
     job = domain.enqueue_job(db, kind="diff", dedup_key=f"diff:{body.version_a}:{body.version_b}:{body.kind}", payload=body.model_dump())
     db.commit()
     return {"job_id": str(job.id)}
@@ -495,7 +545,10 @@ def admin_cancel(job_id: str, db: Session = Depends(get_db)):
     if not job:
         raise UfsError("FILE_NOT_FOUND", "Задание не найдено", status=404)
     if job.state == "processing":
-        raise UfsError("JOB_CONFLICT", "Задание выполняется", status=409)
+        job.payload_json = {**job.payload_json, "cancel_requested": True}
+        db.add(job)
+        db.commit()
+        return {"id": str(job.id), "state": "cancelling"}
     job.state = "cancelled"
     db.add(job)
     db.commit()

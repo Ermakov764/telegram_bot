@@ -132,13 +132,19 @@
     const query = new URLSearchParams(location.search).get("tgWebAppData");
     return query || "";
   }
+  let httpGeneration = 0;
+  function bumpHttpGeneration() {
+    httpGeneration += 1;
+    return httpGeneration;
+  }
   function authHeaders() {
     const headers = { Accept: "application/json", "Ngrok-Skip-Browser-Warning": "1" };
     if (initData()) headers.Authorization = `tma ${initData()}`;
     else if (devManagerId) headers["X-Dev-Manager-Id"] = devManagerId;
     return headers;
   }
-  async function request(path, { method = "GET", body, version, requestId, blob = false } = {}) {
+  async function request(path, { method = "GET", body, version, requestId, blob = false, keepalive = false } = {}) {
+    const generation = httpGeneration;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 60000);
     const headers = authHeaders();
@@ -149,7 +155,17 @@
     if (version !== undefined) headers["If-Match"] = String(version);
     if (requestId) headers["Idempotency-Key"] = requestId;
     try {
-      const response = await fetch(path, { method, body, headers, signal: controller.signal, cache: "no-store" });
+      const response = await fetch(path, {
+        method,
+        body,
+        headers,
+        signal: controller.signal,
+        cache: "no-store",
+        keepalive: Boolean(keepalive),
+      });
+      if (generation !== httpGeneration) {
+        throw Object.assign(new Error("Ответ устарел — экран уже сменился"), { status: 409, stale: true });
+      }
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
         const error = new Error(typeof data.detail === "string" ? data.detail : "Не удалось выполнить действие");
@@ -165,11 +181,16 @@
     }
   }
   window.ManagerAPI = Object.freeze({
-    request, authHeaders, initData, desktopLike, applyTelegramChrome, applyDesktopViewport, syncTelegramTheme, maximizeWebApp,
+    request, authHeaders, initData, bumpHttpGeneration, desktopLike, applyTelegramChrome, applyDesktopViewport, syncTelegramTheme, maximizeWebApp,
     bootstrap: (lite = true) =>
       request(`/api/manager/bootstrap?lite=${lite ? "true" : "false"}`),
     requestDetail: (appId) =>
       request(`/api/manager/requests/${encodeURIComponent(appId)}`),
+    conversation: (appId, { role = "customer", after = "", limit = 80 } = {}) => {
+      const q = new URLSearchParams({ role, limit: String(limit) });
+      if (after) q.set("after", after);
+      return request(`/api/manager/requests/${encodeURIComponent(appId)}/conversation?${q}`);
+    },
     listRequests: ({
       panel = "apps",
       filter: uiFilter = "all",
@@ -201,6 +222,15 @@
         version,
       }),
     command: (id, command, payload, version, requestId) => request(`/api/manager/requests/${encodeURIComponent(id)}/commands`, {method:"POST", body:{command,payload}, version, requestId}),
+    commandStatus: (appId, commandKey) =>
+      request(`/api/manager/requests/${encodeURIComponent(appId)}/commands/${encodeURIComponent(commandKey)}`),
+    saveQuoteDraftKeepalive: (appId, values, version) =>
+      request(`/api/manager/requests/${encodeURIComponent(appId)}/quote-draft`, {
+        method: "PUT",
+        body: { values },
+        version,
+        keepalive: true,
+      }),
     upload: (id, files, category, version, requestId, comment = "") => {
       const body = new FormData();
       for (const file of files) body.append("files", file, file.name);
@@ -264,6 +294,58 @@
       request(
         `${role === "executor" ? "/api/manager/executor-message-templates" : "/api/manager/message-templates"}/order`,
         { method: "PUT", body: { ids } },
+      ),
+    ufsSheets: (fileId) => request(`/api/manager/files/${encodeURIComponent(fileId)}/sheets`),
+    ufsSheetCells: (fileId, sheetId, { row = 0, rows = 100, col = 0, cols = 30 } = {}) => {
+      const q = new URLSearchParams({
+        row: String(row),
+        rows: String(rows),
+        col: String(col),
+        cols: String(cols),
+      });
+      return request(
+        `/api/manager/files/${encodeURIComponent(fileId)}/sheets/${encodeURIComponent(sheetId)}/cells?${q}`,
+      );
+    },
+    ufsSearch: (appId, { query, mode = "metadata", cursor = 0, limit = 50 } = {}) => {
+      const q = new URLSearchParams({
+        query,
+        mode,
+        cursor: String(cursor),
+        limit: String(limit),
+      });
+      return request(`/api/manager/requests/${encodeURIComponent(appId)}/ufs/search?${q}`);
+    },
+    ufsCompleteness: (appId, body) =>
+      request(`/api/manager/requests/${encodeURIComponent(appId)}/ufs/completeness`, {
+        method: "POST",
+        body,
+      }),
+    ufsFileVersions: (fileId, cursor = 0, limit = 50) =>
+      request(
+        `/api/manager/files/${encodeURIComponent(fileId)}/ufs/versions?cursor=${cursor}&limit=${limit}`,
+      ),
+    ufsStartDiff: (fileId, body) =>
+      request(`/api/manager/files/${encodeURIComponent(fileId)}/ufs/diff`, { method: "POST", body }),
+    ufsPollDiff: (fileId, jobId, versionB = "") => {
+      const q = versionB ? `?version_b=${encodeURIComponent(versionB)}` : "";
+      return request(
+        `/api/manager/files/${encodeURIComponent(fileId)}/ufs/diff/jobs/${encodeURIComponent(jobId)}${q}`,
+      );
+    },
+    ufsCreateManifest: (appId, body) =>
+      request(`/api/manager/requests/${encodeURIComponent(appId)}/ufs/manifests`, {
+        method: "POST",
+        body,
+      }),
+    ufsGetManifest: (appId, manifestId) =>
+      request(
+        `/api/manager/requests/${encodeURIComponent(appId)}/ufs/manifests/${encodeURIComponent(manifestId)}`,
+      ),
+    ufsManifestZip: (appId, manifestId) =>
+      request(
+        `/api/manager/requests/${encodeURIComponent(appId)}/ufs/manifests/${encodeURIComponent(manifestId)}/zip`,
+        { method: "POST" },
       ),
     sendExecutorChat: (orderId, { text = "", files = [], caption = "", replyToMsgId = "", batchId = "" } = {}) => {
       if (!files.length) {

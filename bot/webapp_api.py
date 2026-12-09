@@ -1326,6 +1326,7 @@ class WorkDeliveryIn(BaseModel):
 async def deliver_work_files(order_id: str, body: WorkDeliveryIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
     order = _executor_chat_order(order_id, user, sending=True)
     from bot.manager_delivery_service import validate_legacy_delivery_indices
+    from bot.manager_finance_service import LegacyActor, catalog_ids_for_submission_indices, dispatch_delivery_manifest
 
     async with _application_lock(order.application_id):
         row = next((r for r in store.submissions_for_order(order.id) if r.get("id") == body.submission_id), None)
@@ -1335,31 +1336,26 @@ async def deliver_work_files(order_id: str, body: WorkDeliveryIn, user: WebAppUs
         all_submissions = store.submissions_for_order(order.id)
         if not row or not all_submissions or row.get("id") != all_submissions[-1].get("id") or row.get("status") != "accepted" or order.status != "quality_accepted" or not app or app.status != "in_progress":
             raise HTTPException(409, "Передача доступна для принятой работы после подтверждения оплаты заказчика")
-        files = row.get("files") or []
         indices = list(dict.fromkeys(body.indices))
-        validate_legacy_delivery_indices(row, indices)
         already = set(row.get("customer_delivered_indices") or [])
-        sent, failed = [], []
-        async def run(bot: Bot):
-            for i in indices:
-                if any(d.get("status") == "open" for d in order.disputes):
-                    failed.append(i)
-                    continue
-                if i in already:
-                    continue
-                item = files[i]
-                try:
-                    raw, mime, filename = await download_telegram_file(bot, item["file_id"])
-                    ok, _ = await deliver_attachment_to_customer(bot, application_id=app.id, customer_id=app.customer_telegram_id, manager_id=user.telegram_id, file_bytes=raw, filename=item.get("name") or filename, mime=mime)
-                    if not ok: raise RuntimeError("delivery failed")
-                except Exception:
-                    failed.append(i)
-                    continue
-                sent.append(i); already.add(i)
-                row["customer_delivered_indices"] = sorted(already)
-                store.save()
-        await _with_bot(run)
-        return {"sent": sent, "failed": failed, "already_sent": [i for i in indices if i not in sent and i not in failed]}
+        pending = [i for i in indices if i not in already]
+        validate_legacy_delivery_indices(row, pending or indices)
+        if not pending:
+            return {"sent": [], "failed": [], "already_sent": indices}
+        ids = catalog_ids_for_submission_indices(store, app, row, pending)
+        await dispatch_delivery_manifest(
+            store,
+            app,
+            LegacyActor(user.telegram_id),
+            order,
+            row,
+            ids,
+            require_executor_indices=True,
+            advance_on_complete=False,
+        )
+        after = set(row.get("customer_delivered_indices") or [])
+        sent = sorted(after - already)
+        return {"sent": sent, "failed": [], "already_sent": [i for i in indices if i in already]}
 
 
 @app.get("/api/manager/orders/{order_id}/work-submissions/{submission_id}/files/{index}")
@@ -2025,32 +2021,28 @@ async def post_payment_confirm(
     app = _resolve_app(app_id)
     if not app:
         raise HTTPException(404, "Заявка не найдена")
-    if app.payment_stages and (not body.receipt_version or body.receipt_version != app.payment_receipt_version):
-        raise HTTPException(409, "Чек изменился. Обновите карточку оплаты")
     ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
     if not ok_act:
         raise HTTPException(403, tip)
-    from bot.payment_verify_contract import validate_manager_payment_confirm_model
+    from bot.manager_finance_service import verify_manager_payment
 
-    validate_manager_payment_confirm_model(
-        app,
-        receipt_version=body.receipt_version or app.payment_receipt_version,
-        actual_amount=body.actual_amount,
-        bank_confirmed=body.bank_confirmed,
-    )
-
-    async def run(bot: Bot) -> dict:
-        updated, err = await action_confirm_payment(bot, app, manager_id=user.telegram_id)
-        if not updated:
-            raise HTTPException(400, _PAYMENT_ERR.get(err or "", "Ошибка"))
+    async with _application_lock(app.id):
+        app = _resolve_app(app_id)
+        if not app:
+            raise HTTPException(404, "Заявка не найдена")
+        payload = {
+            "receiptVersion": body.receipt_version or app.payment_receipt_version,
+            "actualAmount": body.actual_amount,
+            "bankConfirmed": body.bank_confirmed,
+        }
+        await verify_manager_payment(store, app, user, payload)
+        updated = store.applications.get(app.id)
         order = store.order_for_application(updated.id)
         return {
             "application": _app_item(updated, manager_telegram_id=user.telegram_id),
             "order_id": order.id if order else None,
             "status": updated.status,
         }
-
-    return await _with_bot(run)
 
 
 @app.post("/api/manager/applications/{app_id}/payment/reject")
@@ -2062,23 +2054,30 @@ async def post_payment_reject(
     app = _resolve_app(app_id)
     if not app:
         raise HTTPException(404, "Заявка не найдена")
-    if app.payment_stages and (not body.receipt_version or body.receipt_version != app.payment_receipt_version):
-        raise HTTPException(409, "Чек изменился. Обновите карточку оплаты")
     ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
     if not ok_act:
         raise HTTPException(403, tip)
+    from bot.manager_finance_service import reject_manager_payment
 
-    async def run(bot: Bot) -> dict:
-        updated, err = await action_reject_payment(
-            bot, app, manager_id=user.telegram_id, note=body.note.strip()
+    class _Actor:
+        def __init__(self, telegram_id: int):
+            self.telegram_id = telegram_id
+
+    async with _application_lock(app.id):
+        app = _resolve_app(app_id)
+        if not app:
+            raise HTTPException(404, "Заявка не найдена")
+        await reject_manager_payment(
+            store,
+            app,
+            _Actor(user.telegram_id),
+            {
+                "receiptVersion": body.receipt_version or app.payment_receipt_version,
+                "reason": body.note.strip(),
+            },
         )
-        if not updated:
-            raise HTTPException(400, _PAYMENT_ERR.get(err or "", "Ошибка"))
-        return {
-            "application": _app_item(updated, manager_telegram_id=user.telegram_id),
-        }
-
-    return await _with_bot(run)
+        updated = store.applications.get(app.id)
+        return {"application": _app_item(updated, manager_telegram_id=user.telegram_id)}
 
 
 @app.get("/api/manager/applications/{app_id}/files")

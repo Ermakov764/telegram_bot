@@ -361,6 +361,7 @@ dialog.ux29-sheet[open]{display:flex;flex-direction:column}
   #stageChangeForm button,#stagePayoutForm button{min-height:48px;min-width:0;white-space:normal}
   body:has(main.chat-mode) .toast{bottom:calc(116px + var(--ux29-safe-bottom))}
   body.ux29-keyboard .rail{display:none!important}
+  body.ux29-keyboard .chat-mode .chat-compose{padding-bottom:max(10px,calc(var(--ux29-safe-bottom) + 6px))}
   body.ux29-keyboard .chat-mode .chat-switch .ux29-chat-action-row{display:none!important}
   body.ux29-keyboard .chat-mode .chat-compose .ux29-compose-actions{display:none!important}
   body.ux29-keyboard .chat-mode .chat-compose .recipient{display:none!important}
@@ -410,3 +411,33 @@ dialog.ux29-sheet[open]{display:flex;flex-direction:column}
 #ux29Edit .ux29-sheet-body{flex:1;align-content:start}
 #ux29Sheet .ux29-sheet-body{align-content:start}
 @media (min-width:1280px){#filters .ux29-filter-select{display:none}}
+#filePreview .preview-image227{max-width:100%;height:auto;display:block;margin:0 auto}
+#filePreview .preview-ocr227{margin-top:10px;font-size:13px;color:var(--sub)}
+#filePreview .preview-media227{width:100%;max-height:70vh}
+#filePreview .file-preview-ufs-tools{gap:6px;padding:6px 0}
+.ufs-sheet-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.ufs-sheet-tabs button{min-height:40px}
+.ufs-sheet-grid table{width:100%;border-collapse:collapse;font-size:13px}
+.ufs-sheet-grid td,.ufs-sheet-grid th{border:1px solid var(--line);padding:6px 8px;vertical-align:top}
+.ufs-tools-dialog{border:0;padding:16px;max-width:min(96vw,720px);width:100%}
+.ufs-tools-dialog::backdrop{background:#0008}
+.ufs-dialog-body{max-height:60vh;overflow:auto;margin:10px 0}
+.ufs-hit{padding:10px;border:1px solid var(--line);border-radius:10px;margin:8px 0}
+.ufs-compare-split{display:grid;gap:10px}
+@media(min-width:768px){.ufs-compare-split{grid-template-columns:1fr 1fr}}
+.ufs-diff-unified{font-family:ui-monospace,monospace;font-size:12px;line-height:1.45}
+.ufs-diff-add{background:#1a3d2a;color:var(--green)}
+.ufs-diff-del{background:#3d1a1a;color:var(--red)}
+.ufs-diff-meta{color:var(--sub)}
+.ufs-completeness-list{list-style:none;padding:0}
+.ufs-completeness-list li{padding:8px;border-bottom:1px solid var(--line)}
+.ufs-completeness-list li.ok{color:var(--green)}
+.ufs-completeness-list li.miss{color:var(--amber)}
+.mat-ufs-tools{margin:10px 0}
+.preview-pdfjs-pages227{display:flex;flex-direction:column;gap:12px;align-items:center}
+.preview-pdfjs-page227{max-width:100%;height:auto;border-radius:8px;box-shadow:0 2px 12px #0002}
+.preview-pdfjs-cap227{font-size:12px;color:var(--sub);text-align:center;margin-top:4px}
+.preview-pdf-thumbs227{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px}
+.preview-pdf-thumbs227 img{width:100%;height:auto;border-radius:6px}
+.ufs-cell-diff{width:100%;font-size:12px;border-collapse:collapse}
+.ufs-cell-diff td,.ufs-cell-diff th{border:1px solid var(--line);padding:4px 6px}

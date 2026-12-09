@@ -53,74 +53,24 @@ async def result_review(st, app, user, payload):
 
 
 async def result_deliver(st, app, user, payload):
-    from bot.webapp_api import _with_bot
-    from bot.webapp_files import download_telegram_file
-    from bot.manager_chat import deliver_attachment_to_customer
-    from bot.customer_acceptance import send_acceptance_notice
+    from bot.manager_finance_service import dispatch_delivery_manifest
 
     order, submission = current_submission(st, app, payload)
     require(order.status == "quality_accepted" and submission["status"] == "accepted" and app.status == "in_progress", "Выдача доступна после приёмки менеджером и оплаты", 409)
     require(not any(item.get("status") == "open" for item in order.disputes), "Выдача приостановлена на время спора", 409)
     ids = payload.get("fileIds")
     require(isinstance(ids, list) and 1 <= len(ids) <= 30 and len(set(ids)) == len(ids), "Выберите файлы для выдачи")
-    from bot.manager_delivery_service import manifest_record_file, validate_delivery_catalog_ids
-
-    catalog = panel.file_catalog(st, app)
-    validate_delivery_catalog_ids(app, catalog, submission, ids, require_executor_indices=True)
-    manifest = submission.get("delivery")
-    if manifest:
-        require(manifest["ids"] == ids, "Продолжите доставку сохранённого комплекта", 409)
-    else:
-        manifest = {
-            "ids": ids,
-            "resultIds": [key for key in ids if catalog[key]["category"] == "result"],
-            "note": str(payload.get("note", ""))[:4000],
-            "sent": [],
-            "items": {},
-            "time": utc_now_iso(),
-        }
-        submission["delivery"] = manifest
-        st.save()
-
-    async def send(bot):
-        for key in ids:
-            item_state = manifest.setdefault("items", {}).get(key, {}).get("state")
-            if key in manifest["sent"] or item_state == "sent":
-                continue
-            panel.accessible(st, app, user.telegram_id)
-            require(order.status == "quality_accepted" and not any(item.get("status") == "open" for item in order.disputes), "Выдача приостановлена", 409)
-            item = catalog[key]
-            manifest.setdefault("items", {})[key] = {"state": "sending", "at": utc_now_iso()}
-            st.save()
-            raw, mime, filename = await download_telegram_file(bot, item["file_id"])
-            ok, _ = await deliver_attachment_to_customer(
-                bot,
-                application_id=app.id,
-                customer_id=app.customer_telegram_id,
-                manager_id=user.telegram_id,
-                file_bytes=raw,
-                filename=item.get("name") or filename,
-                mime=mime,
-                caption=manifest["note"] if not manifest["sent"] else "",
-            )
-            if not ok:
-                manifest["items"][key] = {"state": "failed", "at": utc_now_iso()}
-                st.save()
-                require(False, "Файл не доставлен. Повторите выдачу для оставшихся файлов", 502)
-            manifest["sent"].append(key)
-            manifest["items"][key] = {"state": "sent", "at": utc_now_iso()}
-            manifest_record_file(manifest, key, item)
-            if item["category"] == "result":
-                delivered = set(submission.get("customer_delivered_indices", []))
-                delivered.add(item["index"])
-                submission["customer_delivered_indices"] = sorted(delivered)
-            st.save()
-        updated, error = st.advance_order(order.id, action="deliver_accepted")
-        require(updated, error or "Не удалось завершить выдачу", 409)
-        manifest["completed"] = True
-        st.save()
-        await send_acceptance_notice(bot, order, st)
-    await _with_bot(send)
+    await dispatch_delivery_manifest(
+        st,
+        app,
+        user,
+        order,
+        submission,
+        ids,
+        note=str(payload.get("note", "")),
+        require_executor_indices=True,
+        advance_on_complete=True,
+    )
 
 
 async def payout_confirm(st, app, user, payload):
@@ -181,7 +131,15 @@ async def refund_confirm(st, app, user, payload):
     order.refund["receipt"] = {"file_id": item["file_id"], "kind": item["kind"], "name": item["name"]}
     updated, error = st.complete_refund(order.id, user.telegram_id, str(payload.get("note", "")))
     require(updated, error or "Возврат недоступен", 409)
-    app.manager_panel.setdefault("outbox", []).append({"id": uuid4().hex, "kind": "receipt", "recipient": app.customer_telegram_id, "receipt": order.refund["receipt"], "text": f'Возврат {order.refund["amount_rub"]} ₽ по заявке {app.id[:8]} выполнен.', "pending": True})
+    from bot.crm_outbox import append_manager_outbox
+
+    append_manager_outbox(
+        app,
+        kind="receipt",
+        recipient=app.customer_telegram_id,
+        receipt=order.refund["receipt"],
+        text=f'Возврат {order.refund["amount_rub"]} ₽ по заявке {app.id[:8]} выполнен.',
+    )
     st.save()
 
 

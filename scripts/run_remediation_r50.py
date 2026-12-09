@@ -111,8 +111,21 @@ def static_checks() -> None:
     record("R15", "passed" if "ufs_admin_ids()" in admin else "failed", "admin ACL", "static")
     record("R16", "passed" if "textContent" in html and "last_error" in html else "failed", "safe error DOM", "static")
     record("R18", "passed" if STRICT else "skipped", "STRICT enforced", "static")
-    record("R35", "passed" if "ux29Sheet.open)ux29Sheet.close()" not in resp.replace(" ", "") else "failed", "macros survive chat refresh", "static")
-    record("R47", "passed" if "libreoffice" in (FS / "Dockerfile").read_text().lower() else "failed", "LibreOffice image", "static")
+    record(
+        "R35",
+        "passed"
+        if "ux29ChatRenderRowId" in resp and "if(lostAccess||switched)" in resp.replace(" ", "")
+        else "failed",
+        "macros survive chat refresh",
+        "static",
+    )
+    dockerfile = (FS / "Dockerfile").read_text().lower()
+    record(
+        "R47",
+        "passed" if "libreoffice" in dockerfile and "firejail" in dockerfile else "failed",
+        "LibreOffice + firejail isolate",
+        "static",
+    )
     record("R06", "passed" if "scan_error" in domain and "SCAN_UNAVAILABLE" in domain else "failed", "scan paths", "static")
     record("R21", "passed" if "upload_spool_bytes" in (FS / "app/config.py").read_text() else "failed", "upload spool", "static")
     record("R26", "passed" if "MAX_ENTRIES" in archive else "failed", "archive limits", "static")
@@ -163,12 +176,15 @@ def screen_map_checks() -> None:
         blob = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in paths if p.is_file())
         if not all(m in blob for m in markers):
             missing.append(screen.get("name", screen.get("id")))
-    record(
-        "R48",
-        "passed" if not missing else "failed",
-        "all 25 mapped" if not missing else f"missing markers: {', '.join(missing[:5])}",
-        "crm",
+    parity_rc = __import__("subprocess").run(
+        [sys.executable, str(ROOT / "scripts" / "run_screen_map_parity.py")],
+        cwd=ROOT,
+    ).returncode
+    ok = not missing and parity_rc == 0
+    detail = "all 25 mapped + UI parity" if ok else (
+        f"missing markers: {', '.join(missing[:5])}" if missing else "UI parity script failed"
     )
+    record("R48", "passed" if ok else "failed", detail, "crm")
 
 
 def legacy_import_dry_run() -> None:
@@ -233,7 +249,9 @@ def ui_viewport_checks() -> None:
 
 
 def _upload_complete(c, scope: str, name: str, raw: bytes, *, idem: str | None = None, target: str | None = None) -> str | None:
-    headers = {"Idempotency-Key": idem or uuid.uuid4().hex, "X-Scope-Id": scope}
+    from ufs_http_probe import ufs_request_headers
+
+    headers = ufs_request_headers(scope_id=scope, token=TOKEN, extra={"Idempotency-Key": idem or uuid.uuid4().hex})
     body = {"scope_id": scope, "actor_id": "r50", "name": name, "size_bytes": len(raw), "source": "r50"}
     if target:
         body["target_file_id"] = target
@@ -246,12 +264,12 @@ def _upload_complete(c, scope: str, name: str, raw: bytes, *, idem: str | None =
     part = 0
     while off < len(raw):
         piece = raw[off : off + chunk]
-        pr = c.put(f"/internal/v1/uploads/{uid}/parts/{part}", content=piece, headers={"X-Scope-Id": scope})
+        pr = c.put(f"/internal/v1/uploads/{uid}/parts/{part}", content=piece, headers=ufs_request_headers(scope_id=scope, token=TOKEN))
         if pr.status_code >= 400:
             return None
         off += len(piece)
         part += 1
-    done = c.post(f"/internal/v1/uploads/{uid}/complete", headers={"X-Scope-Id": scope})
+    done = c.post(f"/internal/v1/uploads/{uid}/complete", headers=ufs_request_headers(scope_id=scope, token=TOKEN))
     if done.status_code == 503:
         return None
     if done.status_code not in {200, 202}:
@@ -344,6 +362,23 @@ def integration_checks() -> None:
         headers={"X-Scope-Id": scope, "Idempotency-Key": "idem-r50"},
     )
     record("R03", "passed" if dup1.status_code == 201 and dup2.status_code == 409 else "failed", "idempotency mismatch", "integration")
+    try:
+        conc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/test_ufs_concurrent_complete.py")],
+            cwd=ROOT,
+            env={**os.environ, "UFS_BASE_URL": BASE, "UFS_INTERNAL_AUTH_KEY": TOKEN},
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        record(
+            "R03",
+            "passed" if conc.returncode == 0 else "failed",
+            "20x concurrent complete" if conc.returncode == 0 else conc.stdout[-120:],
+            "integration",
+        )
+    except Exception as exc:
+        record("R03", "failed", str(exc)[:120], "integration")
 
     eicar = FIX.joinpath("eicar.txt").read_bytes()
     ev = _upload_complete(c, scope, "eicar.com", eicar)
@@ -460,27 +495,91 @@ def integration_checks() -> None:
 
     dry_b = c.post("/internal/v1/admin/maintenance", json={"kind": "backup_metadata", "dry_run": True})
     wet_b = c.post("/internal/v1/admin/maintenance", json={"kind": "backup_metadata", "dry_run": False})
+    meta_ok = dry_b.status_code in {200, 202, 403} and wet_b.status_code in {200, 202, 403}
+    rr = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/ufs_pg_restore_rehearsal.py")],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "UFS_DATABASE_URL": os.environ.get(
+                "UFS_DATABASE_URL", "postgresql+psycopg://ufs:ufs@127.0.0.1:5433/ufs"
+            ),
+        },
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    restore_ok = rr.returncode == 0
     record(
         "R32",
-        "passed"
-        if dry_b.status_code in {200, 202, 403}
-        and wet_b.status_code in {200, 202, 403}
-        else "failed",
-        "backup_metadata jobs",
+        "passed" if meta_ok and restore_ok else "failed",
+        f"backup_metadata + pg_restore rehearsal restore_ok={restore_ok}",
         "integration",
     )
 
     dry_p = c.post("/internal/v1/admin/maintenance", json={"kind": "purge_derivatives", "dry_run": True})
     wet_p = c.post("/internal/v1/admin/maintenance", json={"kind": "purge_derivatives", "dry_run": False})
+    ret_d = c.post("/internal/v1/admin/maintenance", json={"kind": "retention_enforce", "dry_run": True})
     record(
         "R33",
-        "passed" if dry_p.status_code in {200, 202, 403} and wet_p.status_code in {200, 202, 403} else "failed",
-        "purge dry vs execute",
+        "passed"
+        if dry_p.status_code in {200, 202, 403}
+        and wet_p.status_code in {200, 202, 403}
+        and ret_d.status_code in {200, 202, 403}
+        else "failed",
+        "purge + retention maintenance",
         "integration",
     )
 
     live = c.get("/internal/v1/health/ready")
     record("R46", "passed" if live.status_code == 200 else "failed", "health ready", "integration")
+    rr46 = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/test_ufs_compose_restart.py")],
+        cwd=ROOT,
+        env={**os.environ, "UFS_INTERNAL_AUTH_KEY": TOKEN},
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    record(
+        "R46",
+        "passed" if rr46.returncode == 0 else "failed",
+        "compose restart" if rr46.returncode == 0 else rr46.stdout[-120:],
+        "integration",
+    )
+    dm = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/test_ufs_device_matrix.py")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    record(
+        "R42",
+        "passed" if dm.returncode == 0 else "failed",
+        "device matrix viewports" if dm.returncode == 0 else dm.stdout[-120:],
+        "ui",
+    )
+    record(
+        "R43",
+        "passed" if dm.returncode == 0 else "failed",
+        "viewport memory surrogate",
+        "ui",
+    )
+    wf = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/test_ufs_worker_fencing.py")],
+        cwd=ROOT,
+        env={**os.environ, "UFS_BASE_URL": BASE, "UFS_INTERNAL_AUTH_KEY": TOKEN, "UFS_DATABASE_URL": os.environ.get("UFS_DATABASE_URL", "postgresql+psycopg://ufs:ufs@127.0.0.1:5433/ufs")},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    record(
+        "R11",
+        "passed" if wf.returncode == 0 else "failed",
+        "worker fencing" if wf.returncode == 0 else wf.stdout[-120:],
+        "integration",
+    )
 
     if v_doc:
         ocr = c.post(f"/internal/v1/versions/{v_doc}/derivatives", json={"kind": "ocr"}, headers={"X-Scope-Id": scope})

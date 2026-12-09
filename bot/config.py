@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     ufs_base_url: str = "http://127.0.0.1:8090"
     ufs_internal_auth_key: str = ""
     ufs_admin_telegram_ids: str = ""
+    """When set, CRM outbox + command journal are mirrored to PostgreSQL (CRM-06/08)."""
+    crm_database_url: str = ""
+    """Mirror full store.json payload to CRM PostgreSQL on each save."""
+    crm_use_pg_store: bool = False
+    """When true with crm_use_pg_store, boot loads commercial state from PostgreSQL."""
+    crm_store_primary: bool = False
+    """Upsert applications/orders/tasks into normalized CRM tables on save."""
+    crm_normalized_store: bool = False
 
     def ufs_admin_ids(self) -> set[int]:
         raw = (self.ufs_admin_telegram_ids or self.manager_telegram_ids or "").strip()

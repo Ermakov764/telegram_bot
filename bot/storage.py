@@ -159,6 +159,19 @@ class MemoryStore:
         self._load()
 
     def _load(self) -> None:
+        try:
+            from bot.crm_store import hydrate_memory_store
+
+            if hydrate_memory_store(self):
+                self._migrate_work_tasks()
+                self._migrate_payment_verify_receipts()
+                self._migrate_orders_from_applications()
+                self._migrate_order_managers()
+                self._migrate_executor_acceptance()
+                self._migrate_quote_payment_fields()
+                return
+        except Exception:
+            pass
         if not DATA_FILE.exists():
             return
         try:
@@ -384,6 +397,14 @@ class MemoryStore:
         tmp = DATA_FILE.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, DATA_FILE)
+        try:
+            from bot.crm_entities import sync_payload as sync_normalized
+            from bot.crm_store import sync_payload
+
+            sync_payload(payload)
+            sync_normalized(payload)
+        except Exception:
+            pass
 
     def get_role(self, user_id: int) -> str | None:
         return self.roles.get(user_id)

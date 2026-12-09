@@ -27,11 +27,11 @@ function ux29MacroMenu(r,role,refreshOnly){if(!isMine(r)||!roleName(r,role))retu
 function ux29MacroEditor(r,role,m,refresh){const T=ux29Tpl(),vars=role==='customer'?['order','recipient','amount','deadline','customer']:['order','recipient','amount','deadline'];
   ux29Show(ux29Edit,m?'Редактировать макрос':'Новый макрос',roleTitle(role)+' · Сохраняется на сервере',`<label for="ux29MName">Название *</label><input id="ux29MName" maxlength="80" value="${esc(m?.name||'')}" placeholder="Например, уточнить сроки"><label for="ux29MText">Сообщение *</label><textarea id="ux29MText" rows="6" maxlength="4000" placeholder="Текст шаблона">${esc(m?.text||'')}</textarea><div class="ux29-var-row">${vars.map(v=>`<button type="button" class="secondary" data-ux29-var="${v}">{${v}}</button>`).join('')}</div><small class="ux29-note">Переменные подставляются при вставке. Макрос не отправляется автоматически.</small><div class="ux29-status" id="ux29MPreview">Предпросмотр</div><div class="ux29-form-error" id="ux29MError" role="alert"></div>${m?'<button type="button" class="danger" id="ux29MDelete">Удалить макрос</button>':''}`,'<button type="button" class="primary" id="ux29MSave">Сохранить</button>',true);
   const name=$('ux29MName'),text=$('ux29MText');let dirty=false,saving=false;
-  const redraw=()=>{dirty=true;$('ux29MPreview').textContent=T?T.expandTemplateText(r,role,text.value):text.value||'Предпросмотр';const err=T?T.validateTemplateVariables(role,text.value):'';$('ux29MError').textContent=err;$('ux29MSave').disabled=!name.value.trim()||!text.value.trim()||!!err||saving;};
+  const redraw=()=>{dirty=true;ux29Edit.dataset.ux29Dirty='1';$('ux29MPreview').textContent=T?T.expandTemplateText(r,role,text.value):text.value||'Предпросмотр';const err=T?T.validateTemplateVariables(role,text.value):'';$('ux29MError').textContent=err;$('ux29MSave').disabled=!name.value.trim()||!text.value.trim()||!!err||saving;};
   name.oninput=text.oninput=redraw;redraw();dirty=false;
   ux29Edit.querySelectorAll('[data-ux29-var]').forEach(b=>b.onclick=()=>{const p=text.selectionStart??text.value.length;const end=text.selectionEnd??p;text.setRangeText('{'+b.dataset.ux29Var+'}',p,end,'end');redraw();text.focus()});
   const close=()=>{if(!dirty||window.confirm('Закрыть без сохранения макроса?'))ux29Edit.close()};ux29Edit.querySelector('[data-ux29-close]').onclick=close;ux29Edit.oncancel=e=>{e.preventDefault();close()};
-  $('ux29MSave').onclick=async()=>{if($('ux29MSave').disabled||!T)return;saving=true;redraw();try{await T.saveTemplate(role,{id:m?.id,title:name.value.trim(),body:text.value.trim()});dirty=false;ux29Edit.close();refresh?.();toast('Макрос сохранён')}catch(err){toast(err.message||'Не удалось сохранить')}finally{saving=false;redraw()}};
+  $('ux29MSave').onclick=async()=>{if($('ux29MSave').disabled||!T)return;saving=true;redraw();try{await T.saveTemplate(role,{id:m?.id,title:name.value.trim(),body:text.value.trim()});dirty=false;delete ux29Edit.dataset.ux29Dirty;ux29Edit.close();refresh?.();toast('Макрос сохранён')}catch(err){toast(err.message||'Не удалось сохранить')}finally{saving=false;redraw()}};
   if($('ux29MDelete'))$('ux29MDelete').onclick=async()=>{if(!m?.id||!T||!window.confirm('Удалить этот макрос?'))return;try{await T.deleteTemplate(role,m.id);dirty=false;ux29Edit.close();refresh?.();toast('Макрос удалён')}catch(err){toast(err.message||'Не удалось удалить')}};
 }
 window.openManagerChatTemplates=(r,role)=>ux29MacroMenu(r,role);
@@ -54,7 +54,18 @@ function ux29AttachExisting(r,role){let chosen=new Set();const ids=ux29AllowedAt
   $('ux29AttachApply').onclick=()=>{if(!isMine(r)||get()!==r||chatRole!==role)return;const allowed=new Set(ux29AllowedAttachments(r,role)),key=chatKey(r,role);attachments[key]=[...new Set([...(attachments[key]||[]),...[...chosen].filter(id=>allowed.has(id))])];ux29Sheet.close();renderChat(r);toast('Файлы добавлены в черновик')};
 }
 const ux29OldChat=renderChat;
-renderChat=function(r){if(ux29ToolNode)ux29RestoreTools();if(ux29ToolsDialog.open)ux29ToolsDialog.close();ux29OldChat(r);if(!isMine(r)||tab!=='chat')return;
+let ux29ChatRenderRowId="";
+renderChat=function(r){
+  const rowId=r?.id||"";
+  const lostAccess=!isMine(r);
+  const switched=ux29ChatRenderRowId&&rowId&&rowId!==ux29ChatRenderRowId;
+  if(lostAccess||switched){
+    if(ux29ToolNode)ux29RestoreTools();
+    if(ux29ToolsDialog.open)ux29ToolsDialog.close();
+    if(ux29Sheet?.open)ux29Sheet.close();
+  }
+  if(rowId)ux29ChatRenderRowId=rowId;
+  ux29OldChat(r);if(!isMine(r)||tab!=='chat')return;
   const people=document.querySelector('.chat-switch'),compose=document.querySelector('.chat-compose'),thread=$('thread');if(!people)return;
   const actionRow=document.createElement('div');actionRow.className='ux29-chat-action-row ux29-only';actionRow.innerHTML='<button class="secondary ux29-next-unread" data-next-unread type="button">Непрочитанные</button><button class="secondary" type="button" id="ux29Manage">Управление</button><button class="secondary" type="button" id="ux29ChatMore" aria-label="Другие действия">⋯</button>';people.append(actionRow);
   $('ux29Manage').onclick=()=>ux29Tools(r);$('ux29ChatMore').onclick=()=>ux29ChatMenu(r,chatRole);

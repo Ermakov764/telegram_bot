@@ -393,6 +393,7 @@
       views[page] = "board";
     ux29OldRender();
     ux29Filters();
+    window.ManagerNavStack?.syncRouteLayers?.();
   };
 
   const ux29OldNav = navigate;

@@ -6,19 +6,37 @@
   let lastWidth = 0;
   let backBound = false;
 
-  function applyInset(prop, className) {
-    const value = tg?.[prop];
-    if (value && typeof value === "object") {
-      const top = value.top || 0;
-      const bottom = value.bottom || 0;
-      const left = value.left || 0;
-      const right = value.right || 0;
-      const root = document.documentElement.style;
-      root.setProperty("--ux29-safe-top", `max(${top}px, env(safe-area-inset-top, 0px))`);
-      root.setProperty("--ux29-safe-bottom", `max(${bottom}px, env(safe-area-inset-bottom, 0px))`);
-      root.setProperty("--ux29-safe-left", `max(${left}px, env(safe-area-inset-left, 0px))`);
-      root.setProperty("--ux29-safe-right", `max(${right}px, env(safe-area-inset-right, 0px))`);
-    }
+  function applyInsets() {
+    const safe = tg?.safeAreaInset || {};
+    const content = tg?.contentSafeAreaInset || {};
+    const sum = (a, b) => (Number(a) || 0) + (Number(b) || 0);
+    const root = document.documentElement.style;
+    root.setProperty(
+      "--ux29-safe-top",
+      `max(${sum(safe.top, content.top)}px, env(safe-area-inset-top, 0px))`,
+    );
+    root.setProperty(
+      "--ux29-safe-bottom",
+      `max(${sum(safe.bottom, content.bottom)}px, env(safe-area-inset-bottom, 0px))`,
+    );
+    root.setProperty(
+      "--ux29-safe-left",
+      `max(${sum(safe.left, content.left)}px, env(safe-area-inset-left, 0px))`,
+    );
+    root.setProperty(
+      "--ux29-safe-right",
+      `max(${sum(safe.right, content.right)}px, env(safe-area-inset-right, 0px))`,
+    );
+  }
+
+  function topOpenDialog() {
+    const open = [...document.querySelectorAll("dialog[open]")];
+    if (!open.length) return null;
+    return open.reduce((top, node) => {
+      const z = Number.parseInt(getComputedStyle(node).zIndex, 10) || 0;
+      const topZ = Number.parseInt(getComputedStyle(top).zIndex, 10) || 0;
+      return z >= topZ ? node : top;
+    });
   }
 
   function syncViewport() {
@@ -67,8 +85,15 @@
     }
   }
 
-  function handleBack() {
-    const openDialog = [...document.querySelectorAll("dialog[open]")].pop();
+  async function handleBack() {
+    if (window.ManagerNavStack) {
+      const handled = await window.ManagerNavStack.back("telegram");
+      if (handled) {
+        syncBackButton();
+        return;
+      }
+    }
+    const openDialog = topOpenDialog();
     if (openDialog) {
       openDialog.close();
       syncBackButton();
@@ -87,15 +112,13 @@
 
   function bindTelegram() {
     if (!tg) return;
-    applyInset("safeAreaInset");
-    applyInset("contentSafeAreaInset");
+    applyInsets();
     tg.onEvent?.("safeAreaChanged", () => {
-      applyInset("safeAreaInset");
-      applyInset("contentSafeAreaInset");
+      applyInsets();
       syncViewport();
     });
     tg.onEvent?.("contentSafeAreaChanged", () => {
-      applyInset("contentSafeAreaInset");
+      applyInsets();
       syncViewport();
     });
     tg.onEvent?.("viewportChanged", syncViewport);

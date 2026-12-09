@@ -19,6 +19,22 @@ from bot.manager_panel_commands import store_quote_draft
 from bot.config import settings
 from bot.app_locks import application_lock
 from bot.storage import store, utc_now_iso
+from datetime import datetime, timezone
+
+COMMAND_LEASE_SECONDS = 120
+
+
+def _command_lease_expired(record: dict) -> bool:
+    if record.get("status") != "processing":
+        return False
+    try:
+        started = datetime.fromisoformat(str(record.get("at", "")).replace("Z", "+00:00"))
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return True
+    age = (datetime.now(timezone.utc) - started.astimezone(timezone.utc)).total_seconds()
+    return age >= COMMAND_LEASE_SECONDS
 from bot.upload_quota import release_upload_bytes, reserve_upload_bytes
 from bot.webapp_auth import WebAppUser
 
@@ -59,6 +75,49 @@ async def get_bootstrap(lite: bool = True, user: WebAppUser = Depends(manager_us
 @router.get("/requests/{app_id}")
 async def get_request_detail(app_id: str, user: WebAppUser = Depends(manager_user)):
     return panel.request_detail(store, app_id, user.telegram_id)
+
+
+@router.get("/requests/{app_id}/conversation")
+async def get_conversation(
+    app_id: str,
+    role: str = "customer",
+    after: str = "",
+    limit: int = 80,
+    user: WebAppUser = Depends(manager_user),
+):
+    app = application(app_id)
+    panel.accessible(store, app, user.telegram_id)
+    return panel.conversation_bundle(store, app, user.telegram_id, role, after=after, limit=limit)
+
+
+@router.get("/requests/{app_id}/commands/{command_key}")
+async def get_command_status(app_id: str, command_key: str, user: WebAppUser = Depends(manager_user)):
+    if not command_key or len(command_key) > 100:
+        raise HTTPException(422, "Не указан идентификатор операции")
+    app = application(app_id)
+    panel.accessible(store, app, user.telegram_id)
+    record = app.manager_panel.get("commands", {}).get(command_key)
+    if not record:
+        from bot import crm_db
+
+        pg = crm_db.load_command_journal(command_key)
+        if pg and pg.get("application_id") == app.id:
+            record = {
+                "manager_id": pg["manager_id"],
+                "fingerprint": pg["fingerprint"],
+                "status": pg["status"],
+                "error": pg.get("error"),
+            }
+    if not record:
+        raise HTTPException(404, "Операция не найдена")
+    if record.get("manager_id") != user.telegram_id:
+        raise HTTPException(403, "Операция принадлежит другому менеджеру")
+    return {
+        "status": record.get("status"),
+        "error": record.get("error"),
+        "completed": record.get("status") == "completed",
+        "retryable": record.get("status") in ("failed", "rejected"),
+    }
 
 
 class QuoteDraftIn(BaseModel):
@@ -131,15 +190,31 @@ async def post_command(app_id: str, body: CommandIn, request: Request, user: Web
     if not key or len(key) > 100:
         raise HTTPException(422, "Не указан идентификатор операции")
     fingerprint = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
+    from bot import crm_db
+
     async with application_lock(app.id):
         panel.accessible(store, app, user.telegram_id, claim=body.command == "request.claim")
         commands = app.manager_panel.setdefault("commands", {})
         prior = commands.get(key)
+        if not prior:
+            pg_prior = crm_db.load_command_journal(key)
+            if pg_prior and pg_prior.get("application_id") == app.id:
+                prior = {
+                    "manager_id": pg_prior["manager_id"],
+                    "fingerprint": pg_prior["fingerprint"],
+                    "status": pg_prior["status"],
+                    "error": pg_prior.get("error"),
+                }
         if prior:
             if prior["manager_id"] != user.telegram_id or prior["fingerprint"] != fingerprint:
                 raise HTTPException(409, "Идентификатор уже использован для другого действия")
-            if prior["status"] == "failed":
+            if prior["status"] in ("failed", "rejected"):
                 commands.pop(key, None)
+            elif prior["status"] == "processing":
+                if _command_lease_expired(prior):
+                    commands.pop(key, None)
+                else:
+                    raise HTTPException(409, "Проверьте состояние предыдущей операции перед повтором")
             elif prior["status"] != "completed":
                 raise HTTPException(409, "Проверьте состояние предыдущей операции перед повтором")
             else:
@@ -152,11 +227,34 @@ async def post_command(app_id: str, body: CommandIn, request: Request, user: Web
         if not handler:
             raise HTTPException(422, "Неизвестное действие")
         commands[key] = {"manager_id": user.telegram_id, "fingerprint": fingerprint, "status": "processing", "at": utc_now_iso()}
+        crm_db.upsert_command_journal(
+            application_id=app.id,
+            idempotency_key=key,
+            manager_id=user.telegram_id,
+            fingerprint=fingerprint,
+            command=body.command,
+            status="processing",
+        )
         store.save()
         try:
             await handler(store, app, user, body.payload)
-        except HTTPException:
-            commands.pop(key, None)
+        except HTTPException as exc:
+            commands[key] = {
+                "manager_id": user.telegram_id,
+                "fingerprint": fingerprint,
+                "status": "rejected",
+                "error": str(exc.detail)[:500],
+                "at": utc_now_iso(),
+            }
+            crm_db.upsert_command_journal(
+                application_id=app.id,
+                idempotency_key=key,
+                manager_id=user.telegram_id,
+                fingerprint=fingerprint,
+                command=body.command,
+                status="rejected",
+                error=str(exc.detail)[:500],
+            )
             store.save()
             raise
         except Exception as exc:
@@ -167,9 +265,26 @@ async def post_command(app_id: str, body: CommandIn, request: Request, user: Web
                 "error": str(exc)[:500],
                 "at": utc_now_iso(),
             }
+            crm_db.upsert_command_journal(
+                application_id=app.id,
+                idempotency_key=key,
+                manager_id=user.telegram_id,
+                fingerprint=fingerprint,
+                command=body.command,
+                status="failed",
+                error=str(exc)[:500],
+            )
             store.save()
             raise HTTPException(502, "Операция не завершена. Повторите с новым идентификатором или обновите карточку") from exc
         commands[key]["status"] = "completed"
+        crm_db.upsert_command_journal(
+            application_id=app.id,
+            idempotency_key=key,
+            manager_id=user.telegram_id,
+            fingerprint=fingerprint,
+            command=body.command,
+            status="completed",
+        )
         panel.audit(app, user.telegram_id, body.command)
         store.save()
         _touch_panel_feed()
@@ -437,6 +552,225 @@ async def preview_manager_file(file_id: str, user: WebAppUser = Depends(manager_
         raise
     except Exception as exc:
         raise HTTPException(422, "Не удалось открыть документ. Скачайте оригинал") from exc
+
+class UfsCompletenessIn(BaseModel):
+    items: list[dict] = Field(default_factory=list)
+    requirements: list[dict] = Field(default_factory=list)
+
+
+class UfsDiffIn(BaseModel):
+    version_a: str = Field(min_length=1)
+    version_b: str | None = None
+    kind: str = "text"
+
+
+class UfsManifestCreateIn(BaseModel):
+    business_ref: str = ""
+    entries: list[dict] = Field(min_length=1, max_length=100)
+
+
+def _ufs_file_triplet(file_id: str, user: WebAppUser):
+    from bot.file_service_client import ufs_enabled
+
+    if not ufs_enabled():
+        raise HTTPException(503, "UFS недоступен")
+    app, item = resolve_file(file_id, user)
+    version_id = item.get("ufs_version_id")
+    if not version_id:
+        raise HTTPException(409, "Файл не привязан к UFS")
+    return app, item, str(version_id)
+
+
+@router.get("/files/{file_id}/sheets")
+async def ufs_file_sheets(file_id: str, user: WebAppUser = Depends(manager_user)):
+    import asyncio
+    from bot.file_service_client import FileServiceError, list_version_sheets
+
+    app, _, version_id = _ufs_file_triplet(file_id, user)
+    try:
+        return await asyncio.to_thread(list_version_sheets, version_id, app.id)
+    except FileServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.get("/files/{file_id}/sheets/{sheet_id}/cells")
+async def ufs_file_sheet_cells(
+    file_id: str,
+    sheet_id: str,
+    row: int = 0,
+    rows: int = 100,
+    col: int = 0,
+    cols: int = 30,
+    user: WebAppUser = Depends(manager_user),
+):
+    import asyncio
+    from bot.file_service_client import FileServiceError, fetch_sheet_cells
+
+    app, _, version_id = _ufs_file_triplet(file_id, user)
+    try:
+        return await asyncio.to_thread(
+            fetch_sheet_cells, version_id, app.id, sheet_id, row=row, rows=rows, col=col, cols=cols
+        )
+    except FileServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.get("/requests/{app_id}/ufs/search")
+async def ufs_scope_search(
+    app_id: str,
+    query: str,
+    mode: str = "metadata",
+    cursor: int = 0,
+    limit: int = 50,
+    user: WebAppUser = Depends(manager_user),
+):
+    import asyncio
+    from bot.file_service_client import FileServiceError, ufs_enabled, ufs_search
+
+    if not ufs_enabled():
+        raise HTTPException(503, "UFS недоступен")
+    app = application(app_id)
+    panel.accessible(store, app, user.telegram_id)
+    try:
+        return await asyncio.to_thread(ufs_search, app.id, query, mode=mode, cursor=cursor, limit=limit)
+    except FileServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.post("/requests/{app_id}/ufs/completeness")
+async def ufs_scope_completeness(
+    app_id: str, body: UfsCompletenessIn, user: WebAppUser = Depends(manager_user)
+):
+    import asyncio
+    from bot.file_service_client import FileServiceError, ufs_completeness_check, ufs_enabled
+
+    if not ufs_enabled():
+        raise HTTPException(503, "UFS недоступен")
+    app = application(app_id)
+    panel.accessible(store, app, user.telegram_id)
+    try:
+        return await asyncio.to_thread(ufs_completeness_check, body.items, body.requirements)
+    except FileServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.get("/files/{file_id}/ufs/versions")
+async def ufs_file_versions(
+    file_id: str, cursor: int = 0, limit: int = 50, user: WebAppUser = Depends(manager_user)
+):
+    import asyncio
+    from bot.file_service_client import FileServiceError, list_versions_by_version
+
+    app, item, version_id = _ufs_file_triplet(file_id, user)
+    try:
+        data = await asyncio.to_thread(list_versions_by_version, version_id, app.id, cursor=cursor, limit=limit)
+        return {**data, "catalog_file_id": file_id, "current_version_id": version_id, "name": item.get("name")}
+    except FileServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.post("/files/{file_id}/ufs/diff")
+async def ufs_start_diff(file_id: str, body: UfsDiffIn, user: WebAppUser = Depends(manager_user)):
+    import asyncio
+    from bot.file_service_client import FileServiceError, list_versions_by_version, start_diff
+
+    app, _, version_b = _ufs_file_triplet(file_id, user)
+    version_a = body.version_a
+    if body.version_b:
+        version_b = body.version_b
+    try:
+        return await asyncio.to_thread(start_diff, app.id, version_a, version_b, kind=body.kind)
+    except FileServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.get("/files/{file_id}/ufs/diff/jobs/{job_id}")
+async def ufs_poll_diff(
+    file_id: str, job_id: str, version_b: str = "", user: WebAppUser = Depends(manager_user)
+):
+    import asyncio
+    from bot.file_service_client import FileServiceError, diff_metadata, fetch_job
+
+    app, _, default_b = _ufs_file_triplet(file_id, user)
+    target_b = version_b or default_b
+    try:
+        job = await asyncio.to_thread(fetch_job, job_id)
+        if job.get("state") == "completed":
+            meta = await asyncio.to_thread(diff_metadata, target_b, app.id)
+            return {**job, "diff": meta or {}}
+        return job
+    except FileServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.post("/requests/{app_id}/ufs/manifests")
+async def ufs_create_manifest(
+    app_id: str, body: UfsManifestCreateIn, user: WebAppUser = Depends(manager_user)
+):
+    import asyncio
+    from bot.file_service_client import FileServiceError, create_manifest, ufs_enabled
+
+    if not ufs_enabled():
+        raise HTTPException(503, "UFS недоступен")
+    app = application(app_id)
+    panel.accessible(store, app, user.telegram_id)
+    catalog = panel.file_catalog(store, app)
+    items = []
+    for entry in body.entries:
+        cid = entry.get("catalog_file_id") or entry.get("file_id")
+        if not cid or cid not in catalog:
+            raise HTTPException(404, "Файл манифеста недоступен")
+        item = catalog[cid]
+        version_id = item.get("ufs_version_id")
+        if not version_id:
+            raise HTTPException(409, f"UFS версия отсутствует: {item.get('name')}")
+        items.append(
+            {
+                "version_id": str(version_id),
+                "display_name": entry.get("display_name") or item.get("name"),
+                "ordinal": len(items) + 1,
+            }
+        )
+    ref = body.business_ref or f"crm:{app.id}"
+    try:
+        return await asyncio.to_thread(create_manifest, app.id, ref, items)
+    except FileServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.get("/requests/{app_id}/ufs/manifests/{manifest_id}")
+async def ufs_read_manifest(
+    app_id: str, manifest_id: str, user: WebAppUser = Depends(manager_user)
+):
+    import asyncio
+    from bot.file_service_client import FileServiceError, get_manifest, ufs_enabled
+
+    if not ufs_enabled():
+        raise HTTPException(503, "UFS недоступен")
+    app = application(app_id)
+    panel.accessible(store, app, user.telegram_id)
+    try:
+        return await asyncio.to_thread(get_manifest, manifest_id)
+    except FileServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.post("/requests/{app_id}/ufs/manifests/{manifest_id}/zip")
+async def ufs_manifest_zip_job(
+    app_id: str, manifest_id: str, user: WebAppUser = Depends(manager_user)
+):
+    import asyncio
+    from bot.file_service_client import FileServiceError, enqueue_manifest_zip, ufs_enabled
+
+    if not ufs_enabled():
+        raise HTTPException(503, "UFS недоступен")
+    app = application(app_id)
+    panel.accessible(store, app, user.telegram_id)
+    try:
+        return await asyncio.to_thread(enqueue_manifest_zip, manifest_id, app.id)
+    except FileServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
 
 class ArchiveIn(BaseModel):
     file_ids: list[str] = Field(min_length=1, max_length=100)

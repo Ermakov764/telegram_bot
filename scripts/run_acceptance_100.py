@@ -73,8 +73,10 @@ def record(tid: str, ok: bool, detail: str = "", layer: str = "unit", *, blocked
 def ufs_upload(c: Ctx, scope: str, name: str, raw: bytes, key: str | None = None) -> str | None:
     if not c.ufs or not c.client:
         return None
+    from ufs_http_probe import ufs_request_headers
+
     key = key or uuid.uuid4().hex
-    hdr = {"Idempotency-Key": key, "X-Scope-Id": scope}
+    hdr = ufs_request_headers(scope_id=scope, token=TOKEN, extra={"Idempotency-Key": key})
     r = c.client.post(
         "/internal/v1/uploads",
         json={"scope_id": scope, "actor_id": "acc", "name": name, "size_bytes": len(raw), "source": "acceptance"},
@@ -90,14 +92,25 @@ def ufs_upload(c: Ctx, scope: str, name: str, raw: bytes, key: str | None = None
         off = 0
         while off < len(raw):
             piece = raw[off : off + chunk]
-            pr = c.client.put(f"/internal/v1/uploads/{uid}/parts/{part}", content=piece, headers={"X-Scope-Id": scope})
+            pr = c.client.put(
+                f"/internal/v1/uploads/{uid}/parts/{part}",
+                content=piece,
+                headers=ufs_request_headers(scope_id=scope, token=TOKEN),
+            )
             if pr.status_code >= 400:
                 return None
             off += len(piece)
             part += 1
     else:
-        c.client.put(f"/internal/v1/uploads/{uid}/parts/0", content=raw, headers={"X-Scope-Id": scope})
-    done = c.client.post(f"/internal/v1/uploads/{uid}/complete", headers={"X-Scope-Id": scope})
+        c.client.put(
+            f"/internal/v1/uploads/{uid}/parts/0",
+            content=raw,
+            headers=ufs_request_headers(scope_id=scope, token=TOKEN),
+        )
+    done = c.client.post(
+        f"/internal/v1/uploads/{uid}/complete",
+        headers=ufs_request_headers(scope_id=scope, token=TOKEN),
+    )
     if done.status_code == 503:
         return None
     if done.status_code not in {200, 202}:

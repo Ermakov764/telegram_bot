@@ -1,0 +1,79 @@
+# Production-oriented UFS overlay (use with docker-compose.ufs.yml).
+# Example:
+#   export UFS_INTERNAL_AUTH_KEY=... UFS_POSTGRES_PASSWORD=... UFS_DATABASE_URL=...
+#   docker compose -f docker-compose.ufs.yml -f docker-compose.ufs.prod.yml up -d
+networks:
+  ufs-internal:
+    internal: true
+  ufs-edge:
+    driver: bridge
+
+services:
+  ufs-postgres:
+    ports: []
+    networks: [ufs-internal]
+    environment:
+      POSTGRES_PASSWORD: ${UFS_POSTGRES_PASSWORD:?set UFS_POSTGRES_PASSWORD}
+
+  ufs-minio:
+    ports: []
+    networks: [ufs-internal]
+
+  ufs-clamav:
+    ports: []
+    networks: [ufs-internal]
+
+  file-service:
+    ports: []
+    networks: [ufs-internal]
+    environment:
+      UFS_INTERNAL_AUTH_KEY: ${UFS_INTERNAL_AUTH_KEY:?set UFS_INTERNAL_AUTH_KEY}
+      UFS_DATABASE_URL: ${UFS_DATABASE_URL:?set UFS_DATABASE_URL}
+      UFS_USE_ALEMBIC: "1"
+      UFS_OFFICE_NET_ISOLATE: "1"
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2G
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  file-service-worker:
+    networks: [ufs-internal]
+    environment:
+      UFS_INTERNAL_AUTH_KEY: ${UFS_INTERNAL_AUTH_KEY:?set UFS_INTERNAL_AUTH_KEY}
+      UFS_DATABASE_URL: ${UFS_DATABASE_URL:?set UFS_DATABASE_URL}
+      UFS_OFFICE_NET_ISOLATE: "1"
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 4G
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  ufs-gateway:
+    image: nginx:1.27-alpine
+    depends_on:
+      file-service:
+        condition: service_healthy
+    networks:
+      - ufs-internal
+      - ufs-edge
+    ports:
+      - "127.0.0.1:8090:8080"
+    volumes:
+      - ./deploy/ufs-gateway/nginx.conf:/etc/nginx/nginx.conf:ro
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE

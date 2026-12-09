@@ -25,6 +25,31 @@ def process_image(raw: bytes) -> ProcessorResult:
     image = Image.open(io.BytesIO(raw))
     image.thumbnail((4000, 4000))
     text = pytesseract.image_to_string(image, lang="rus+eng")
+    blocks = []
+    try:
+        data = pytesseract.image_to_data(image, lang="rus+eng", output_type=pytesseract.Output.DICT)
+        for i, word in enumerate(data.get("text") or []):
+            word = (word or "").strip()
+            if len(word) < 2:
+                continue
+            try:
+                conf = int(float(data["conf"][i]))
+            except (TypeError, ValueError):
+                conf = 0
+            blocks.append(
+                {
+                    "text": word,
+                    "confidence": conf,
+                    "left": data["left"][i],
+                    "top": data["top"][i],
+                    "width": data["width"][i],
+                    "height": data["height"][i],
+                }
+            )
+            if len(blocks) >= 500:
+                break
+    except Exception:
+        blocks = []
     amount = None
     m = re.search(r"(\d[\d\s.,]{2,})\s*(?:руб|₽|rub)?", text, re.I)
     if m:
@@ -35,7 +60,7 @@ def process_image(raw: bytes) -> ProcessorResult:
         "text": text[:20000],
         "confidence": "medium",
         "hints": {"amount": amount},
-        "blocks": [],
+        "blocks": blocks,
     }
     return ProcessorResult("ocr", meta, [])
 

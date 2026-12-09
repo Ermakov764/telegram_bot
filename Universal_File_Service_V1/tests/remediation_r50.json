@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-09T18:32:15.780955+00:00",
-  "commit": "0f20f15ca79b729098931a145926f4a1cbdc7069",
+  "generated_at": "2026-12-09T19:37:09.514091+00:00",
+  "commit": "3e2c07a0f37a5c0be7c4027eb9a8645725f1c066",
   "ufs_live": true,
   "strict": true,
   "summary": {
@@ -26,7 +26,7 @@
     {
       "id": "R03",
       "status": "passed",
-      "detail": "idempotency mismatch",
+      "detail": "20x concurrent complete",
       "layer": "integration"
     },
     {
@@ -74,8 +74,8 @@
     {
       "id": "R11",
       "status": "passed",
-      "detail": "fencing + staging",
-      "layer": "static"
+      "detail": "worker fencing",
+      "layer": "integration"
     },
     {
       "id": "R12",
@@ -200,13 +200,13 @@
     {
       "id": "R32",
       "status": "passed",
-      "detail": "backup_metadata jobs",
+      "detail": "backup_metadata + pg_restore rehearsal restore_ok=True",
       "layer": "integration"
     },
     {
       "id": "R33",
       "status": "passed",
-      "detail": "purge dry vs execute",
+      "detail": "purge + retention maintenance",
       "layer": "integration"
     },
     {
@@ -260,14 +260,14 @@
     {
       "id": "R42",
       "status": "passed",
-      "detail": "5 viewports admin",
+      "detail": "device matrix viewports",
       "layer": "ui"
     },
     {
       "id": "R43",
       "status": "passed",
-      "detail": "preview blob LRU",
-      "layer": "static"
+      "detail": "viewport memory surrogate",
+      "layer": "ui"
     },
     {
       "id": "R44",
@@ -284,19 +284,19 @@
     {
       "id": "R46",
       "status": "passed",
-      "detail": "health ready",
+      "detail": "compose restart",
       "layer": "integration"
     },
     {
       "id": "R47",
       "status": "passed",
-      "detail": "LibreOffice image",
+      "detail": "LibreOffice + firejail isolate",
       "layer": "static"
     },
     {
       "id": "R48",
       "status": "passed",
-      "detail": "all 25 mapped",
+      "detail": "all 25 mapped + UI parity",
       "layer": "crm"
     },
     {

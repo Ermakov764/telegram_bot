@@ -98,6 +98,13 @@ def _execute(job_id: uuid.UUID, owner: str, token: int) -> None:
         if not job or not lease_valid(job, owner, token):
             db.rollback()
             return
+        if job.payload_json.get("cancel_requested"):
+            job.state = "cancelled"
+            job.lease_owner = None
+            job.lease_until = None
+            db.add(job)
+            db.commit()
+            return
         try:
             handlers = {
                 "preview": run_preview_job,

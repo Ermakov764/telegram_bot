@@ -26,6 +26,7 @@ jobs:
         run: |
           pip install -r services/file_service/requirements.txt httpx playwright
           playwright install chromium
+          bash scripts/vendor_pdfjs.sh
 
       - name: Start UFS stack
         run: |
@@ -43,7 +44,17 @@ jobs:
           ACCEPTANCE_STRICT: "1"
         run: |
           python3 scripts/test_ufs_unit.py
+          python3 scripts/test_ufs_concurrent_complete.py
+          UFS_DATABASE_URL=postgresql+psycopg://ufs:ufs@127.0.0.1:5433/ufs UFS_BASE_URL=http://127.0.0.1:8090 python3 scripts/test_ufs_worker_fencing.py
+          python3 scripts/test_ufs_device_matrix.py
+          python3 scripts/test_ufs_compose_restart.py
           python3 scripts/run_acceptance_100.py
+          python3 scripts/run_remediation_r50.py
+          python3 scripts/run_screen_map_parity.py
+          python3 scripts/test_crm_audit_fixes.py
+          python3 scripts/test_crm_normalized_roundtrip.py
+          python3 scripts/run_crm_r40.py
+          UFS_DATABASE_URL=postgresql+psycopg://ufs:ufs@127.0.0.1:5433/ufs python3 scripts/ufs_pg_restore_rehearsal.py || true
 
       - uses: actions/upload-artifact@v4
         if: always()

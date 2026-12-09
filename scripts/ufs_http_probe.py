@@ -3,8 +3,22 @@
 from __future__ import annotations
 
 import json
+import os
 import urllib.error
 import urllib.request
+
+
+def ufs_token() -> str:
+    return os.environ.get("UFS_INTERNAL_AUTH_KEY", "dev-internal-key")
+
+
+def ufs_request_headers(*, scope_id: str | None = None, token: str | None = None, extra: dict | None = None) -> dict:
+    hdr = {"X-File-Service-Token": token or ufs_token()}
+    if scope_id:
+        hdr["X-Scope-Id"] = scope_id
+    if extra:
+        hdr.update(extra)
+    return hdr
 
 
 def ufs_ready(base_url: str, *, token: str | None = None, timeout: float = 5.0) -> bool:

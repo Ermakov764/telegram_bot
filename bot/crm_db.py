@@ -1,0 +1,274 @@
+"""Optional PostgreSQL persistence for CRM outbox and command journal (CRM-06/08)."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING
+
+from bot.config import settings
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
+log = logging.getLogger(__name__)
+
+try:
+    from sqlalchemy import JSON, DateTime, Integer, String, Text, create_engine, select
+    from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+except ImportError:  # pragma: no cover - optional until CRM_DATABASE_URL is used
+    JSON = DateTime = Integer = String = Text = create_engine = select = None  # type: ignore
+    DeclarativeBase = Mapped = mapped_column = sessionmaker = None  # type: ignore
+
+
+if DeclarativeBase is not None:
+
+    class Base(DeclarativeBase):
+        pass
+
+    class OutboxRow(Base):
+        __tablename__ = "crm_outbox_events"
+
+        id: Mapped[str] = mapped_column(String(64), primary_key=True)
+        application_id: Mapped[str] = mapped_column(String(80), index=True)
+        kind: Mapped[str] = mapped_column(String(32))
+        payload: Mapped[dict] = mapped_column(JSON)
+        status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+        attempts: Mapped[int] = mapped_column(Integer, default=0)
+        last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+        created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+        updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    class StoreSnapshotRow(Base):
+        __tablename__ = "crm_store_snapshot"
+
+        id: Mapped[str] = mapped_column(String(32), primary_key=True)
+        payload: Mapped[dict] = mapped_column(JSON)
+        store_rev: Mapped[str | None] = mapped_column(Text, nullable=True)
+        updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    class ApplicationEntity(Base):
+        __tablename__ = "crm_applications"
+
+        id: Mapped[str] = mapped_column(String(80), primary_key=True)
+        customer_telegram_id: Mapped[int] = mapped_column(Integer, index=True)
+        status: Mapped[str] = mapped_column(String(32), index=True)
+        body: Mapped[dict] = mapped_column(JSON)
+        updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    class OrderEntity(Base):
+        __tablename__ = "crm_orders"
+
+        id: Mapped[str] = mapped_column(String(80), primary_key=True)
+        application_id: Mapped[str] = mapped_column(String(80), index=True)
+        status: Mapped[str] = mapped_column(String(32), index=True)
+        body: Mapped[dict] = mapped_column(JSON)
+        updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    class WorkTaskEntity(Base):
+        __tablename__ = "crm_work_tasks"
+
+        id: Mapped[str] = mapped_column(String(80), primary_key=True)
+        entity_id: Mapped[str] = mapped_column(String(80), index=True)
+        status: Mapped[str] = mapped_column(String(32), index=True)
+        body: Mapped[dict] = mapped_column(JSON)
+        updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    class StoreAuxRow(Base):
+        __tablename__ = "crm_store_aux"
+
+        key: Mapped[str] = mapped_column(String(64), primary_key=True)
+        payload: Mapped[dict] = mapped_column(JSON)
+        updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    class CommandJournalRow(Base):
+        __tablename__ = "crm_command_journal"
+
+        idempotency_key: Mapped[str] = mapped_column(String(100), primary_key=True)
+        application_id: Mapped[str] = mapped_column(String(80), index=True)
+        manager_id: Mapped[int] = mapped_column(Integer)
+        fingerprint: Mapped[str] = mapped_column(String(64))
+        command: Mapped[str] = mapped_column(String(80))
+        status: Mapped[str] = mapped_column(String(16), index=True)
+        error: Mapped[str | None] = mapped_column(Text, nullable=True)
+        created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+        updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+else:  # pragma: no cover
+
+    class Base:
+        metadata = None
+
+    OutboxRow = CommandJournalRow = StoreSnapshotRow = None  # type: ignore
+    ApplicationEntity = OrderEntity = WorkTaskEntity = StoreAuxRow = None  # type: ignore
+
+
+_engine = None
+_Session: sessionmaker[Session] | None = None
+
+
+def crm_pg_enabled() -> bool:
+    if not (settings.crm_database_url or "").strip():
+        return False
+    if create_engine is None:
+        log.error("CRM_DATABASE_URL is set but sqlalchemy/psycopg are not installed")
+        return False
+    return True
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def init_crm_db() -> None:
+    global _engine, _Session
+    url = (settings.crm_database_url or "").strip()
+    if not url:
+        return
+    if _engine is not None:
+        return
+    _engine = create_engine(url, pool_pre_ping=True, future=True)
+    Base.metadata.create_all(_engine)
+    _Session = sessionmaker(_engine, expire_on_commit=False, future=True)
+    log.info("CRM PostgreSQL enabled")
+
+
+def session() -> Session:
+    if _Session is None:
+        raise RuntimeError("CRM database is not configured")
+    return _Session()
+
+
+def enqueue_outbox(application_id: str, event: dict) -> None:
+    if not crm_pg_enabled():
+        return
+    init_crm_db()
+    now = _utcnow()
+    event_id = str(event.get("id") or "")
+    if not event_id:
+        return
+    with session() as db:
+        row = db.get(OutboxRow, event_id)
+        if row:
+            return
+        db.add(
+            OutboxRow(
+                id=event_id,
+                application_id=application_id,
+                kind=str(event.get("kind") or "text"),
+                payload=dict(event),
+                status="pending" if event.get("pending", True) else "completed",
+                attempts=0,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.commit()
+
+
+def mark_outbox(application_id: str, event_id: str, *, status: str, error: str | None = None) -> None:
+    if not crm_pg_enabled():
+        return
+    init_crm_db()
+    with session() as db:
+        row = db.get(OutboxRow, event_id)
+        if not row or row.application_id != application_id:
+            return
+        row.status = status
+        row.updated_at = _utcnow()
+        if error:
+            row.last_error = error[:2000]
+            row.attempts = int(row.attempts or 0) + 1
+        db.commit()
+
+
+def pending_outbox_ids(application_id: str) -> set[str]:
+    if not crm_pg_enabled():
+        return set()
+    init_crm_db()
+    with session() as db:
+        rows = db.scalars(
+            select(OutboxRow.id).where(
+                OutboxRow.application_id == application_id,
+                OutboxRow.status == "pending",
+            )
+        ).all()
+        return set(rows)
+
+
+def upsert_command_journal(
+    *,
+    application_id: str,
+    idempotency_key: str,
+    manager_id: int,
+    fingerprint: str,
+    command: str,
+    status: str,
+    error: str | None = None,
+) -> None:
+    if not crm_pg_enabled():
+        return
+    init_crm_db()
+    now = _utcnow()
+    with session() as db:
+        row = db.get(CommandJournalRow, idempotency_key)
+        if row is None:
+            row = CommandJournalRow(
+                idempotency_key=idempotency_key,
+                application_id=application_id,
+                manager_id=manager_id,
+                fingerprint=fingerprint,
+                command=command,
+                status=status,
+                error=(error or "")[:2000] or None,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(row)
+        else:
+            row.status = status
+            row.error = (error or "")[:2000] or None
+            row.updated_at = now
+        db.commit()
+
+
+def load_command_journal(idempotency_key: str) -> dict | None:
+    if not crm_pg_enabled():
+        return None
+    init_crm_db()
+    with session() as db:
+        row = db.get(CommandJournalRow, idempotency_key)
+        if not row:
+            return None
+        return {
+            "manager_id": row.manager_id,
+            "fingerprint": row.fingerprint,
+            "status": row.status,
+            "error": row.error,
+            "command": row.command,
+            "application_id": row.application_id,
+        }
+
+
+def reconcile_outbox_from_pg(app) -> None:
+    """After restart: ensure memory outbox contains PG-pending events."""
+    if not crm_pg_enabled():
+        return
+    init_crm_db()
+    with session() as db:
+        rows = db.scalars(
+            select(OutboxRow).where(
+                OutboxRow.application_id == app.id,
+                OutboxRow.status == "pending",
+            )
+        ).all()
+        if not rows:
+            return
+        memory = app.manager_panel.setdefault("outbox", [])
+        known = {str(item.get("id")) for item in memory}
+        for row in rows:
+            if row.id in known:
+                continue
+            payload = dict(row.payload or {})
+            payload.setdefault("id", row.id)
+            payload["pending"] = True
+            memory.append(payload)

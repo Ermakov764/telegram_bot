@@ -11,12 +11,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-impress \
     fonts-dejavu-core \
     curl \
+    firejail \
+    postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
+COPY alembic ./alembic
+COPY alembic.ini .
 
 ENV PYTHONPATH=/app
 RUN useradd -m -u 10001 ufsapp && chown -R ufsapp:ufsapp /app

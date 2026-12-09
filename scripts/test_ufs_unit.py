@@ -24,6 +24,15 @@ def test_text():
     assert result.metadata.get("preview") == "hello"
 
 
+def test_spreadsheet_diff():
+    from app.processors.diff import process_spreadsheet
+
+    meta_a = {"sheets": [{"name": "S1", "rows": [["a", "1"]]}]}
+    meta_b = {"sheets": [{"name": "S1", "rows": [["a", "2"]]}]}
+    result = process_spreadsheet(meta_a, meta_b)
+    assert result.metadata.get("cell_changes")
+
+
 def test_csv_optional():
     try:
         from app.processors.spreadsheet import process as sheet_process
@@ -37,6 +46,7 @@ def test_csv_optional():
 def main():
     test_diff()
     test_text()
+    test_spreadsheet_diff()
     test_csv_optional()
     print("OK ufs unit")
 

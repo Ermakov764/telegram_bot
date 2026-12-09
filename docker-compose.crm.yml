@@ -1,0 +1,22 @@
+# CRM PostgreSQL: outbox, command journal, store snapshot + normalized entities.
+# Bot: CRM_DATABASE_URL=postgresql+psycopg://crm:crm@127.0.0.1:5434/crm
+#      CRM_USE_PG_STORE=1 CRM_NORMALIZED_STORE=1 CRM_STORE_PRIMARY=1
+services:
+  crm-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: crm
+      POSTGRES_PASSWORD: ${CRM_POSTGRES_PASSWORD:-crm}
+      POSTGRES_DB: crm
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - crm_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crm -d crm"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  crm_pg:

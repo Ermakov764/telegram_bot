@@ -165,7 +165,9 @@ async def quote(st, app, user, payload):
     st.push_customer_message(app.customer_telegram_id,
                              f"Согласована цена: {price} ₽. К оплате сейчас {app.amount_due()} ₽.",
                              kind="quote", application_id=app.id)
-    app.manager_panel.setdefault("outbox", []).append({"id": uuid4().hex, "kind": "quote", "pending": True})
+    from bot.crm_outbox import append_manager_outbox
+
+    append_manager_outbox(app, kind="quote")
     st.save()
     await flush_outbox(st, app)
 
@@ -207,33 +209,29 @@ async def _flush_outbox(st, app, bot=None):
                 await _with_bot(send)
             else:
                 await send(bot)
-        except Exception:
+        except Exception as exc:
             import logging
+            from bot.crm_outbox import outbox_delivery_failed
+
             logging.getLogger(__name__).exception("Manager panel notification pending for %s", app.id)
+            outbox_delivery_failed(app, event, str(exc))
             continue
-        event["pending"] = False
+        from bot.crm_outbox import outbox_delivery_finished
+
+        outbox_delivery_finished(app, event)
         st.save()
 
 
 async def payment_verify(st, app, user, payload):
-    validate_manager_payment_confirm(app, payload)
-    from bot.webapp_api import _with_bot
-    from bot.webapp_manager_actions import confirm_payment
-    async def run(bot):
-        updated, error = await confirm_payment(bot, app, manager_id=user.telegram_id)
-        require(updated, error or "Подтверждение оплаты недоступно", 409)
-    await _with_bot(run)
+    from bot.manager_finance_service import verify_manager_payment
+
+    await verify_manager_payment(st, app, user, payload)
 
 
 async def payment_reject(st, app, user, payload):
-    require(payload.get("receiptVersion") == app.payment_receipt_version and bool(app.payment_receipt_version), "Чек изменился. Откройте актуальную карточку", 409)
-    reason = text_value(payload, "reason", "причину отклонения", limit=500)
-    from bot.webapp_api import _with_bot
-    from bot.webapp_manager_actions import reject_payment
-    async def run(bot):
-        updated, error = await reject_payment(bot, app, manager_id=user.telegram_id, note=reason)
-        require(updated, error or "Отклонение оплаты недоступно", 409)
-    await _with_bot(run)
+    from bot.manager_finance_service import reject_manager_payment
+
+    await reject_manager_payment(st, app, user, payload)
 
 
 async def material_update(st, app, user, payload):
@@ -277,7 +275,14 @@ async def material_update(st, app, user, payload):
 
     bump_entity_version(app.manager_panel, "materials")
     if values.get("status") == "excluded":
-        app.manager_panel.setdefault("outbox", []).append({"id": uuid4().hex, "kind": "text", "recipient": app.customer_telegram_id, "text": f'Материал «{catalog[file_id]["name"]}» по заявке {app.id[:8]} отклонён. {item["rejectReason"]}', "pending": True})
+        from bot.crm_outbox import append_manager_outbox
+
+        append_manager_outbox(
+            app,
+            kind="text",
+            recipient=app.customer_telegram_id,
+            text=f'Материал «{catalog[file_id]["name"]}» по заявке {app.id[:8]} отклонён. {item["rejectReason"]}',
+        )
         st.save()
         await flush_outbox(st, app)
 
@@ -416,14 +421,23 @@ async def send_material_link(st, app, user, payload):
     token = app.manager_panel.get("share_token")
     require(token and app.manager_panel.get("share_expires_at", "") > utc_now_iso(), "Сначала создайте действующую ссылку", 409)
     url = settings.webapp_public_url.rstrip("/") + "/materials/" + token
-    app.manager_panel.setdefault("outbox", []).append({"id": uuid4().hex, "kind": "text", "recipient": app.customer_telegram_id, "text": f"Материалы к заявке {app.id[:8]} можно загрузить здесь\n{url}", "pending": True})
+    from bot.crm_outbox import append_manager_outbox
+
+    append_manager_outbox(
+        app,
+        kind="text",
+        recipient=app.customer_telegram_id,
+        text=f"Материалы к заявке {app.id[:8]} можно загрузить здесь\n{url}",
+    )
     st.save()
     await flush_outbox(st, app)
 
 
 async def payment_resend(st, app, user, payload):
     require(app.status == "awaiting_payment" and not st.has_open_payment_verify(app.id), "Счёт сейчас недоступен", 409)
-    app.manager_panel.setdefault("outbox", []).append({"id": uuid4().hex, "kind": "quote", "pending": True})
+    from bot.crm_outbox import append_manager_outbox
+
+    append_manager_outbox(app, kind="quote")
     st.save()
     await flush_outbox(st, app)
 

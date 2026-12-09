@@ -1,5 +1,6 @@
 import logging
 
+from fastapi import HTTPException
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
@@ -633,57 +634,37 @@ async def payment_confirm_cb(callback: CallbackQuery) -> None:
     if not app:
         await callback.answer("Не найдено", show_alert=True)
         return
-    if app.payment_stages and (len(callback.data.split(":")) != 4 or callback.data.split(":")[3] != app.payment_receipt_version):
-        await callback.answer("Чек изменился. Откройте актуальную карточку оплаты.", show_alert=True)
-        return
+    parts = callback.data.split(":")
+    if app.payment_receipt_version:
+        version = parts[3] if len(parts) > 3 else ""
+        if version != app.payment_receipt_version:
+            await callback.answer("Чек изменился. Откройте актуальную карточку оплаты.", show_alert=True)
+            return
     ok, tip = store.manager_may_act_on_application(app.id, callback.from_user.id)
     if not ok:
         await callback.answer(tip, show_alert=True)
         return
-    app, err = store.confirm_payment(app.id)
+    from bot.app_locks import application_lock
+    from bot.manager_finance_service import payment_payload_for_telegram_confirm, verify_manager_payment
+
+    class _Actor:
+        telegram_id = callback.from_user.id
+
+    try:
+        async with application_lock(app.id):
+            app = store.find_by_id_prefix(prefix)
+            if not app:
+                await callback.answer("Не найдено", show_alert=True)
+                return
+            await verify_manager_payment(store, app, _Actor(), payment_payload_for_telegram_confirm(app))
+    except HTTPException as exc:
+        await callback.answer(str(exc.detail), show_alert=True)
+        return
+    app = store.find_by_id_prefix(prefix)
     if not app:
-        msgs = {
-            "NOT_FOUND": "Заявка не найдена",
-            "BAD_STATUS": "Сейчас нельзя подтвердить оплату",
-            "NO_TASK": "Нет ожидающей проверки оплаты",
-            "NO_RECEIPT": "Клиент не приложил чек",
-        }
-        await callback.answer(msgs.get(err or "", "Ошибка"), show_alert=True)
+        await callback.answer("Не найдено", show_alert=True)
         return
     mid = callback.from_user.id
-    line = "Оплата подтверждена — заявка в работе."
-    store.log_manager_out(
-        app.id,
-        f"Менеджер: {line}",
-        customer_telegram_id=app.customer_telegram_id,
-        manager_telegram_id=mid,
-        kind="payment_ok",
-    )
-    from bot.customer_notify import notify_customer_manager_reply
-
-    await notify_customer_manager_reply(
-        callback.bot,
-        app,
-        kind="message",
-        hint=line,
-        manager_id=mid,
-    )
-    await send_to_forum(
-        callback.bot,
-        app,
-        f"✅ <b>Оплата подтверждена</b> · статус: {status_label(app.status)}",
-    )
-    order = store.order_for_application(app.id)
-    if order:
-        from bot.executor_offers import notify_pending_offers
-
-        pending = [
-            o
-            for o in store.executor_offers
-            if o.get("order_id") == order.id and o.get("status") == "pending"
-        ]
-        if pending:
-            await notify_pending_offers(callback.bot, pending)
     await callback.answer("Оплата подтверждена")
     refreshed = await _refresh_payment_action_message(
         callback,
@@ -708,34 +689,44 @@ async def payment_reject_cb(callback: CallbackQuery) -> None:
     if not app:
         await callback.answer("Не найдено", show_alert=True)
         return
-    if app.payment_stages and (len(callback.data.split(":")) != 4 or callback.data.split(":")[3] != app.payment_receipt_version):
-        await callback.answer("Чек изменился. Откройте актуальную карточку оплаты.", show_alert=True)
-        return
+    parts = callback.data.split(":")
+    if app.payment_receipt_version:
+        version = parts[3] if len(parts) > 3 else ""
+        if version != app.payment_receipt_version:
+            await callback.answer("Чек изменился. Откройте актуальную карточку оплаты.", show_alert=True)
+            return
     ok, tip = store.manager_may_act_on_application(app.id, callback.from_user.id)
     if not ok:
         await callback.answer(tip, show_alert=True)
         return
-    app, err = store.reject_payment(app.id, manager_id=callback.from_user.id)
-    if not app:
-        msgs = {
-            "NOT_FOUND": "Заявка не найдена",
-            "BAD_STATUS": "Сейчас нельзя отклонить",
-            "NO_TASK": "Нет ожидающей проверки оплаты",
-        }
-        await callback.answer(msgs.get(err or "", "Ошибка"), show_alert=True)
-        return
-    await send_to_forum(
-        callback.bot,
-        app,
-        f"⚠️ <b>Оплата не подтверждена</b> · статус: {status_label(app.status)}",
-    )
-    from bot.payment_reject_followup import after_payment_rejected
+    from bot.app_locks import application_lock
+    from bot.manager_finance_service import reject_manager_payment
 
-    await after_payment_rejected(
-        callback.bot,
-        app,
-        manager_id=callback.from_user.id,  # type: ignore[arg-type]
-    )
+    class _Actor:
+        telegram_id = callback.from_user.id
+
+    try:
+        async with application_lock(app.id):
+            app = store.find_by_id_prefix(prefix)
+            if not app:
+                await callback.answer("Не найдено", show_alert=True)
+                return
+            await reject_manager_payment(
+                store,
+                app,
+                _Actor(),
+                {
+                    "receiptVersion": app.payment_receipt_version,
+                    "reason": "Оплата не подтверждена менеджером",
+                },
+            )
+    except HTTPException as exc:
+        await callback.answer(str(exc.detail), show_alert=True)
+        return
+    app = store.find_by_id_prefix(prefix)
+    if not app:
+        await callback.answer("Не найдено", show_alert=True)
+        return
     await callback.answer("Клиент уведомлён")
     refreshed = await _refresh_payment_action_message(
         callback,

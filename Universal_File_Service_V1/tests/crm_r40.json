@@ -1,0 +1,95 @@
+{
+  "checks": [
+    {
+      "id": "R01",
+      "status": "passed",
+      "note": "incremental chat render",
+      "layer": "static"
+    },
+    {
+      "id": "R02",
+      "status": "passed",
+      "note": "conversation API client",
+      "layer": "static"
+    },
+    {
+      "id": "R03",
+      "status": "passed",
+      "note": "navigation stack",
+      "layer": "static"
+    },
+    {
+      "id": "R04",
+      "status": "passed",
+      "note": "command status endpoint",
+      "layer": "static"
+    },
+    {
+      "id": "R05",
+      "status": "passed",
+      "note": "stale HTTP guard",
+      "layer": "static"
+    },
+    {
+      "id": "R06",
+      "status": "passed",
+      "note": "new message jump",
+      "layer": "static"
+    },
+    {
+      "id": "R07",
+      "status": "passed",
+      "note": "quote draft queue + flush",
+      "layer": "static"
+    },
+    {
+      "id": "R08",
+      "status": "passed",
+      "note": "lite bootstrap projection",
+      "layer": "static"
+    },
+    {
+      "id": "R09",
+      "status": "passed",
+      "note": "finance service",
+      "layer": "static"
+    },
+    {
+      "id": "R10",
+      "status": "passed",
+      "note": "unified delivery",
+      "layer": "static"
+    },
+    {
+      "id": "R11",
+      "status": "passed",
+      "note": "outbox mirror module",
+      "layer": "static"
+    },
+    {
+      "id": "R12",
+      "status": "passed",
+      "note": "dialog z-index back",
+      "layer": "static"
+    },
+    {
+      "id": "R13",
+      "status": "passed",
+      "note": "502 command reconcile",
+      "layer": "static"
+    },
+    {
+      "id": "R14",
+      "status": "passed",
+      "note": "payment reject contract",
+      "layer": "static"
+    },
+    {
+      "id": "R15",
+      "status": "passed",
+      "note": "test_crm_audit_fixes: ok",
+      "layer": "unit"
+    }
+  ],
+  "failed": 0
+}

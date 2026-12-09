@@ -57,11 +57,15 @@ def validate_delivery_catalog_ids(
 
 def validate_legacy_delivery_indices(submission: dict, indices: list[int]) -> None:
     files = submission.get("files") or []
+    reviews = submission.get("file_reviews") or {}
     for index in indices:
         if index < 0 or index >= len(files):
             raise HTTPException(400, "Файл не найден")
-        review = submission.get("file_reviews", {}).get(str(index), {"state": "approved"})
-        if review.get("state") != "approved":
+        if reviews:
+            review = reviews.get(str(index), {"state": "new"})
+            if review.get("state") != "approved":
+                raise HTTPException(409, "Выдать можно только одобренные файлы результата")
+        elif submission.get("status") != "accepted":
             raise HTTPException(409, "Выдать можно только одобренные файлы результата")
 
 
