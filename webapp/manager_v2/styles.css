@@ -3462,6 +3462,36 @@ main.chat-mode .chat-shell {
 .chat-compose .file-stack {
   max-height: 142px;
   overflow: auto;
+  margin: 0 0 8px;
+}
+.file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.chat-compose .recipient {
+  padding-bottom: 6px;
+}
+.chat-compose .file {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+}
+.chat-compose .file > span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.chat-compose .file-actions button {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.chat-compose .file-actions [data-remove-file] {
+  width: 36px;
+  padding: 6px;
 }
 .chat-compose .attachment-card {
   padding: 6px;

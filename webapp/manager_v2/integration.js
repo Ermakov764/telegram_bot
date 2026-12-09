@@ -40,7 +40,10 @@ function panelPainted() {
 
 function revealPanel() {
   serverApi.applyDesktopViewport?.();
-  serverApi.applyTelegramChrome?.();
+  serverApi.syncTelegramTheme?.();
+  serverApi.maximizeWebApp?.();
+  window.ManagerViewport?.sync?.();
+  window.ManagerViewport?.syncBackButton?.();
   if (panelPainted()) finishBoot();
   else finishBoot("Не удалось отрисовать панель. Обновите окно.");
 }
@@ -525,17 +528,41 @@ window.addEventListener("change", async event => {
 $("reloadSnapshot").onclick = () => connectManagerFrontend();
 render();
 void connectManagerFrontend();
+let pollFailures = 0;
+let pollTimer = null;
+
 async function pollPanelFeed() {
-  if (!serverConnected || document.hidden) return;
+  if (document.hidden) {
+    schedulePoll(5000);
+    return;
+  }
   try {
+    if (!serverConnected) {
+      await connectManagerFrontend({ background: true });
+      pollFailures = 0;
+      schedulePoll(5000);
+      return;
+    }
     const feed = await serverApi.events(panelSequence);
     panelSequence = feed.sequence ?? panelSequence;
     if (feed.refresh) await connectManagerFrontend({ background: true });
+    pollFailures = 0;
+    schedulePoll(5000);
   } catch {
-    /* ignore background feed errors */
+    pollFailures += 1;
+    serverConnected = false;
+    setConnection("Связь прервана. Повторное подключение…", true);
+    const wait = Math.min(60000, 5000 * 2 ** Math.min(pollFailures, 4));
+    schedulePoll(wait);
   }
 }
-setInterval(() => { if (!document.hidden) void pollPanelFeed(); }, 5000);
+
+function schedulePoll(ms) {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(() => void pollPanelFeed(), ms);
+}
+
+schedulePoll(5000);
 setInterval(() => { if (!document.hidden) refreshDeadlines(); }, 60000);
 
 const cancelQuoteDialog = $("cancel").onclick;

@@ -153,7 +153,7 @@ fileStack = function (ids, removable = false) {
   return `<div class="file-stack">${ids.map(id => {
     const item = fileRegistry.get(id);
     if (!item) return "";
-    return `<div class="file"><span>${esc(item.name)} <small>${fileSize(item.size)}</small></span><button type="button" class="secondary" data-preview-file="${esc(id)}">Посмотреть</button><button type="button" class="secondary" data-download-file="${esc(id)}">Скачать</button>${removable ? `<button type="button" class="secondary" data-remove-file="${esc(id)}" aria-label="Убрать файл">×</button>` : ""}</div>`;
+    return `<div class="file"><span>${esc(item.name)} <small>${fileSize(item.size)}</small></span><div class="file-actions"><button type="button" class="secondary" data-preview-file="${esc(id)}">Посмотреть</button><button type="button" class="secondary" data-download-file="${esc(id)}">Скачать</button>${removable ? `<button type="button" class="secondary" data-remove-file="${esc(id)}" aria-label="Убрать файл">×</button>` : ""}</div></div>`;
   }).join("")}</div>`;
 };
 
