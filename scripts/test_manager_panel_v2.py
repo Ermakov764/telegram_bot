@@ -132,6 +132,7 @@ async def main():
             assert order.status == 'reassignment_pending'
             from bot.manager_stage_specs import stage_spec_callback
             stage = application.payment_stages[1]
+            old_message = st.add_executor_message(order.id, 'executor', 3, 'Сообщение прошлого исполнителя')
             callback = SimpleNamespace(data=f"stagespec:{application.id[:8]}:1:{stage['spec_version']}:reject", from_user=SimpleNamespace(id=3), answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()), bot=bot)
             await stage_spec_callback(callback)
             assert stage['revision_state'] == 'search'
@@ -141,6 +142,14 @@ async def main():
             await stage_spec_callback(callback)
             assert stage['revision_state'] == 'accepted' and order.status == 'in_progress'
             assert order.executor_telegram_id == 5
+            new_message = st.add_executor_message(order.id, 'executor', 5, 'Сообщение нового исполнителя')
+            panel = (await client.get('/api/manager/bootstrap')).json()
+            chat = panel['messages'][f'{application.id}|executor']
+            assert any(item.get('msgId') == new_message['id'] for item in chat)
+            assert all(item.get('msgId') != old_message['id'] for item in chat)
+            response = await command('message.send', {'role':'executor', 'text':'Ответ', 'replyToMsgId':new_message['id']}, 'executor-reply')
+            assert response.status_code == 200, response.text
+            assert response.json()['messages'][f'{application.id}|executor'][-1]['replyToMsgId'] == new_message['id']
 
             link = await command('materials.create_link', {}, 'link')
             assert link.status_code == 200, link.text

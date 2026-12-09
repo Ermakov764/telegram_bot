@@ -191,6 +191,8 @@ def chat_message_rows(st, app, order, catalog: dict[str, dict]) -> dict[str, lis
                         item["file"] = record.get("file_name") or "Вложение"
                 if record.get("msg_id"):
                     item["msgId"] = record["msg_id"]
+                if record.get("reply_to_msg_id"):
+                    item["replyToMsgId"] = record["reply_to_msg_id"]
                 rows_out.append(item)
             out[role] = rows_out
             continue
@@ -198,7 +200,8 @@ def chat_message_rows(st, app, order, catalog: dict[str, dict]) -> dict[str, lis
             out[role] = []
             continue
         rows_out = []
-        for record in st.executor_conversation(order.id)[-150:]:
+        records = st.executor_conversation_for(order.id, order.executor_telegram_id) if order.executor_telegram_id else []
+        for record in records[-150:]:
             item = {
                 "text": record.get("text", ""),
                 "me": record.get("sender") == "manager",
@@ -215,6 +218,8 @@ def chat_message_rows(st, app, order, catalog: dict[str, dict]) -> dict[str, lis
                     item["file"] = attachment.get("name") or "Файл"
             if record.get("id"):
                 item["msgId"] = record["id"]
+            if record.get("reply_to_msg_id"):
+                item["replyToMsgId"] = record["reply_to_msg_id"]
             rows_out.append(item)
         out[role] = rows_out
     return out
@@ -327,7 +332,7 @@ def bootstrap(st: MemoryStore, manager_id: int) -> dict:
         order = st.order_for_application(app.id)
         read_at = app.manager_panel.get("read_at", {}).get(str(manager_id), {}).get("customer", "")
         customer_unread = sum(message.get("at", "") > read_at for message in st.client_messages_for_app(app.id)) if assigned == manager_id else 0
-        executor_unread = sum(1 for message in st.executor_conversation(order.id) if message.get("sender") == "executor" and not message.get("manager_read")) if order and assigned == manager_id else 0
+        executor_unread = sum(1 for message in st.executor_conversation_for(order.id, order.executor_telegram_id) if message.get("sender") == "executor" and not message.get("manager_read")) if order and order.executor_telegram_id and assigned == manager_id else 0
         if app.manager_panel.get("unread", {}).get(str(manager_id)):
             customer_unread = max(1, customer_unread)
         row["unread"] = customer_unread + executor_unread

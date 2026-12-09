@@ -2954,6 +2954,7 @@ function registerFiles(files) {
       name: safeName228(f.name),
       size: f.size,
       type: String(f.type || "").toLowerCase(),
+      file: f,
       blob,
       url: URL.createObjectURL(blob),
     });

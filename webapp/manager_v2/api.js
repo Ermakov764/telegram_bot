@@ -173,7 +173,7 @@
     preview: (id) => request(`/api/manager/files/${encodeURIComponent(id)}/preview`),
     archive: (id, fileIds) => request(`/api/manager/requests/${encodeURIComponent(id)}/archive`, {method:"POST", body:{file_ids:fileIds}, blob:true}),
     events: (since = 0) => request(`/api/manager/events?since=${since}`),
-    sendCustomerChat: (appId, { text = "", files = [], caption = "" } = {}) => {
+    sendCustomerChat: (appId, { text = "", files = [], caption = "", replyToMsgId = "" } = {}) => {
       const path = files.length > 1
         ? `/api/manager/applications/${encodeURIComponent(appId)}/messages/files`
         : files.length === 1
@@ -184,14 +184,16 @@
       if (files.length === 1) body.append("file", files[0], files[0].name);
       else for (const file of files) body.append("files", file, file.name);
       if (caption) body.append("caption", caption);
+      if (replyToMsgId) body.append("reply_to_msg_id", replyToMsgId);
       body.append("group", files.length > 1 ? "1" : "0");
       return request(path, { method: "POST", body });
     },
-    sendExecutorChat: (orderId, { text = "", files = [], caption = "" } = {}) => {
+    sendExecutorChat: (orderId, { text = "", files = [], caption = "", replyToMsgId = "", batchId = "" } = {}) => {
       if (!files.length) {
         return request(`/api/manager/orders/${encodeURIComponent(orderId)}/executor-chat`, { method: "POST", body: { text } });
       }
       const body = new FormData();
+      if (replyToMsgId) body.append("reply_to_msg_id", replyToMsgId);
       if (files.length === 1) {
         body.append("file", files[0], files[0].name);
         if (caption) body.append("caption", caption);
@@ -199,7 +201,7 @@
       }
       for (const file of files) body.append("files", file, file.name);
       if (caption) body.append("caption", caption);
-      body.append("idempotency_key", crypto.randomUUID());
+      body.append("idempotency_key", batchId || crypto.randomUUID());
       return request(`/api/manager/orders/${encodeURIComponent(orderId)}/executor-chat/files`, { method: "POST", body });
     },
   });

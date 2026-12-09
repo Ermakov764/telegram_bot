@@ -294,7 +294,7 @@ async def message_send(st, app, user, payload):
     require(order.executor_telegram_id, "Исполнитель ещё не назначен", 409)
     if order.status in st._TERMINAL_ORDER_STATUSES:
         raise HTTPException(409, "Заказ закрыт")
-    conversation = st.executor_conversation(order.id)
+    conversation = st.executor_conversation_for(order.id, order.executor_telegram_id)
     if reply_to and not any(row.get("id") == reply_to for row in conversation):
         reply_to = None
     row = st.add_executor_message(order.id, "manager", user.telegram_id, text, reply_to_msg_id=reply_to)
@@ -313,8 +313,8 @@ async def conversation_read(st, app, user, payload):
     app.manager_panel.setdefault("read_at", {}).setdefault(str(user.telegram_id), {})[role] = utc_now_iso()
     app.manager_panel.setdefault("unread", {}).pop(str(user.telegram_id), None)
     order = st.order_for_application(app.id)
-    if role == "executor" and order:
-        for row in st.executor_conversation(order.id):
+    if role == "executor" and order and order.executor_telegram_id:
+        for row in st.executor_conversation_for(order.id, order.executor_telegram_id):
             row["manager_read"] = True
 
 

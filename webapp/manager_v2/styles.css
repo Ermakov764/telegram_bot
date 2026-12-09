@@ -4866,3 +4866,7 @@ body.server-offline .shell .foot { pointer-events:auto; opacity:1; filter:none; 
 .manager-sheet-preview table { border-collapse:collapse; font-size:13px; }
 .manager-sheet-preview th, .manager-sheet-preview td { border:1px solid var(--line); padding:5px 8px; min-width:48px; }
 .manager-sheet-preview th { background:var(--bg); }
+.manager-chat-reply { display:flex; align-items:center; gap:8px; padding:8px; background:var(--soft); border-radius:8px; }
+.manager-chat-reply span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.manager-chat-reply button, .manager-chat-reply-button { min-height:30px; padding:4px 8px; font-size:12px; }
+.manager-chat-reply-quote { margin:0 0 6px; padding-left:8px; border-left:3px solid var(--blue); color:var(--sub); }

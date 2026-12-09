@@ -9,6 +9,17 @@ let panelSequence = 0;
 const commandIds = new Map();
 const uploadIds = new Map();
 const nativeRenderChat = renderChat;
+const chatReplies = {};
+const chatBatchIds = {};
+let loadedDraftManager = null;
+let savedDraftAssignments = {};
+
+function saveChatDrafts() {
+  try {
+    const assignments = Object.fromEntries(rows.map(row => [row.id, row.conversationId || ""]));
+    localStorage.setItem(`manager-chat-drafts-${managerId}`, JSON.stringify({values:drafts, assignments}));
+  } catch { /* The chat remains usable when storage is unavailable. */ }
+}
 
 function finishBoot(message = "") {
   if (message) setConnection(message, true);
@@ -72,9 +83,37 @@ function replaceValues(target, values = {}) {
 function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
   if (!Array.isArray(snapshot.rows) || !snapshot.manager?.id) throw new Error("Некорректный ответ сервера");
   managerId = snapshot.manager.id;
+  if (loadedDraftManager !== managerId) {
+    for (const key of Object.keys(drafts)) delete drafts[key];
+    try {
+      const saved = JSON.parse(localStorage.getItem(`manager-chat-drafts-${managerId}`) || "{}");
+      Object.assign(drafts, saved.values || {});
+      savedDraftAssignments = saved.assignments || {};
+    }
+    catch { /* An invalid or unavailable local cache is ignored. */ }
+    loadedDraftManager = managerId;
+  }
   replaceValues(managers, Object.fromEntries([snapshot.manager, ...(snapshot.managers || [])].map(item => [item.id, item.name])));
   const existing = new Map(rows.map(row => [row.id, row]));
-  rows = snapshot.rows.map(row => Object.assign(existing.get(row.id) || {}, row));
+  const previouslyOwned = rows.filter(row => row.owner).map(row => row.id);
+  rows = snapshot.rows.map(row => {
+    const previous = existing.get(row.id);
+    if (previous && previous.conversationId !== row.conversationId) {
+      const key = chatKey(previous, "executor");
+      delete drafts[key];
+      delete attachments[key];
+      delete chatReplies[key];
+      delete chatBatchIds[key];
+      saveChatDrafts();
+    }
+    return Object.assign(previous || {}, row);
+  });
+  for (const row of rows) {
+    if (Object.hasOwn(savedDraftAssignments, row.id) && savedDraftAssignments[row.id] !== (row.conversationId || "")) {
+      delete drafts[chatKey(row, "executor")];
+    }
+  }
+  savedDraftAssignments = Object.fromEntries(rows.map(row => [row.id, row.conversationId || ""]));
   const priorChatKey = selected && tab === "chat" ? chatKey(rows.find(row => row.id === selected) || {id: selected}, chatRole) : "";
   const priorThread = $("thread");
   const keepScroll = priorThread && tab === "chat" ? priorThread.scrollHeight - priorThread.scrollTop - priorThread.clientHeight < 90 : false;
@@ -85,8 +124,25 @@ function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
   replaceValues(quoteDrafts, snapshot.quoteDrafts);
   reqMacros = snapshot.requisiteMacros || [];
   const accessibleIds = new Set(rows.filter(row => row.owner).map(row => row.id));
+  for (const id of previouslyOwned) {
+    if (accessibleIds.has(id)) continue;
+    const previous = existing.get(id);
+    for (const role of ["customer", "executor"]) {
+      const key = chatKey(previous, role);
+      for (const fileId of attachments[key] || []) {
+        const file = fileRegistry.get(fileId);
+        if (file?.url) URL.revokeObjectURL(file.url);
+        fileRegistry.delete(fileId);
+      }
+      delete drafts[key];
+      delete attachments[key];
+      delete chatReplies[key];
+      delete chatBatchIds[key];
+    }
+  }
+  saveChatDrafts();
   for (const [id, entry] of fileRegistry) {
-    if (!snapshot.files?.[id]) {
+    if (!snapshot.files?.[id] && !id.startsWith("file-")) {
       if (entry.url) URL.revokeObjectURL(entry.url);
       fileRegistry.delete(id);
     }
@@ -104,7 +160,7 @@ function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   }
   if (tab === "chat" && selected && rows.some(row => row.id === selected)) {
-    nativeRenderChat(rows.find(row => row.id === selected));
+    renderChat(rows.find(row => row.id === selected));
     if (keepScroll && priorChatKey === chatKey(rows.find(row => row.id === selected), chatRole)) {
       const thread = $("thread");
       if (thread) thread.scrollTop = thread.scrollHeight;
@@ -258,19 +314,73 @@ saveQuoteDraft = function (announce = false) {
 };
 
 renderChat = function (row) {
+  const role = roleName(row, chatRole) ? chatRole : "customer";
+  const wasUnread = unreadRole(row, role);
   nativeRenderChat(row);
   const noteInput = $("noteText");
   if (noteInput) noteInput.oninput = event => { noteDrafts[row.id] = event.target.value; };
-  if (serverConnected && unreadRole(row, chatRole)) void runServerCommand(row, "conversation.read", { role: chatRole });
+  const key = chatKey(row, role);
+  $("message")?.addEventListener("input", saveChatDrafts);
+  const messages = chatMessages(row, role);
+  const thread = $("thread");
+  thread?.querySelectorAll(".msg").forEach((element, index) => {
+    const message = messages[index];
+    if (!message?.msgId) return;
+    if (message.replyToMsgId) {
+      const original = messages.find(item => item.msgId === message.replyToMsgId);
+      const quote = document.createElement("blockquote");
+      quote.className = "manager-chat-reply-quote";
+      quote.textContent = original?.text || original?.file || "Вложение";
+      element.prepend(quote);
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "manager-chat-reply-button";
+    button.textContent = "Ответить";
+    button.onclick = () => {chatReplies[key] = message.msgId; renderChat(row); $("message")?.focus();};
+    element.append(button);
+  });
+  const replyId = chatReplies[key];
+  const composer = $("chatForm");
+  if (replyId && composer) {
+    const original = messages.find(item => item.msgId === replyId);
+    const reply = document.createElement("div");
+    reply.className = "manager-chat-reply";
+    const label = document.createElement("span");
+    label.textContent = `Ответ: ${original?.text || original?.file || "Вложение"}`;
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "×";
+    cancel.setAttribute("aria-label", "Отменить ответ");
+    cancel.onclick = () => {delete chatReplies[key]; renderChat(row);};
+    reply.append(label, cancel);
+    composer.before(reply);
+  }
+  if (serverConnected && wasUnread) void runServerCommand(row, "conversation.read", { role });
 };
 
 async function sendIntegratedChat(row) {
+  if (!row || requestBusy || !serverConnected) return false;
   const role = chatRole;
   const key = chatKey(row, role);
   const text = ($("message")?.value || "").trim();
   const localIds = attachments[key] || [];
   const files = localIds.map(id => fileRegistry.get(id)?.file).filter(Boolean);
+  const replyToMsgId = chatReplies[key] || "";
+  if (localIds.length !== files.length) {
+    toast("Не удалось прочитать вложения. Выберите их снова.");
+    return false;
+  }
   if (!text && !files.length) return false;
+  if (!files.length) {
+    const ok = await runServerCommand(row, "message.send", {role, text, replyToMsgId});
+    if (!ok) return false;
+    delete drafts[key];
+    saveChatDrafts();
+    delete chatReplies[key];
+    renderChat(row);
+    return true;
+  }
   requestBusy = true;
   document.body.classList.add("server-busy");
   try {
@@ -278,20 +388,24 @@ async function sendIntegratedChat(row) {
       const appId = row.applicationId || row.id;
       if (role === "executor") {
         if (!row.orderId) throw new Error("Исполнитель ещё не назначен");
-        await serverApi.sendExecutorChat(row.orderId, { text: files.length ? text : "", files, caption: text });
+        const identity = JSON.stringify([text, replyToMsgId, ...files.map(file => [file.name, file.size, file.lastModified])]);
+        const previousBatch = chatBatchIds[key];
+        const batchId = previousBatch?.identity === identity ? previousBatch.id : crypto.randomUUID();
+        chatBatchIds[key] = {identity, id:batchId};
+        await serverApi.sendExecutorChat(row.orderId, { files, caption: text, replyToMsgId, batchId });
       } else {
-        await serverApi.sendCustomerChat(appId, { text: files.length ? text : "", files, caption: text });
+        await serverApi.sendCustomerChat(appId, { files, caption: text, replyToMsgId });
       }
       const snapshot = await serverApi.bootstrap();
       applyServerSnapshot(snapshot, { renderPage: false });
-    } else {
-      const ok = await runServerCommand(row, "message.send", { role, text }, () => {});
-      if (!ok) return false;
     }
     delete drafts[key];
+    saveChatDrafts();
     delete attachments[key];
+    delete chatReplies[key];
+    delete chatBatchIds[key];
     if ($("message")) $("message").value = "";
-    nativeRenderChat(row);
+    renderChat(row);
     return true;
   } catch (error) {
     toast(error.message);
