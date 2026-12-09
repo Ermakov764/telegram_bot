@@ -6,8 +6,17 @@
   function show(data) {
     document.getElementById("title").textContent = `${data.number} · ${data.title}`;
     document.getElementById("list").replaceChildren(...data.files.map(file => {
-      const item = document.createElement("p");
-      item.textContent = `${file.name} — ${{new:"На проверке", accepted:"Одобрен", excluded:"Требует замены"}[file.status] || file.status}${file.reason ? ". " + file.reason : ""}`;
+      const item = document.createElement("div");
+      const label = document.createElement("p");
+      label.textContent = `${file.name} — ${{new:"На проверке", accepted:"Одобрен", excluded:"Требует замены"}[file.status] || file.status}${file.reason ? ". " + file.reason : ""}`;
+      item.append(label);
+      if (file.id) {
+        const link = document.createElement("a");
+        link.href = `/api/materials/${encodeURIComponent(token)}/files/${encodeURIComponent(file.id)}/download`;
+        link.textContent = "Скачать";
+        link.rel = "noopener";
+        item.append(link);
+      }
       return item;
     }));
   }

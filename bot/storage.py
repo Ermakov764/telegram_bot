@@ -99,6 +99,7 @@ class OrderDraft:
     review_delivery_token: str | None = None
     review_opened_token: str | None = None
     review_opened_indices: list[int] = field(default_factory=list)
+    review_opened_slots: list[int] = field(default_factory=list)
     revision_events: list[dict[str, Any]] = field(default_factory=list)
     executor_payout_kopecks: int | None = None
     disputes: list[dict[str, Any]] = field(default_factory=list)
@@ -1164,14 +1165,42 @@ class MemoryStore:
     def submissions_for_order(self, order_id: str) -> list[dict]:
         return [r for r in self.work_submissions if r.get("order_id") == order_id]
 
+    def _normalize_executor_submission_files(self, order_id: str, files: list[dict]) -> tuple[list[dict] | None, str | None]:
+        prior = self.submissions_for_order(order_id)
+        previous = prior[-1] if prior else None
+        normalized: list[dict] = []
+        for entry in files:
+            reuse_index = entry.get("reuseFromIndex")
+            if reuse_index is None:
+                if not entry.get("file_id"):
+                    return None, "Добавьте от 1 до 10 файлов"
+                normalized.append(entry)
+                continue
+            if not previous or not isinstance(reuse_index, int):
+                return None, "Повторное использование файла недоступно"
+            review = (previous.get("file_reviews") or {}).get(str(reuse_index), {})
+            if review.get("state") != "approved":
+                return None, "Можно повторно использовать только одобренные файлы"
+            source_files = previous.get("files") or []
+            if reuse_index < 0 or reuse_index >= len(source_files) or not source_files[reuse_index].get("file_id"):
+                return None, "Исходный файл недоступен"
+            copied = dict(source_files[reuse_index])
+            copied["reused_from_version"] = previous.get("version")
+            copied["reuseFromIndex"] = reuse_index
+            normalized.append(copied)
+        if not normalized or len(normalized) > 10:
+            return None, "Добавьте от 1 до 10 файлов"
+        return normalized, None
+
     def submit_executor_work(self, order_id: str, executor_id: int, files: list[dict], comment: str) -> tuple[dict | None, str | None]:
         order = self.orders.get(order_id)
         if not order or order.executor_telegram_id != executor_id:
             return None, "Заказ недоступен"
         if order.status != "in_progress":
             return None, "Работу можно отправить только по заказу в работе"
-        if not files or len(files) > 10 or any(not f.get("file_id") for f in files):
-            return None, "Добавьте от 1 до 10 файлов"
+        files, normalize_error = self._normalize_executor_submission_files(order_id, files)
+        if normalize_error:
+            return None, normalize_error
         row = {"id": uuid4().hex, "order_id": order_id, "executor_id": executor_id,
                "version": len(self.submissions_for_order(order_id)) + 1,
                "files": files, "comment": comment[:4000], "submitted_at": utc_now_iso(),

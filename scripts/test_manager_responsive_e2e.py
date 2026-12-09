@@ -4,41 +4,49 @@
 import asyncio
 import json
 import os
+import socket
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import httpx
+import uvicorn
 
 import bot.storage as storage
 from bot.config import settings
 
 
-async def fetch_shell() -> str:
-    with tempfile.TemporaryDirectory() as directory:
-        storage.DATA_DIR = Path(directory)
-        storage.DATA_FILE = storage.DATA_DIR / "store.json"
-        storage.store = storage.MemoryStore()
-        settings.webapp_dev_bypass = True
-        settings.manager_telegram_ids = "2"
-        settings.bot_token = "123456:test"
-        import bot.webapp_api as api
-
-        transport = httpx.ASGITransport(app=api.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            response = await client.get("/")
-            assert response.status_code == 200
-            return response.text
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
-def run_playwright(html: str) -> list:
+def configure_test_app():
+    directory = tempfile.mkdtemp()
+    storage.DATA_DIR = Path(directory)
+    storage.DATA_FILE = storage.DATA_DIR / "store.json"
+    storage.store = storage.MemoryStore()
+    settings.webapp_dev_bypass = True
+    settings.manager_telegram_ids = "2"
+    settings.bot_token = "123456:test"
+    storage.store.roles[2] = "manager"
+    import bot.webapp_api as api
+
+    return api.app
+
+
+def run_playwright(port: int) -> list:
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
-        return [{"case": "playwright", "result": "SKIP", "detail": "pip install playwright"}]
+        detail = "pip install playwright && playwright install chromium"
+        if os.environ.get("CI"):
+            raise SystemExit(f"playwright required in CI: {detail}")
+        return [{"case": "playwright", "result": "SKIP", "detail": detail}]
 
+    base = f"http://127.0.0.1:{port}/"
     results = []
     with sync_playwright() as p:
         browser = p.chromium.launch(
@@ -53,12 +61,12 @@ def run_playwright(html: str) -> list:
                 has_touch=w < 1280,
                 is_mobile=w < 768,
             )
-            page.set_default_timeout(15000)
+            page.set_default_timeout(20000)
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
             try:
-                page.goto("about:blank")
-                page.set_content(html)
+                page.goto(base, wait_until="networkidle")
+                page.wait_for_selector('[data-nav="tasks"]', timeout=20000)
                 widths = []
                 for section in ("tasks", "apps", "orders", "finance"):
                     page.locator(f'[data-nav="{section}"]').click(timeout=8000)
@@ -91,9 +99,25 @@ def run_playwright(html: str) -> list:
 
 
 async def main() -> None:
-    html = await fetch_shell()
-    results = run_playwright(html)
-    out = Path(__file__).resolve().parent.parent / "docs" / "responsive_ux_v29" / "tests" / "production_results.json"
+    app = configure_test_app()
+    port = _free_port()
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    serve_task = asyncio.create_task(server.serve())
+    await asyncio.sleep(0.4)
+    try:
+        results = await asyncio.to_thread(run_playwright, port)
+    finally:
+        server.should_exit = True
+        await serve_task
+
+    out = (
+        Path(__file__).resolve().parent.parent
+        / "docs"
+        / "responsive_ux_v29"
+        / "tests"
+        / "production_results.json"
+    )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(results, ensure_ascii=False, indent=2))
     failures = [r for r in results if r.get("result") == "FAIL"]

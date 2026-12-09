@@ -63,39 +63,53 @@ async def result_deliver(st, app, user, payload):
     require(not any(item.get("status") == "open" for item in order.disputes), "Выдача приостановлена на время спора", 409)
     ids = payload.get("fileIds")
     require(isinstance(ids, list) and 1 <= len(ids) <= 30 and len(set(ids)) == len(ids), "Выберите файлы для выдачи")
+    from bot.manager_delivery_service import manifest_record_file, validate_delivery_catalog_ids
+
     catalog = panel.file_catalog(st, app)
-    require(all(key in catalog for key in ids), "Файл недоступен", 404)
-    indices = []
-    for key in ids:
-        item = catalog[key]
-        if item["category"] == "result":
-            require(item.get("submission_id") == submission["id"], "Выберите файлы текущей версии")
-            review = submission.get("file_reviews", {}).get(str(item["index"]), {"state": "approved"})
-            require(review["state"] == "approved", "Выдать можно только одобренный результат")
-            indices.append(item["index"])
-        else:
-            approved_material = app.manager_panel.get("materials", {}).get(key, {}).get("status") == "accepted"
-            require(item["category"] == "delivery" or (item["category"] == "material" and approved_material), "Этот файл нельзя включить в результат")
-    require(indices, "Выберите хотя бы один одобренный файл исполнителя")
+    validate_delivery_catalog_ids(app, catalog, submission, ids, require_executor_indices=True)
     manifest = submission.get("delivery")
     if manifest:
         require(manifest["ids"] == ids, "Продолжите доставку сохранённого комплекта", 409)
     else:
-        manifest = {"ids": ids, "resultIds": [key for key in ids if catalog[key]["category"] == "result"], "note": str(payload.get("note", ""))[:4000], "sent": [], "time": utc_now_iso()}
+        manifest = {
+            "ids": ids,
+            "resultIds": [key for key in ids if catalog[key]["category"] == "result"],
+            "note": str(payload.get("note", ""))[:4000],
+            "sent": [],
+            "items": {},
+            "time": utc_now_iso(),
+        }
         submission["delivery"] = manifest
         st.save()
 
     async def send(bot):
         for key in ids:
-            if key in manifest["sent"]:
+            item_state = manifest.setdefault("items", {}).get(key, {}).get("state")
+            if key in manifest["sent"] or item_state == "sent":
                 continue
             panel.accessible(st, app, user.telegram_id)
             require(order.status == "quality_accepted" and not any(item.get("status") == "open" for item in order.disputes), "Выдача приостановлена", 409)
             item = catalog[key]
+            manifest.setdefault("items", {})[key] = {"state": "sending", "at": utc_now_iso()}
+            st.save()
             raw, mime, filename = await download_telegram_file(bot, item["file_id"])
-            ok, _ = await deliver_attachment_to_customer(bot, application_id=app.id, customer_id=app.customer_telegram_id, manager_id=user.telegram_id, file_bytes=raw, filename=item.get("name") or filename, mime=mime, caption=manifest["note"] if not manifest["sent"] else "")
-            require(ok, "Файл не доставлен. Повторите выдачу для оставшихся файлов", 502)
+            ok, _ = await deliver_attachment_to_customer(
+                bot,
+                application_id=app.id,
+                customer_id=app.customer_telegram_id,
+                manager_id=user.telegram_id,
+                file_bytes=raw,
+                filename=item.get("name") or filename,
+                mime=mime,
+                caption=manifest["note"] if not manifest["sent"] else "",
+            )
+            if not ok:
+                manifest["items"][key] = {"state": "failed", "at": utc_now_iso()}
+                st.save()
+                require(False, "Файл не доставлен. Повторите выдачу для оставшихся файлов", 502)
             manifest["sent"].append(key)
+            manifest["items"][key] = {"state": "sent", "at": utc_now_iso()}
+            manifest_record_file(manifest, key, item)
             if item["category"] == "result":
                 delivered = set(submission.get("customer_delivered_indices", []))
                 delivered.add(item["index"])
@@ -116,9 +130,16 @@ async def payout_confirm(st, app, user, payload):
     require(payload.get("requisitesVersion") == payout.get("requisites_version"), "Реквизиты изменились. Проверьте их повторно", 409)
     file_ids = payload.get("fileIds", [])
     catalog = panel.file_catalog(st, app)
-    require(isinstance(file_ids, list) and len(file_ids) == 1 and file_ids[0] in catalog and catalog[file_ids[0]]["category"] == "payout", "Приложите чек перевода")
-    receipt = catalog[file_ids[0]]
-    payout["receipt"] = {"kind": receipt["kind"], "file_id": receipt["file_id"], "name": receipt["name"]}
+    require(isinstance(file_ids, list) and 1 <= len(file_ids) <= 5, "Приложите от 1 до 5 чеков перевода")
+    receipts = []
+    for file_id in file_ids:
+        receipt = catalog.get(file_id, {})
+        require(receipt.get("category") == "payout", "Приложите чек перевода")
+        bound = receipt.get("payout_id")
+        require(not bound or bound == payout["id"], "Чек привязан к другой выплате", 409)
+        receipts.append({"kind": receipt["kind"], "file_id": receipt["file_id"], "name": receipt["name"], "catalog_id": file_id})
+    payout["receipts"] = receipts
+    payout["receipt"] = receipts[0]
     updated, error = st.complete_executor_payout(order.id, user.telegram_id, payout_id=payout["id"])
     if not updated:
         payout.pop("receipt", None)
@@ -154,6 +175,9 @@ async def refund_confirm(st, app, user, payload):
     file_id = payload.get("fileId")
     item = panel.file_catalog(st, app).get(file_id, {})
     require(item.get("category") == "refund", "Приложите чек возврата")
+    bound = item.get("refund_id") or item.get("order_id")
+    if bound and bound not in {order.id, (order.refund or {}).get("id")}:
+        require(False, "Чек привязан к другой операции", 409)
     order.refund["receipt"] = {"file_id": item["file_id"], "kind": item["kind"], "name": item["name"]}
     updated, error = st.complete_refund(order.id, user.telegram_id, str(payload.get("note", "")))
     require(updated, error or "Возврат недоступен", 409)

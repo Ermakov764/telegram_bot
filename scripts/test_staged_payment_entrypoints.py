@@ -146,15 +146,33 @@ async def main():
             assert all(button.callback_data.endswith(app.payment_receipt_version) for row in buttons[:1] for button in row)
             await expect_http(409, report(index))
             if previous_receipt:
-                await expect_http(409, api.post_payment_confirm(app.id, api.ConfirmPaymentIn(receipt_version=previous_receipt), manager_user))
+                await expect_http(
+                    409,
+                    api.post_payment_confirm(
+                        app.id,
+                        api.ConfirmPaymentIn(receipt_version=previous_receipt, actual_amount=app.amount_due(), bank_confirmed=True),
+                        manager_user,
+                    ),
+                )
                 await expect_http(409, api.post_payment_reject(app.id, api.RejectPaymentIn(receipt_version=previous_receipt), manager_user))
             if index == 1:
                 rejected_version = app.payment_receipt_version
                 await api.post_payment_reject(app.id, api.RejectPaymentIn(receipt_version=rejected_version, note="Неверная сумма"), manager_user)
                 assert app.status == "awaiting_payment" and not app.payment_receipt
                 await report(index)
-                await expect_http(409, api.post_payment_confirm(app.id, api.ConfirmPaymentIn(receipt_version=rejected_version), manager_user))
-            confirmation = api.ConfirmPaymentIn(receipt_version=app.payment_receipt_version)
+                await expect_http(
+                    409,
+                    api.post_payment_confirm(
+                        app.id,
+                        api.ConfirmPaymentIn(receipt_version=rejected_version, actual_amount=app.amount_due(), bank_confirmed=True),
+                        manager_user,
+                    ),
+                )
+            confirmation = api.ConfirmPaymentIn(
+                receipt_version=app.payment_receipt_version,
+                actual_amount=app.amount_due(),
+                bank_confirmed=True,
+            )
             await expect_http(403, api.post_payment_confirm(app.id, confirmation, WebAppUser(4, None)))
             await api.post_payment_confirm(app.id, confirmation, manager_user)
             await expect_http(400, api.post_payment_confirm(app.id, confirmation, manager_user))

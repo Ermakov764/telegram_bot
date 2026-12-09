@@ -14,13 +14,15 @@ from pydantic import BaseModel, Field
 
 from bot import manager_panel as panel
 from bot import manager_panel_list
+from bot.file_preview import PreviewUnsupported, build_preview, preview_capabilities
 from bot.manager_panel_commands import store_quote_draft
 from bot.config import settings
+from bot.app_locks import application_lock
 from bot.storage import store, utc_now_iso
+from bot.upload_quota import release_upload_bytes, reserve_upload_bytes
 from bot.webapp_auth import WebAppUser
 
 router = APIRouter(prefix="/api/manager")
-command_locks: dict[str, asyncio.Lock] = {}
 
 
 def _touch_panel_feed() -> None:
@@ -50,8 +52,13 @@ def check_version(request, app):
 
 
 @router.get("/bootstrap")
-async def get_bootstrap(user: WebAppUser = Depends(manager_user)):
-    return panel.bootstrap(store, user.telegram_id)
+async def get_bootstrap(lite: bool = True, user: WebAppUser = Depends(manager_user)):
+    return panel.bootstrap(store, user.telegram_id, lite=lite)
+
+
+@router.get("/requests/{app_id}")
+async def get_request_detail(app_id: str, user: WebAppUser = Depends(manager_user)):
+    return panel.request_detail(store, app_id, user.telegram_id)
 
 
 class QuoteDraftIn(BaseModel):
@@ -83,6 +90,7 @@ async def get_request_list(
     ui_filter: str = "all",
     search: str = "",
     status: str = "all",
+    statuses: str = "",
     sort: str = "priority",
     offset: int = 0,
     limit: int = 12,
@@ -100,6 +108,7 @@ async def get_request_list(
         ui_filter=ui_filter,
         search=search,
         status=status,
+        statuses=statuses,
         sort=sort,
         offset=offset,
         limit=limit,
@@ -108,9 +117,10 @@ async def get_request_list(
 
 
 @router.get("/events")
-async def poll_manager_events(since: int = 0, user: WebAppUser = Depends(manager_user)):
+async def poll_manager_events(since: int = 0, epoch: str = "", user: WebAppUser = Depends(manager_user)):
     sequence = panel.panel_sequence
-    return {"sequence": sequence, "refresh": sequence > since}
+    refresh = sequence > since or (epoch and epoch != panel.panel_epoch)
+    return {"sequence": sequence, "epoch": panel.panel_epoch, "refresh": refresh}
 
 
 @router.post("/requests/{app_id}/commands")
@@ -121,16 +131,19 @@ async def post_command(app_id: str, body: CommandIn, request: Request, user: Web
     if not key or len(key) > 100:
         raise HTTPException(422, "Не указан идентификатор операции")
     fingerprint = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
-    async with command_locks.setdefault(app.id, asyncio.Lock()):
+    async with application_lock(app.id):
         panel.accessible(store, app, user.telegram_id, claim=body.command == "request.claim")
         commands = app.manager_panel.setdefault("commands", {})
         prior = commands.get(key)
         if prior:
             if prior["manager_id"] != user.telegram_id or prior["fingerprint"] != fingerprint:
                 raise HTTPException(409, "Идентификатор уже использован для другого действия")
-            if prior["status"] != "completed":
+            if prior["status"] == "failed":
+                commands.pop(key, None)
+            elif prior["status"] != "completed":
                 raise HTTPException(409, "Проверьте состояние предыдущей операции перед повтором")
-            return panel.bootstrap(store, user.telegram_id)
+            else:
+                return panel.bootstrap(store, user.telegram_id, hydrate_app_id=app.id)
         check_version(request, app)
         from bot.manager_panel_commands import COMMANDS
         from bot.manager_panel_work import COMMANDS as WORK_COMMANDS
@@ -146,17 +159,31 @@ async def post_command(app_id: str, body: CommandIn, request: Request, user: Web
             commands.pop(key, None)
             store.save()
             raise
+        except Exception as exc:
+            commands[key] = {
+                "manager_id": user.telegram_id,
+                "fingerprint": fingerprint,
+                "status": "failed",
+                "error": str(exc)[:500],
+                "at": utc_now_iso(),
+            }
+            store.save()
+            raise HTTPException(502, "Операция не завершена. Повторите с новым идентификатором или обновите карточку") from exc
         commands[key]["status"] = "completed"
         panel.audit(app, user.telegram_id, body.command)
         store.save()
         _touch_panel_feed()
-    return panel.bootstrap(store, user.telegram_id)
+    return panel.bootstrap(store, user.telegram_id, hydrate_app_id=app.id)
 
 
 @router.post("/requests/{app_id}/files")
 async def upload_files(
-    app_id: str, request: Request, files: list[UploadFile] = File(...), category: str = Form("material"),
+    app_id: str,
+    request: Request,
+    files: list[UploadFile] = File(...),
+    category: str = Form("material"),
     comment: str = Form(""),
+    payout_id: str = Form(""),
     user: WebAppUser = Depends(manager_user),
 ):
     app = application(app_id)
@@ -173,7 +200,11 @@ async def upload_files(
         raw = await file.read(limit + 1)
         if not raw or len(raw) > limit:
             raise HTTPException(413, "Файл пуст или превышает допустимый размер")
-        buffers.append((raw, PurePath((file.filename or "file").replace("\\", "/")).name[:200]))
+        name = PurePath((file.filename or "file").replace("\\", "/")).name[:200]
+        from bot.upload_safety import assert_upload_allowed
+
+        assert_upload_allowed(name, mime=file.content_type or "", raw=raw)
+        buffers.append((raw, name))
     key = request.headers.get("idempotency-key", "")
     if not key or len(key) > 100:
         raise HTTPException(422, "Не указан идентификатор загрузки")
@@ -181,7 +212,8 @@ async def upload_files(
     for raw, name in buffers:
         digest.update(name.encode())
         digest.update(hashlib.sha256(raw).digest())
-    async with command_locks.setdefault(app.id, asyncio.Lock()):
+    total_bytes = sum(len(raw) for raw, _ in buffers)
+    async with application_lock(app.id):
         panel.accessible(store, app, user.telegram_id)
         uploads = app.manager_panel.setdefault("uploads", {})
         upload_state = uploads.get(key)
@@ -190,6 +222,7 @@ async def upload_files(
                 raise HTTPException(409, "Идентификатор загрузки уже использован")
         else:
             check_version(request, app)
+            reserve_upload_bytes(app.manager_panel, total_bytes)
             upload_state = {"fingerprint": digest.hexdigest(), "manager_id": user.telegram_id, "ids": []}
             uploads[key] = upload_state
             store.save()
@@ -201,10 +234,24 @@ async def upload_files(
         async def upload(bot):
             for raw, name in buffers[len(uploaded):]:
                 telegram_id, kind = await store_receipt_in_telegram(bot, user.telegram_id, raw, name, as_photo=False)
-                item = {"id": f"{app.id}_{uuid4().hex[:20]}", "file_id": telegram_id,
-                        "name": name, "size": len(raw), "kind": kind,
-                        "mime": resolve_content_mime(raw, "", name), "category": category,
-                        "hash": hashlib.sha256(raw).hexdigest(), "at": utc_now_iso(), "source": "Менеджер", "comment": comment}
+                item = {
+                    "id": f"{app.id}_{uuid4().hex[:20]}",
+                    "file_id": telegram_id,
+                    "name": name,
+                    "size": len(raw),
+                    "kind": kind,
+                    "mime": resolve_content_mime(raw, "", name),
+                    "category": category,
+                    "hash": hashlib.sha256(raw).hexdigest(),
+                    "at": utc_now_iso(),
+                    "source": "Менеджер",
+                    "comment": comment,
+                    "stage": app.current_stage,
+                }
+                if category == "payout" and payout_id:
+                    item["payout_id"] = payout_id
+                if category == "delivery":
+                    item["stage"] = app.current_stage
                 app.manager_panel.setdefault("files", []).append(item)
                 uploaded.append(item["id"])
                 store.save()
@@ -212,7 +259,7 @@ async def upload_files(
         panel.audit(app, user.telegram_id, f"Загружено файлов: {len(uploaded)}")
         store.save()
         _touch_panel_feed()
-    result = panel.bootstrap(store, user.telegram_id)
+    result = panel.bootstrap(store, user.telegram_id, hydrate_app_id=app.id)
     result["uploadedIds"] = uploaded
     return result
 
@@ -227,27 +274,73 @@ def resolve_file(file_id, user):
     return app, item
 
 
+def _file_range_response(
+    raw: bytes,
+    mime: str,
+    name: str,
+    request: Request,
+    *,
+    inline: bool = False,
+) -> Response:
+    from bot.webapp_api import _content_disposition_filename
+
+    size = len(raw)
+    headers = {
+        "Content-Disposition": _content_disposition_filename(name, inline=inline),
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "Accept-Ranges": "bytes",
+    }
+    range_header = (request.headers.get("range") or "").strip()
+    if not range_header:
+        return Response(raw, media_type=mime, headers=headers)
+    if not range_header.lower().startswith("bytes="):
+        raise HTTPException(416, "Некорректный Range")
+    span = range_header.split("=", 1)[1].strip()
+    start_s, _, end_s = span.partition("-")
+    try:
+        start = int(start_s) if start_s else 0
+        end = int(end_s) if end_s else size - 1
+    except ValueError as exc:
+        raise HTTPException(416, "Некорректный Range") from exc
+    if start < 0 or end < start or start >= size:
+        raise HTTPException(
+            416,
+            "Range not satisfiable",
+            headers={"Content-Range": f"bytes */{size}"},
+        )
+    end = min(end, size - 1)
+    chunk = raw[start : end + 1]
+    headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return Response(chunk, status_code=206, media_type=mime, headers=headers)
+
+
 @router.get("/files/{file_id}/download")
-async def download_file(file_id: str, user: WebAppUser = Depends(manager_user)):
+async def download_file(
+    file_id: str,
+    request: Request,
+    user: WebAppUser = Depends(manager_user),
+):
     _, item = resolve_file(file_id, user)
-    from bot.webapp_api import _with_bot, _content_disposition_filename
+    from bot.webapp_api import _with_bot
     from bot.webapp_files import download_telegram_file
 
     async def load(bot):
         return await download_telegram_file(bot, item["file_id"])
+
     raw, mime, _ = await _with_bot(load)
-    return Response(raw, media_type=mime, headers={
-        "Content-Disposition": _content_disposition_filename(item["name"], inline=False),
-        "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
-    })
+    inline = request.query_params.get("inline") == "1"
+    return _file_range_response(raw, mime, item["name"], request, inline=inline)
+
+
+@router.get("/files/preview-capabilities")
+async def get_preview_capabilities(user: WebAppUser = Depends(manager_user)):
+    return preview_capabilities()
 
 
 @router.get("/files/{file_id}/preview")
-async def preview_office_file(file_id: str, user: WebAppUser = Depends(manager_user)):
+async def preview_manager_file(file_id: str, user: WebAppUser = Depends(manager_user)):
     _, item = resolve_file(file_id, user)
-    suffix = PurePath(item["name"]).suffix.lower()
-    if suffix not in {".docx", ".xlsx", ".pdf"}:
-        raise HTTPException(400, "Просмотр этого формата недоступен")
     from bot.webapp_api import _with_bot
     from bot.webapp_files import download_telegram_file
 
@@ -256,45 +349,13 @@ async def preview_office_file(file_id: str, user: WebAppUser = Depends(manager_u
 
     raw, mime, _ = await _with_bot(load)
     try:
-        if suffix == ".pdf":
-            text = ""
-            try:
-                from pypdf import PdfReader
-
-                reader = PdfReader(BytesIO(raw))
-                if len(reader.pages) > 80:
-                    raise HTTPException(413, "PDF слишком большой для просмотра")
-                chunks = []
-                for page in reader.pages[:80]:
-                    chunks.append(page.extract_text() or "")
-                text = "\n".join(chunks)
-            except HTTPException:
-                raise
-            except Exception:
-                raise HTTPException(422, "Не удалось извлечь текст PDF. Скачайте оригинал")
-            if not text.strip():
-                text = "Текст в документе не найден. Откройте файл в стороннем просмотрщике."
-            return {"kind": "pdf", "text": text[:200_000], "mime": mime}
-        with ZipFile(BytesIO(raw)) as archive:
-            entries = archive.infolist()
-            if len(entries) > 5000 or sum(entry.file_size for entry in entries) > 50 * 1024 * 1024:
-                raise HTTPException(413, "Документ слишком велик для просмотра")
-            if suffix == ".docx":
-                from xml.etree import ElementTree
-                document = archive.read("word/document.xml")
-                root = ElementTree.fromstring(document)
-                namespace = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-                paragraphs = ["".join(node.text or "" for node in paragraph.iter(namespace + "t"))
-                              for paragraph in root.iter(namespace + "p")]
-                return {"kind": "docx", "text": "\n".join(paragraphs)[:200_000]}
-        from bot.xlsx_preview import xlsx_preview_html
-        html, sheet_name, sheet_count = xlsx_preview_html(raw)
-        return {"kind": "xlsx", "html": html, "sheet_name": sheet_name, "sheet_count": sheet_count}
+        return build_preview(raw, item["name"], mime)
+    except PreviewUnsupported as exc:
+        raise HTTPException(400, str(exc)) from exc
     except HTTPException:
         raise
-    except Exception:
-        raise HTTPException(422, "Не удалось открыть документ. Скачайте оригинал")
-
+    except Exception as exc:
+        raise HTTPException(422, "Не удалось открыть документ. Скачайте оригинал") from exc
 
 class ArchiveIn(BaseModel):
     file_ids: list[str] = Field(min_length=1, max_length=100)
@@ -307,6 +368,9 @@ async def download_archive(app_id: str, body: ArchiveIn, user: WebAppUser = Depe
     catalog = panel.file_catalog(store, app)
     if any(file_id not in catalog for file_id in body.file_ids):
         raise HTTPException(404, "Один из файлов недоступен")
+    estimated = sum(int(catalog[file_id].get("size") or 0) for file_id in dict.fromkeys(body.file_ids))
+    if estimated > 200 * 1024 * 1024:
+        raise HTTPException(413, "Архив превышает 200 МБ")
     from bot.webapp_api import _with_bot
     from bot.webapp_files import download_telegram_file
     output = BytesIO()

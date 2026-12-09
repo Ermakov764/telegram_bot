@@ -120,11 +120,28 @@ async def _retry_work_notifications_locked(bot: Bot, *, data_store=None) -> None
                 await _send_submission_manager_notice(bot, st, order, row, settings, WebAppInfo)
         if row.get("executor_review_notice_pending") and row.get("executor_id"):
             label = "принята менеджером" if row.get("status") == "accepted" else "возвращена на доработку"
-            comment = escape_html((row.get("review_comment") or "")[:500])
+            comment = escape_html((row.get("review_comment") or "")[:1500])
             text = f"📋 Заказ <code>{escape_html(order.id[:8])}</code>: версия {row.get('version')} {label}." + (f"\n\n{comment}" if comment else "")
             kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📂 Открыть заказ", callback_data=f"exec:order:{order.id}")]])
             try:
                 await bot.send_message(row["executor_id"], text, reply_markup=kb)
+                reviews = row.get("file_reviews") or {}
+                notes = []
+                for idx, review in reviews.items():
+                    note = (review.get("note") or "").strip()
+                    if not note:
+                        continue
+                    try:
+                        file_index = int(idx)
+                        name = (row.get("files") or [{}])[file_index].get("name") or "Файл"
+                    except (ValueError, IndexError):
+                        name = "Файл"
+                    notes.append(f"• {escape_html(name)}: {escape_html(note[:3500])}")
+                if notes:
+                    chunk = "📝 <b>Замечания по файлам</b>\n\n" + "\n".join(notes)
+                    while chunk:
+                        part, chunk = chunk[:4000], chunk[4000:]
+                        await bot.send_message(row["executor_id"], part)
                 row["executor_review_notice_pending"] = False
                 st.save()
                 if st is store:

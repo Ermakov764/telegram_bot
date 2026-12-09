@@ -40,7 +40,9 @@ def main():
                 assert app.payment_receipt_version != old_version
                 try:
                     asyncio.run(api.post_payment_confirm(
-                        app.id, api.ConfirmPaymentIn(receipt_version=old_version), WebAppUser(2, None)
+                        app.id,
+                        api.ConfirmPaymentIn(receipt_version=old_version, actual_amount=app.amount_due(), bank_confirmed=True),
+                        WebAppUser(2, None),
                     ))
                     raise AssertionError("Устаревший чек был подтверждён")
                 except HTTPException as error:

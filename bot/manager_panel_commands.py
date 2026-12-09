@@ -18,18 +18,8 @@ from bot.storage import utc_now_iso
 _outbox_locks: dict[str, asyncio.Lock] = {}
 
 
-def require(condition, text, status=422):
-    if not condition:
-        raise HTTPException(status, text)
-
-
-def integer(value, label, *, minimum=0):
-    try:
-        number = int(value)
-    except (ValueError, TypeError):
-        raise HTTPException(422, f"Укажите {label}")
-    require(str(number) == str(value).strip() and minimum <= number < 50_000_000, f"Некорректное значение: {label}")
-    return number
+from bot.crm_validators import money_integer as integer, require, telegram_id
+from bot.payment_verify_contract import validate_manager_payment_confirm
 
 
 def date_value(value, label):
@@ -65,7 +55,7 @@ async def note(st, app, user, payload):
 
 
 async def transfer(st, app, user, payload):
-    manager_id = integer(payload.get("managerId"), "менеджера", minimum=1)
+    manager_id = telegram_id(payload.get("managerId"), "менеджер")
     managers = settings.manager_ids()
     require(manager_id in managers if managers else st.get_role(manager_id) == "manager", "Менеджер недоступен")
     require(manager_id != user.telegram_id, "Выберите другого менеджера")
@@ -226,10 +216,7 @@ async def _flush_outbox(st, app, bot=None):
 
 
 async def payment_verify(st, app, user, payload):
-    require(payload.get("receiptVersion") == app.payment_receipt_version and bool(app.payment_receipt_version), "Чек изменился. Откройте актуальную карточку", 409)
-    actual_amount = integer(payload.get("actualAmount"), "сумму поступления", minimum=1)
-    require(actual_amount == app.amount_due() and payload.get("bankConfirmed") is True,
-            "Проверьте фактическое поступление и сумму платежа")
+    validate_manager_payment_confirm(app, payload)
     from bot.webapp_api import _with_bot
     from bot.webapp_manager_actions import confirm_payment
     async def run(bot):
@@ -260,7 +247,15 @@ async def material_update(st, app, user, payload):
     require(set(values) <= allowed, "Неизвестное свойство материала")
     item = dict(app.manager_panel.get("materials", {}).get(file_id, {"status": "new", "selected": False, "stage": "all"}))
     if values.get("status") == "deleted" and item["status"] != "deleted":
+        order = st.order_for_application(app.id)
+        if order:
+            for submission in st.submissions_for_order(order.id):
+                manifest = submission.get("delivery") or {}
+                if file_id in manifest.get("ids", []):
+                    require(False, "Файл входит в выданный комплект и не может быть удалён", 409)
         item["previousStatus"] = item["status"]
+        item["deletedAt"] = utc_now_iso()
+        item["deletedBy"] = str(user.telegram_id)
     item.update(values)
     previous = item.get("supersedes")
     seen = {file_id}
@@ -278,6 +273,9 @@ async def material_update(st, app, user, payload):
         require(isinstance(item.get(key, ""), str) and len(item.get(key, "")) <= 4000, "Комментарий слишком длинный")
     require(item["stage"] == "all" or str(item["stage"]) in {str(index) for index in range(len(app.payment_stages))}, "Этап не найден")
     app.manager_panel.setdefault("materials", {})[file_id] = item
+    from bot.entity_versions import bump_entity_version
+
+    bump_entity_version(app.manager_panel, "materials")
     if values.get("status") == "excluded":
         app.manager_panel.setdefault("outbox", []).append({"id": uuid4().hex, "kind": "text", "recipient": app.customer_telegram_id, "text": f'Материал «{catalog[file_id]["name"]}» по заявке {app.id[:8]} отклонён. {item["rejectReason"]}', "pending": True})
         st.save()
@@ -329,7 +327,13 @@ async def conversation_read(st, app, user, payload):
     role = payload.get("role", "customer")
     require(role in ("customer", "executor"), "Диалог не найден")
     app.manager_panel.setdefault("read_at", {}).setdefault(str(user.telegram_id), {})[role] = utc_now_iso()
-    app.manager_panel.setdefault("unread", {}).pop(str(user.telegram_id), None)
+    unread = app.manager_panel.setdefault("unread", {}).setdefault(str(user.telegram_id), {})
+    if isinstance(unread, bool):
+        app.manager_panel["unread"][str(user.telegram_id)] = {}
+        unread = app.manager_panel["unread"][str(user.telegram_id)]
+    unread.pop(role, None)
+    if not unread:
+        app.manager_panel["unread"].pop(str(user.telegram_id), None)
     order = st.order_for_application(app.id)
     if role == "executor" and order and order.executor_telegram_id:
         for row in st.executor_conversation_for(order.id, order.executor_telegram_id):
@@ -337,7 +341,13 @@ async def conversation_read(st, app, user, payload):
 
 
 async def conversation_unread(st, app, user, payload):
-    app.manager_panel.setdefault("unread", {})[str(user.telegram_id)] = True
+    role = payload.get("role", "customer")
+    require(role in ("customer", "executor"), "Диалог не найден")
+    bucket = app.manager_panel.setdefault("unread", {}).setdefault(str(user.telegram_id), {})
+    if isinstance(bucket, bool):
+        bucket = {}
+        app.manager_panel["unread"][str(user.telegram_id)] = bucket
+    bucket[role] = True
 
 
 async def assignment_reject(st, app, user, payload):
@@ -374,6 +384,8 @@ async def material_restore(st, app, user, payload):
     item = app.manager_panel.get("materials", {}).get(payload.get("fileId"))
     require(item and item.get("status") == "deleted", "Файл отсутствует в корзине", 409)
     item["status"] = item.pop("previousStatus", "new")
+    item.pop("deletedAt", None)
+    item.pop("deletedBy", None)
     item["selected"] = False
 
 
@@ -384,6 +396,15 @@ async def create_material_link(st, app, user, payload):
     require(settings.webapp_public_url.startswith("https://"), "Задайте HTTPS-адрес панели в WEBAPP_PUBLIC_URL", 409)
     app.manager_panel["share_token"] = secrets.token_urlsafe(32)
     app.manager_panel["share_expires_at"] = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+
+
+async def extend_material_link(st, app, user, payload):
+    from datetime import timedelta
+    require(app.status not in {"closed", "cancelled"}, "Заявка завершена", 409)
+    require(app.manager_panel.get("share_token"), "Ссылка ещё не создана", 409)
+    days = integer(payload.get("days") or 30, "срок продления", minimum=1)
+    require(days <= 90, "Срок продления не более 90 дней")
+    app.manager_panel["share_expires_at"] = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
 
 
 async def revoke_material_link(st, app, user, payload):
@@ -411,6 +432,7 @@ COMMANDS.update({
     "material.select_approved": material_select_approved,
     "material.restore": material_restore,
     "materials.create_link": create_material_link,
+    "materials.extend_link": extend_material_link,
     "materials.revoke_link": revoke_material_link,
     "materials.send_link": send_material_link,
     "payment.resend": payment_resend,

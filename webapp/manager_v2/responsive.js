@@ -1,10 +1,10 @@
 /* V2.29 chat, wizard, macros — production integration layer. */
 const ux29Compact = window.ManagerNavigation?.ux29Compact || matchMedia('(max-width:1279px)');
 const ux29Phone = matchMedia('(max-width:767px),(max-width:1023px) and (max-height:520px)');
-const { ux29Sheet, ux29Edit, ux29Show } = window.ManagerDialogs;
+const { ux29Sheet, ux29Edit, ux29Show, ux29Dialog } = window.ManagerDialogs;
 let ux29ChatOrigin=null;
 const ux29OldOpenChat=openChat;
-openChat=function(role){if(tab!=='chat')ux29ChatOrigin={page,filter,id:selected,detail:mobileDetail};return ux29OldOpenChat(role)};
+openChat=function(role){const r=get();const run=()=>{if(tab!=='chat')ux29ChatOrigin={page,filter,id:selected,detail:mobileDetail};return ux29OldOpenChat(role)};if(r?._lite&&serverConnected&&window.ensureManagerRowHydrated)return void ensureManagerRowHydrated(r.id).then(run);return run()};
 const ux29OldTarget=openTarget;
 openTarget=function(r,role){ux29ChatOrigin={page:inApps(r)?'apps':'orders',filter:inApps(r)?'all':'active',id:r.id,detail:false};return ux29OldTarget(r,role)};
 function ux29BackChat(){const r=get();if(!r)return;const dest=ux29ChatOrigin;const scroll=window.ManagerNavigation?.ux29Scroll;const key=window.ManagerNavigation?.ux29ListKey?.();const toDetail=!!(dest?.detail&&dest.id===r.id);tab='overview';mobileDetail=toDetail;render();if(!toDetail&&scroll&&key)requestAnimationFrame(()=>window.scrollTo(0,scroll[key]||0));}
@@ -63,49 +63,6 @@ renderChat=function(r){if(ux29ToolNode)ux29RestoreTools();if(ux29ToolsDialog.ope
   if(thread&&ux29Phone.matches){requestAnimationFrame(()=>{if($('thread')===thread&&thread.scrollHeight-thread.scrollTop-thread.clientHeight<110)thread.scrollTop=thread.scrollHeight})}
   refreshNextUnread();
 };
-/* Sequential order form: reuse and move the actual original DOM nodes, never duplicate inputs. */
-let ux29WizardStep='data',ux29Wizard=null;
-const ux29StepNames={data:'Основное',requirements:'Техническое задание',materials:'Материалы',dates:'Сроки',money:'Финансы и оплата',stages:'Этапы',review:'Проверка заказа'};
-function ux29StepKeys(){return ['data','requirements','materials','dates','money',...($('paymentMode')?.value==='stages'?['stages']:[]),'review'];}
-function ux29Valid(key){const v=id=>{const e=$(id);return !!e&&!!e.value.trim()&&e.validity.valid&&!e.disabled};switch(key){case'data':return v('orderTitle');case'requirements':return v('orderDesc');case'materials':return true;case'dates':return v('customerDeadline')&&$('executorDeadline').validity.valid;case'money':return v('price')&&v('fee')&&v('req');case'stages':return validateStagePlan();default:return true;}}
-function ux29QuoteSummary(k){switch(k){case'data':return $('orderTitle').value;case'requirements':return $('orderDesc').value.slice(0,180);case'materials':return matSelected(quoteRow).length+' одобренных файлов выбрано';case'dates':return 'Заказчик: '+($('customerDeadline').value?fmtDue($('customerDeadline').value):'—')+'; исполнитель: '+($('executorDeadline').value?fmtDue($('executorDeadline').value):'как у заказчика');case'money':return 'Заказчик '+rub(Number($('price').value))+' · исполнитель '+rub(Number($('fee').value));case'stages':return readStagePlan().length+' этапов · '+($('stageError').textContent||'Суммы и сроки согласованы');default:return'';}}
-function ux29WizardDraw(scroll=true){if(!ux29Wizard||!$('modal').open||action!=='quote')return;const keys=ux29StepKeys();if(!keys.includes(ux29WizardStep))ux29WizardStep='money';const n=keys.indexOf(ux29WizardStep),final=ux29WizardStep==='review';
-  for(const [k,els] of Object.entries(ux29Wizard.groups))for(const e of els)e.classList.toggle('ux29-hidden',k!==ux29WizardStep);
-  ux29Wizard.nav.querySelector('select').innerHTML=keys.map((k,i)=>`<option value="${k}" ${k===ux29WizardStep?'selected':''}>${i+1}. ${ux29StepNames[k]}</option>`).join('');
-  ux29Wizard.nav.querySelector('.ux29-steps').innerHTML=keys.map((k,i)=>`<i class="${i===n?'current':ux29Valid(k)?'done':''}"></i>`).join('');
-  ux29Wizard.nav.querySelector('[data-wiz-count]').textContent='Шаг '+(n+1)+' из '+keys.length;
-  ux29Wizard.prev.disabled=n===0;ux29Wizard.next.hidden=final;$('confirm').classList.toggle('ux29-hidden',!final);$('confirm').disabled=!validateQuote();
-  ux29Wizard.next.disabled=false;ux29Wizard.next.textContent='Продолжить →';
-  ux29Wizard.prev.classList.toggle('ux29-hidden',final);if(final)ux29Wizard.summary.innerHTML='<h3>Перед отправкой заказчику</h3><p class="ux29-step-intro">Проверьте условия и состав файлов. Нажмите на раздел, чтобы изменить его.</p>'+keys.filter(k=>k!=='review').map(k=>`<button type="button" class="ux29-review-row" data-ux29-goto="${k}"><span class="ux29-review-check ${ux29Valid(k)?'':'missing'}">${ux29Valid(k)?'✓':'!'}</span><span>${esc(ux29StepNames[k])}<small>${esc(ux29QuoteSummary(k))}</small></span><span style="flex:none">›</span></button>`).join('')+'<p class="ux29-step-intro">К оплате сейчас: '+esc(rub(Number(quotePaymentAmount())))+' · макросы реквизитов и комментарий видит заказчик, маржу — только менеджер.</p>';
-  if(scroll)$('fields').scrollTop=0;}
-function ux29WizardGoto(k){if(!ux29StepKeys().includes(k))return;ux29WizardStep=k;ux29WizardDraw();}
-function ux29SetupWizard(){if(!$('modal').classList.contains('quote-modal')||!$('orderTitle'))return;
-  $('modal').classList.add('ux29-wizard');const grid=$('fields').querySelector('.quote-grid');if(!grid)return;
-  const blocks=Object.fromEntries([...grid.querySelectorAll('[data-quote-block]')].map(d=>[d.dataset.quoteBlock,d]));
-  if(!blocks.data)return;Object.values(blocks).forEach(d=>d.open=true);
-  const data=blocks.data.querySelector('.quote-body'),children=[...data.children];
-  const idx=children.indexOf(data.querySelector('label[for="orderDesc"]'));const end=children.indexOf($('orderDesc'));
-  const parts={data:document.createElement('div'),requirements:document.createElement('div'),materials:document.createElement('div')};
-  children.forEach((c,i)=>(i<idx?parts.data:i<=end?parts.requirements:parts.materials).append(c));
-  for(const [k,p] of Object.entries(parts)){p.dataset.ux29Part=k;data.append(p)}
-  parts.requirements.querySelector('#orderDesc').rows=9;
-  parts.requirements.insertAdjacentHTML('beforeend','<small class="ux29-note">Опишите результат, объём, формат и критерии приёмки. Не вставляйте внутренние заметки.</small>');
-  // Separate requirements and file selection from the same existing form block.
-  const groups={data:[parts.data],requirements:[parts.requirements],materials:[parts.materials],dates:[blocks.dates.closest('.quote-group')],money:[blocks.money.closest('.quote-group'),blocks.pay.closest('.quote-group')],stages:[blocks.stages],review:[blocks.comment.closest('.quote-group')]};
-  const summary=document.createElement('div');summary.className='ux29-review-summary';groups.review[0].before(summary);groups.review.unshift(summary);
-  const nav=document.createElement('div');nav.className='ux29-wizard-nav';nav.innerHTML='<div class="ux29-row"><small data-wiz-count>Шаг 1</small><span class="ux29-spacer"></span><small>Черновик · текущий сеанс</small></div><div class="ux29-steps" aria-hidden="true"></div><select aria-label="Раздел формы"></select>';$('modalTitle').after(nav);
-  const prev=document.createElement('button');prev.className='secondary';prev.type='button';prev.id='ux29Prev';prev.textContent='← Назад';const next=document.createElement('button');next.className='primary';next.type='button';next.id='ux29Next';next.textContent='Продолжить →';$('confirm').before(prev,next);
-  ux29Wizard={groups,nav,prev,next,summary};ux29WizardStep='data';nav.querySelector('select').onchange=e=>ux29WizardGoto(e.target.value);prev.onclick=()=>{const k=ux29StepKeys();ux29WizardGoto(k[Math.max(0,k.indexOf(ux29WizardStep)-1)])};
-  next.onclick=()=>{if(!ux29Valid(ux29WizardStep)){const invalid=groups[ux29WizardStep]?.flatMap(e=>[...e.querySelectorAll('input,textarea,select')]).find(e=>!e.disabled&&e.willValidate&&!e.validity.valid);if(invalid){invalid.reportValidity();invalid.focus()}else toast('Заполните обязательные поля текущего шага');return}const k=ux29StepKeys();ux29WizardGoto(k[Math.min(k.length-1,k.indexOf(ux29WizardStep)+1)])};
-  summary.onclick=e=>{const k=e.target.closest('[data-ux29-goto]')?.dataset.ux29Goto;if(k)ux29WizardGoto(k)};
-  $('modal').addEventListener('close',()=>{nav.remove();prev.remove();next.remove();$('confirm').classList.remove('ux29-hidden');$('modal').classList.remove('ux29-wizard');ux29Wizard=null},{once:true});
-  $('fields').querySelectorAll('input[type=number]').forEach(i=>i.inputMode='decimal');ux29WizardDraw();
-}
-const ux29OldShow=showModal;
-showModal=function(edit=false){const ret=ux29OldShow(edit);if($('modal').open&&action==='quote'&&ux29Compact.matches)ux29SetupWizard();return ret;};
-$('form').addEventListener('submit',e=>{if(ux29Wizard&&action==='quote'&&ux29WizardStep!=='review'){e.preventDefault();e.stopImmediatePropagation();ux29Wizard.next.click()}},true);
-$('form').addEventListener('invalid',e=>{if(!ux29Wizard)return;const k=Object.keys(ux29Wizard.groups).find(k=>ux29Wizard.groups[k].some(x=>x.contains(e.target)));if(k&&k!==ux29WizardStep)ux29WizardGoto(k)},true);
-$('form').addEventListener('change',e=>{if(ux29Wizard&&e.target.id==='paymentMode')ux29WizardDraw(false)});
 /* Sheet and file polish. */
 const ux29OldMat=matRender;
 matRender=function(){const host=materialDialog.querySelector('.mat-scroll'),pos=host?.scrollTop||0;ux29OldMat();for(const el of materialDialog.querySelectorAll('.mat-file > .mat-actions')){const extra=[...el.querySelectorAll('button[data-mat-status],button[data-mat-reject],button[data-mat-trash],button[data-mat-restore]')];if(!extra.length)continue;const d=document.createElement('details');d.className='ux29-file-more';d.innerHTML='<summary>Решение и действия</summary><div class="mat-actions"></div>';el.append(d);extra.forEach(b=>d.lastElementChild.append(b));}if(materialDialog.querySelector('.mat-scroll'))materialDialog.querySelector('.mat-scroll').scrollTop=pos;};

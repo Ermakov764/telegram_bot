@@ -117,6 +117,17 @@ async def webapp_http_middleware(request: Request, call_next):
     p = request.url.path
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
+    if p.startswith(("/manager-v2", "/manager", "/customer", "/materials", "/api")):
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self' https://telegram.org; "
+            "connect-src 'self' https:; "
+            "img-src 'self' data: blob: https:; "
+            "style-src 'self' 'unsafe-inline'; "
+            "frame-src 'self' blob:; "
+            "object-src 'none'; "
+            "base-uri 'none'"
+        )
     # Mini App entry pages must work inside client and tunnel wrapper frames.
     if p not in {"/", "/manager-v2", "/manager/chat", "/customer/payment"}:
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
@@ -125,6 +136,11 @@ async def webapp_http_middleware(request: Request, call_next):
         response.headers["Pragma"] = "no-cache"
     log_path = WEBAPP_DIR.parent.parent / "data" / "webapp_access.log"
     try:
+        if log_path.exists() and log_path.stat().st_size > 5_000_000:
+            backup = log_path.with_suffix(".log.1")
+            if backup.exists():
+                backup.unlink()
+            log_path.replace(backup)
         with log_path.open("a", encoding="utf-8") as f:
             f.write(
                 f"{response.status_code} {request.method} {'/materials/[token]' if '/materials/' in p else p} {elapsed:.3f}s\n"
@@ -135,16 +151,19 @@ async def webapp_http_middleware(request: Request, call_next):
 
 
 def _init_data_from_request(request: Request) -> str | None:
+    from bot.config import settings
+
     auth = (request.headers.get("Authorization") or "").strip()
     if auth.lower().startswith("tma "):
         raw = auth[4:].strip()
         if raw:
             return raw
-    return (
-        request.headers.get("X-Telegram-Init-Data")
-        or request.headers.get("x-telegram-init-data")
-        or request.query_params.get("tgWebAppData")
-    )
+    header = request.headers.get("X-Telegram-Init-Data") or request.headers.get("x-telegram-init-data")
+    if header:
+        return header
+    if settings.webapp_production and request.query_params.get("tgWebAppData"):
+        return None
+    return request.query_params.get("tgWebAppData")
 
 
 async def get_customer_webapp_user(request: Request) -> WebAppUser:
@@ -350,6 +369,10 @@ class RejectPaymentIn(BaseModel):
 
 class ConfirmPaymentIn(BaseModel):
     receipt_version: str = ""
+    actual_amount: int | None = Field(default=None, alias="actualAmount")
+    bank_confirmed: bool | None = Field(default=None, alias="bankConfirmed")
+
+    model_config = {"populate_by_name": True}
 
 
 def _resolve_app(app_id: str):
@@ -1290,7 +1313,7 @@ async def review_work_submission(order_id: str, body: WorkReviewIn, user: WebApp
     return {"submission": row, "executor_notified": not row.get("executor_review_notice_pending", False)}
 
 
-_work_delivery_locks: dict[str, asyncio.Lock] = {}
+from bot.app_locks import application_lock as _application_lock
 
 
 class WorkDeliveryIn(BaseModel):
@@ -1301,7 +1324,9 @@ class WorkDeliveryIn(BaseModel):
 @app.post("/api/manager/orders/{order_id}/work-submissions/deliver")
 async def deliver_work_files(order_id: str, body: WorkDeliveryIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
     order = _executor_chat_order(order_id, user, sending=True)
-    async with _work_delivery_locks.setdefault(order.id, asyncio.Lock()):
+    from bot.manager_delivery_service import validate_legacy_delivery_indices
+
+    async with _application_lock(order.application_id):
         row = next((r for r in store.submissions_for_order(order.id) if r.get("id") == body.submission_id), None)
         app = store.applications.get(order.application_id)
         if any(d.get("status") == "open" for d in order.disputes):
@@ -1311,8 +1336,7 @@ async def deliver_work_files(order_id: str, body: WorkDeliveryIn, user: WebAppUs
             raise HTTPException(409, "Передача доступна для принятой работы после подтверждения оплаты заказчика")
         files = row.get("files") or []
         indices = list(dict.fromkeys(body.indices))
-        if any(i < 0 or i >= len(files) for i in indices):
-            raise HTTPException(400, "Файл не найден")
+        validate_legacy_delivery_indices(row, indices)
         already = set(row.get("customer_delivered_indices") or [])
         sent, failed = [], []
         async def run(bot: Bot):
@@ -2005,6 +2029,14 @@ async def post_payment_confirm(
     ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
     if not ok_act:
         raise HTTPException(403, tip)
+    from bot.payment_verify_contract import validate_manager_payment_confirm_model
+
+    validate_manager_payment_confirm_model(
+        app,
+        receipt_version=body.receipt_version or app.payment_receipt_version,
+        actual_amount=body.actual_amount,
+        bank_confirmed=body.bank_confirmed,
+    )
 
     async def run(bot: Bot) -> dict:
         updated, err = await action_confirm_payment(bot, app, manager_id=user.telegram_id)
@@ -2243,6 +2275,37 @@ async def post_forum_open(
         return {"status": status, "application": item, "forum_link": item.get("forum_link")}
 
     return await _with_bot(run)
+
+
+@app.get("/api/customer/orders/{order_id}/deliveries")
+async def get_customer_order_deliveries(
+    order_id: str,
+    user: WebAppUser = Depends(get_customer_webapp_user),
+) -> dict:
+    from bot.manager_delivery_service import customer_delivery_slots
+
+    order = _resolve_order(order_id)
+    if not order or order.customer_telegram_id != user.telegram_id:
+        raise HTTPException(404, "Заказ не найден")
+    deliveries = []
+    for submission in store.submissions_for_order(order.id):
+        manifest = submission.get("delivery") or {}
+        if not manifest.get("completed") and not manifest.get("files"):
+            continue
+        deliveries.append(
+            {
+                "submissionId": submission["id"],
+                "version": submission.get("version"),
+                "stage": submission.get("stage", 0),
+                "completedAt": manifest.get("time"),
+                "note": manifest.get("note", ""),
+                "files": [
+                    {"slot": row.get("slot"), "name": row.get("name"), "catalogId": row.get("catalog_id")}
+                    for row in customer_delivery_slots(submission)
+                ],
+            }
+        )
+    return {"orderId": order.id, "deliveries": deliveries}
 
 
 @app.get("/api/customer/applications/{app_id}/payment")

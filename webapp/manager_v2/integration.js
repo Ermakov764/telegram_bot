@@ -6,6 +6,37 @@ document.body.classList.add("server-required");
 let requestBusy = false;
 let pendingSnapshot = null;
 let panelSequence = 0;
+let panelEpoch = "";
+let appliedPanelSequence = 0;
+const DRAFT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const DRAFT_MAX_LEN = 8000;
+const previewBlobBudget = { bytes: 0, maxBytes: 80 * 1024 * 1024, entries: [] };
+
+function registerPreviewBlob(id, blob) {
+  const size = blob?.size || 0;
+  let entry = previewBlobBudget.entries.find(row => row.id === id);
+  if (entry?.url) {
+    URL.revokeObjectURL(entry.url);
+    previewBlobBudget.bytes = Math.max(0, previewBlobBudget.bytes - entry.size);
+    previewBlobBudget.entries = previewBlobBudget.entries.filter(row => row !== entry);
+  }
+  while (previewBlobBudget.bytes + size > previewBlobBudget.maxBytes && previewBlobBudget.entries.length) {
+    const drop = previewBlobBudget.entries.shift();
+    previewBlobBudget.bytes = Math.max(0, previewBlobBudget.bytes - drop.size);
+    if (drop.url) URL.revokeObjectURL(drop.url);
+    const cached = fileRegistry.get(drop.id);
+    if (cached?.url === drop.url) {
+      cached.url = undefined;
+      cached.blob = undefined;
+    }
+  }
+  entry = { id, size, url: null };
+  previewBlobBudget.entries.push(entry);
+  previewBlobBudget.bytes += size;
+  const url = URL.createObjectURL(blob);
+  entry.url = url;
+  return url;
+}
 const commandIds = new Map();
 const uploadIds = new Map();
 const nativeRenderChat = renderChat;
@@ -16,8 +47,15 @@ let savedDraftAssignments = {};
 
 function saveChatDrafts() {
   try {
+    const trimmed = {};
+    for (const [key, value] of Object.entries(drafts)) {
+      if (typeof value === "string" && value.trim()) trimmed[key] = value.slice(0, DRAFT_MAX_LEN);
+    }
     const assignments = Object.fromEntries(rows.map(row => [row.id, row.conversationId || ""]));
-    localStorage.setItem(`manager-chat-drafts-${managerId}`, JSON.stringify({values:drafts, assignments}));
+    localStorage.setItem(
+      `manager-chat-drafts-${managerId}`,
+      JSON.stringify({ values: trimmed, assignments, savedAt: Date.now() }),
+    );
   } catch { /* The chat remains usable when storage is unavailable. */ }
 }
 
@@ -61,6 +99,62 @@ function replaceValues(target, values = {}) {
   Object.assign(target, values);
 }
 
+const rowHydration = new Map();
+
+function mergeRequestDetail(bundle) {
+  if (!bundle?.row?.id) return;
+  const id = bundle.row.id;
+  const idx = rows.findIndex((r) => r.id === id);
+  if (idx >= 0) Object.assign(rows[idx], bundle.row, { _lite: false });
+  else rows.push({ ...bundle.row, _lite: false });
+  Object.assign(logs, bundle.messages || {});
+  if (bundle.notes) Object.assign(notesByOrder, bundle.notes);
+  if (bundle.unreadByRole) Object.assign(unreadByRole, bundle.unreadByRole);
+  if (bundle.quoteDraft) quoteDrafts[id] = bundle.quoteDraft;
+  for (const [fid, metadata] of Object.entries(bundle.files || {})) {
+    const previous = fileRegistry.get(fid);
+    fileRegistry.set(fid, {
+      ...metadata,
+      type: metadata.mime || "application/octet-stream",
+      url: previous?.url,
+      file: previous?.file,
+      blob: previous?.blob,
+    });
+  }
+}
+
+window.ensureManagerRowHydrated = async function ensureManagerRowHydrated(id) {
+  if (!id || !serverConnected) return rows.find((r) => r.id === id);
+  const row = rows.find((r) => r.id === id);
+  if (row && !row._lite) return row;
+  if (rowHydration.has(id)) return rowHydration.get(id);
+  const job = serverApi
+    .requestDetail(id)
+    .then((bundle) => {
+      mergeRequestDetail(bundle);
+      return rows.find((r) => r.id === id);
+    })
+    .finally(() => rowHydration.delete(id));
+  rowHydration.set(id, job);
+  return job;
+};
+
+document.addEventListener(
+  "click",
+  (e) => {
+    const rowBtn = e.target.closest("[data-row],[data-next-row],[data-quick-row],[data-open-chat]");
+    if (!rowBtn || !serverConnected) return;
+    const id =
+      rowBtn.dataset.row ||
+      rowBtn.dataset.nextRow ||
+      rowBtn.dataset.quickRow ||
+      rowBtn.closest("tr,[data-row]")?.dataset?.row ||
+      (rowBtn.dataset.openChat && selected ? selected : null);
+    if (id) void ensureManagerRowHydrated(id);
+  },
+  true,
+);
+
 function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
   if (!Array.isArray(snapshot.rows) || !snapshot.manager?.id) throw new Error("Некорректный ответ сервера");
   managerId = snapshot.manager.id;
@@ -68,7 +162,7 @@ function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
     for (const key of Object.keys(drafts)) delete drafts[key];
     try {
       const saved = JSON.parse(localStorage.getItem(`manager-chat-drafts-${managerId}`) || "{}");
-      Object.assign(drafts, saved.values || {});
+      if (!saved.savedAt || Date.now() - saved.savedAt <= DRAFT_TTL_MS) Object.assign(drafts, saved.values || {});
       savedDraftAssignments = saved.assignments || {};
     }
     catch { /* An invalid or unavailable local cache is ignored. */ }
@@ -98,11 +192,31 @@ function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
   const priorChatKey = selected && tab === "chat" ? chatKey(rows.find(row => row.id === selected) || {id: selected}, chatRole) : "";
   const priorThread = $("thread");
   const keepScroll = priorThread && tab === "chat" ? priorThread.scrollHeight - priorThread.scrollTop - priorThread.clientHeight < 90 : false;
-  replaceValues(logs, snapshot.messages);
+  const liteSnapshot = !!snapshot.lite;
+  if (liteSnapshot) {
+    Object.assign(unreadByRole, snapshot.unreadByRole || {});
+    Object.assign(quoteDrafts, snapshot.quoteDrafts || {});
+    Object.assign(logs, snapshot.messages || {});
+    Object.assign(notesByOrder, snapshot.notes || {});
+    for (const [id, metadata] of Object.entries(snapshot.files || {})) {
+      const previous = fileRegistry.get(id);
+      fileRegistry.set(id, {
+        ...metadata,
+        type: metadata.mime || "application/octet-stream",
+        url: previous?.url,
+        file: previous?.file,
+        blob: previous?.blob,
+      });
+    }
+  } else {
+    replaceValues(logs, snapshot.messages);
+    replaceValues(notesByOrder, snapshot.notes);
+    replaceValues(unreadByRole, snapshot.unreadByRole);
+    replaceValues(quoteDrafts, snapshot.quoteDrafts);
+  }
   panelSequence = snapshot.sequence || panelSequence;
-  replaceValues(notesByOrder, snapshot.notes);
-  replaceValues(unreadByRole, snapshot.unreadByRole);
-  replaceValues(quoteDrafts, snapshot.quoteDrafts);
+  panelEpoch = snapshot.epoch || panelEpoch;
+  appliedPanelSequence = panelSequence;
   reqMacros = snapshot.requisiteMacros || [];
   const accessibleIds = new Set(rows.filter(row => row.owner).map(row => row.id));
   for (const id of previouslyOwned) {
@@ -122,15 +236,23 @@ function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
     }
   }
   saveChatDrafts();
-  for (const [id, entry] of fileRegistry) {
-    if (!snapshot.files?.[id] && !id.startsWith("file-")) {
-      if (entry.url) URL.revokeObjectURL(entry.url);
-      fileRegistry.delete(id);
+  if (!liteSnapshot) {
+    for (const [id, entry] of fileRegistry) {
+      if (!snapshot.files?.[id] && !id.startsWith("file-")) {
+        if (entry.url) URL.revokeObjectURL(entry.url);
+        fileRegistry.delete(id);
+      }
     }
-  }
-  for (const [id, metadata] of Object.entries(snapshot.files || {})) {
-    const previous = fileRegistry.get(id);
-    fileRegistry.set(id, { ...metadata, type: metadata.mime || "application/octet-stream", url: previous?.url, file: previous?.file, blob: previous?.blob });
+    for (const [id, metadata] of Object.entries(snapshot.files || {})) {
+      const previous = fileRegistry.get(id);
+      fileRegistry.set(id, {
+        ...metadata,
+        type: metadata.mime || "application/octet-stream",
+        url: previous?.url,
+        file: previous?.file,
+        blob: previous?.blob,
+      });
+    }
   }
   window.managerCapacity = snapshot.capacity || {ready:0, paused:0};
   document.querySelector(".manager-static228").textContent = `Менеджер · ${snapshot.manager.name}`;
@@ -154,6 +276,10 @@ function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
     }
   }
   if (serverConnected) revealPanel();
+  if (serverConnected && selected) {
+    const current = rows.find((r) => r.id === selected);
+    if (current?._lite) void ensureManagerRowHydrated(selected).then(() => renderPage && render());
+  }
 }
 
 const originalCapacity = renderCapacity;
@@ -177,6 +303,26 @@ async function waitForTelegramInitData(maxMs = 4000) {
   return Boolean(serverApi.initData?.());
 }
 
+function mergeLiveChatUpdates(snapshot) {
+  if (!selected) return false;
+  const incoming = snapshot.rows.find(row => row.id === selected);
+  if (!incoming) return false;
+  const idx = rows.findIndex(row => row.id === selected);
+  if (idx < 0) return false;
+  rows[idx] = Object.assign(rows[idx], incoming);
+  if (snapshot.unreadByRole?.[selected]) unreadByRole[selected] = snapshot.unreadByRole[selected];
+  if (snapshot.messages) {
+    for (const [key, records] of Object.entries(snapshot.messages)) {
+      if (key.startsWith(`${selected}|`)) logs[key] = records;
+    }
+  }
+  renderChat(rows[idx]);
+  panelSequence = snapshot.sequence ?? panelSequence;
+  panelEpoch = snapshot.epoch || panelEpoch;
+  appliedPanelSequence = panelSequence;
+  return true;
+}
+
 async function connectManagerFrontend({ background = false } = {}) {
   if (requestBusy) return;
   try {
@@ -184,18 +330,19 @@ async function connectManagerFrontend({ background = false } = {}) {
     if (!serverApi.initData?.() && !document.querySelector('meta[name="dev-manager-id"]')?.content) {
       throw Object.assign(new Error("Telegram не передал данные входа. Закройте окно и нажмите «📱 Открыть панель» под сообщением бота (не ссылку в браузере и не закладку)."), { status: 401 });
     }
-    const snapshot = await serverApi.bootstrap();
+    const snapshot = await serverApi.bootstrap(true);
     serverConnected = true;
     document.body.classList.remove("server-offline");
     setConnection("");
-    if (background && (document.querySelector("dialog[open]") || tab === "chat" || isBoard())) {
+    if (background && tab === "chat" && selected && snapshot.rows.some(row => row.id === selected)) {
+      mergeLiveChatUpdates(snapshot);
+    } else if (background && (document.querySelector("dialog[open]") || isBoard())) {
       const changed = JSON.stringify(snapshot.rows.map(row => [row.id, row.version, row.unread])) !== JSON.stringify(rows.map(row => [row.id, row.version, row.unread]));
       if (changed) {
-        pendingSnapshot = snapshot;
+        if (!pendingSnapshot || (snapshot.sequence || 0) >= (pendingSnapshot.sequence || 0)) pendingSnapshot = snapshot;
         $("liveBoard").hidden = false;
         $("liveBoardText").textContent = "Есть обновления";
       }
-      // Access revocation is immediate, even while reading a conversation.
       if (selected && !snapshot.rows.some(row => row.id === selected)) applyServerSnapshot(snapshot);
     } else applyServerSnapshot(snapshot);
     void window.ManagerTemplates?.loadAllMessageTemplates?.();
@@ -230,7 +377,7 @@ async function runServerCommand(row, command, payload = {}, after) {
     toast(error.message);
     if ([403,409,502].includes(error.status)) {
       // Keep the operation key until the user sees the server state.
-      const snapshot = await serverApi.bootstrap().catch(() => null);
+      const snapshot = await serverApi.bootstrap(true).catch(() => null);
       if (snapshot) applyServerSnapshot(snapshot, {renderPage:!document.querySelector("dialog[open]")});
       if (snapshot && error.status === 502) refreshOpenDialogs();
     }
@@ -388,7 +535,7 @@ async function sendIntegratedChat(row) {
       } else {
         await serverApi.sendCustomerChat(appId, { files, caption: text, replyToMsgId });
       }
-      const snapshot = await serverApi.bootstrap();
+      const snapshot = await serverApi.bootstrap(true);
       applyServerSnapshot(snapshot, { renderPage: false });
     }
     delete drafts[key];
@@ -408,42 +555,262 @@ async function sendIntegratedChat(row) {
   }
 }
 
+const SERVER_OFFICE_PREVIEW_RE =
+  /\.(docx|doc|xlsx|xls|pptx|txt|csv|json|md|markdown|zip|rar|7z)$/i;
+const SERVER_MEDIA_PREVIEW_RE = /\.(mp3|wav|ogg|m4a|mp4|webm)$/i;
+const PDF_EMBED_MAX_BYTES = 25 * 1024 * 1024;
+const MEDIA_EMBED_MAX_BYTES = 80 * 1024 * 1024;
+
+function bindPreviewDownload(id, item) {
+  const btn = $("filePreviewDownload");
+  if (!btn) return;
+  btn.href = "#";
+  btn.onclick = async (event) => {
+    event.preventDefault();
+    try {
+      if (!item.file && serverConnected) {
+        const blob = await serverApi.file(id);
+        item.file = new File([blob], item.name, { type: blob.type });
+        item.blob = item.file;
+        item.url = registerPreviewBlob(id, item.file);
+      }
+      if (item.url) {
+        const anchor = document.createElement("a");
+        anchor.href = item.url;
+        anchor.download = item.name;
+        anchor.click();
+      } else {
+        downloadBlob(await serverApi.file(id), item.name);
+      }
+    } catch (error) {
+      toast(error.message);
+    }
+  };
+}
+
+async function ensurePreviewBlob(id, item) {
+  if (item.blob && item.url) return item.blob;
+  const blob = await serverApi.file(id);
+  item.file = new File([blob], item.name, { type: blob.type || "application/octet-stream" });
+  item.blob = item.file;
+  item.url = registerPreviewBlob(id, item.file);
+  item.type = item.file.type;
+  return item.blob;
+}
+
+function renderPdfVisual(body, blobUrl, name) {
+  body.replaceChildren();
+  const frame = document.createElement("iframe");
+  frame.title = "Просмотр PDF " + name;
+  frame.setAttribute("sandbox", "");
+  frame.setAttribute("referrerpolicy", "no-referrer");
+  frame.src = blobUrl;
+  const note = document.createElement("p");
+  note.className = "preview-note227";
+  note.textContent =
+    "Встроенный просмотр зависит от WebView. Если экран пустой — «Текстовая версия» или скачайте оригинал.";
+  body.append(frame, note);
+}
+
+async function showServerPdfPreview(id, item) {
+  const dialog = $("filePreview");
+  $("filePreviewTitle").textContent = item.name;
+  $("filePreviewMeta").textContent = "Загрузка PDF…";
+  $("filePreviewBody").replaceChildren();
+  const wait = document.createElement("div");
+  wait.className = "load227 preview-wait227";
+  wait.setAttribute("role", "status");
+  wait.textContent = "Загружаем PDF…";
+  $("filePreviewBody").append(wait);
+  bindPreviewDownload(id, item);
+  dialog.showModal();
+  try {
+    const blob = await ensurePreviewBlob(id, item);
+    const meta = await serverApi.preview(id).catch(() => null);
+    const body = $("filePreviewBody");
+    body.removeAttribute("aria-busy");
+    const parts = [fileSize(item.size)];
+    if (meta?.page_count) parts.push(`${meta.page_count} стр.`);
+    $("filePreviewMeta").textContent = parts.join(" · ");
+    const head = dialog.querySelector(".file-preview-head");
+    head.querySelector(".preview-pdf-toggle")?.remove();
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "secondary preview-pdf-toggle";
+    const canVisual =
+      blob.size <= PDF_EMBED_MAX_BYTES &&
+      (await blob.slice(0, 5).text()).startsWith("%PDF");
+    const showVisual = () => {
+      if (!canVisual) return toast("Визуальный просмотр недоступен для этого файла");
+      renderPdfVisual(body, item.url, item.name);
+      toggle.textContent = "Текстовая версия";
+      toggle.onclick = () => void showText();
+    };
+    const showText = async () => {
+      try {
+        renderManagerPreviewBody(meta || (await serverApi.preview(id)), item);
+        toggle.textContent = "Визуальный PDF";
+        toggle.onclick = showVisual;
+      } catch (error) {
+        toast(error.message);
+      }
+    };
+    head.append(toggle);
+    if (canVisual) {
+      toggle.textContent = "Текстовая версия";
+      toggle.onclick = () => void showText();
+      showVisual();
+    } else if (meta) {
+      toggle.textContent = "Обновить текст";
+      toggle.onclick = () => void showText();
+      await showText();
+      toast("PDF слишком большой для визуального просмотра — показан текст");
+    } else {
+      throw new Error("Не удалось открыть PDF");
+    }
+    window.ManagerViewer?.decorate?.(id);
+  } catch (error) {
+    dialog.close();
+    toast(error.message || "Не удалось открыть PDF");
+  }
+}
+
+async function showServerMediaPreview(id, item) {
+  const dialog = $("filePreview");
+  if ((item.size || 0) > MEDIA_EMBED_MAX_BYTES) {
+    return toast("Файл слишком большой для встроенного плеера. Скачайте оригинал.");
+  }
+  $("filePreviewTitle").textContent = item.name;
+  $("filePreviewMeta").textContent = "Загрузка медиа…";
+  $("filePreviewBody").innerHTML =
+    '<div class="load227 preview-wait227" role="status">Подготовка воспроизведения…</div>';
+  bindPreviewDownload(id, item);
+  dialog.showModal();
+  try {
+    const meta = await serverApi.preview(id);
+    const blob = await ensurePreviewBlob(id, item);
+    const body = $("filePreviewBody");
+    body.replaceChildren();
+    const el = document.createElement(meta.media_type === "video" ? "video" : "audio");
+    el.controls = true;
+    el.playsInline = true;
+    el.className = "preview-media227";
+    el.src = item.url;
+    el.setAttribute("aria-label", item.name);
+    $("filePreviewMeta").textContent = `${fileSize(item.size)} · ${meta.mime || item.type || "медиа"}`;
+    body.append(el);
+    const note = document.createElement("p");
+    note.className = "preview-note227";
+    note.textContent =
+      "Если плеер не стартует в Telegram — скачайте файл и откройте во внешнем приложении.";
+    body.append(note);
+    window.ManagerViewer?.decorate?.(id);
+  } catch (error) {
+    dialog.close();
+    toast(error.message);
+  }
+}
+
+function renderManagerPreviewBody(preview, item) {
+  const body = $("filePreviewBody");
+  body.replaceChildren();
+  const meta = [];
+  if (preview.page_count) meta.push(`${preview.page_count} стр. PDF`);
+  if (preview.sheet_name)
+    meta.push(
+      `Лист: ${preview.sheet_name}` +
+        (preview.sheet_count > 1 ? ` (всего ${preview.sheet_count})` : ""),
+    );
+  if (preview.slide_count) meta.push(`Слайдов: ${preview.slide_count}`);
+  if (preview.truncated) meta.push("Показана часть файла");
+  if (preview.entry_count != null)
+    meta.push(`Файлов в архиве: ${preview.entry_count}`);
+  $("filePreviewMeta").textContent = [fileSize(item.size), ...meta].filter(Boolean).join(" · ");
+
+  if (["zip", "rar", "7z"].includes(preview.kind)) {
+    const note = document.createElement("p");
+    note.className = "preview-note227";
+    note.textContent = preview.note || "Только список содержимого.";
+    const wrap = document.createElement("div");
+    wrap.className = "manager-zip-preview";
+    const rows = (preview.entries || [])
+      .map(
+        (e) =>
+          `<tr><td>${esc(e.name)}</td><td>${fileSize(e.size)}</td><td>${fileSize(e.compressed)}</td></tr>`,
+      )
+      .join("");
+    wrap.innerHTML = `<table class="manager-sheet-preview"><thead><tr><th>Имя</th><th>Размер</th><th>Сжато</th></tr></thead><tbody>${rows || '<tr><td colspan="3">Пустой архив</td></tr>'}</tbody></table>`;
+    body.append(note, wrap);
+    if (preview.truncated) {
+      const more = document.createElement("p");
+      more.className = "preview-note227";
+      more.textContent = "Список обрезан по лимиту безопасности.";
+      body.append(more);
+    }
+    return;
+  }
+  if (preview.kind === "xlsx" || preview.kind === "xls" || preview.kind === "csv") {
+    const table = document.createElement("div");
+    table.className = "manager-sheet-preview";
+    table.innerHTML = preview.html;
+    body.append(table);
+    return;
+  }
+  if (preview.text != null) {
+    const text = document.createElement("pre");
+    text.textContent = preview.text;
+    body.append(text);
+    return;
+  }
+  const fallback = document.createElement("p");
+  fallback.textContent = "Предпросмотр недоступен. Скачайте оригинал.";
+  body.append(fallback);
+}
+
 const originalPreviewFile = previewFile;
 previewFile = async function (id) {
   const item = fileRegistry.get(id);
   if (!item) return toast("Файл недоступен");
+  if (serverConnected && /\.pdf$/i.test(item.name)) {
+    return showServerPdfPreview(id, item);
+  }
+  if (serverConnected && SERVER_MEDIA_PREVIEW_RE.test(item.name)) {
+    return showServerMediaPreview(id, item);
+  }
+  if (serverConnected && SERVER_OFFICE_PREVIEW_RE.test(item.name)) {
+    const dialog = $("filePreview");
+    $("filePreviewTitle").textContent = item.name;
+    $("filePreviewMeta").textContent = "Загрузка предпросмотра…";
+    $("filePreviewBody").replaceChildren();
+    const wait = document.createElement("div");
+    wait.className = "load227 preview-wait227";
+    wait.setAttribute("role", "status");
+    wait.textContent = "Читаем файл на сервере…";
+    $("filePreviewBody").append(wait);
+    bindPreviewDownload(id, item);
+    dialog.showModal();
+    try {
+      const preview = await serverApi.preview(id);
+      renderManagerPreviewBody(preview, item);
+      window.ManagerViewer?.decorate?.(id);
+      return;
+    } catch (error) {
+      dialog.close();
+      return toast(error.message);
+    }
+  }
   if (!item.file) {
     try {
       const blob = await serverApi.file(id);
-      item.file = new File([blob], item.name, {type:blob.type});
+      item.file = new File([blob], item.name, { type: blob.type });
       item.blob = item.file;
-      item.url = URL.createObjectURL(item.file);
+      item.url = registerPreviewBlob(id, item.file);
       item.type = blob.type;
-    } catch (error) { return toast(error.message); }
+    } catch (error) {
+      return toast(error.message);
+    }
   }
-  if (/\.(docx|xlsx|pdf)$/i.test(item.name)) {
-    try {
-      const preview = await serverApi.preview(id);
-      $("filePreviewTitle").textContent = item.name;
-      $("filePreviewMeta").textContent = fileSize(item.size);
-      $("filePreviewDownload").href = item.url;
-      $("filePreviewDownload").download = item.name;
-      const body = $("filePreviewBody");
-      body.replaceChildren();
-      if (preview.kind === "docx" || preview.kind === "pdf") {
-        const text = document.createElement("pre");
-        text.textContent = preview.text;
-        body.append(text);
-      } else {
-        const table = document.createElement("div");
-        table.className = "manager-sheet-preview";
-        table.innerHTML = preview.html;
-        body.append(table);
-      }
-      $("filePreview").showModal();
-      return;
-    } catch (error) { return toast(error.message); }
-  }
+  bindPreviewDownload(id, item);
   await originalPreviewFile(id);
 };
 
@@ -525,7 +892,7 @@ window.addEventListener("click", async event => {
     if (ids.length) await zip224(ids, `materials-${matRow.displayId}.zip`);
   } else if (button.id === "applyLive" && pendingSnapshot) {
     stopLocal(event);
-    applyServerSnapshot(pendingSnapshot);
+    if ((pendingSnapshot.sequence || 0) >= appliedPanelSequence) applyServerSnapshot(pendingSnapshot);
     pendingSnapshot = null;
     $("liveBoard").hidden = true;
   }
@@ -560,8 +927,13 @@ async function pollPanelFeed() {
       schedulePoll(5000);
       return;
     }
-    const feed = await serverApi.events(panelSequence);
-    panelSequence = feed.sequence ?? panelSequence;
+    const feed = await serverApi.events(appliedPanelSequence, panelEpoch);
+    if (feed.epoch && feed.epoch !== panelEpoch) {
+      await connectManagerFrontend({ background: true });
+      pollFailures = 0;
+      schedulePoll(5000);
+      return;
+    }
     if (feed.refresh) await connectManagerFrontend({ background: true });
     pollFailures = 0;
     schedulePoll(5000);

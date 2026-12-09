@@ -39,8 +39,14 @@ def offer_format(order, app, offer: dict) -> str:
         if order.parts_count and order.parts_count > 1
         else ""
     )
-    att = len(app.draft_attachments or []) if app else 0
-    files = f"\nМатериалы заказчика: <b>{att}</b> файл(ов) (после принятия)" if att else ""
+    approved = 0
+    if app:
+        package = (app.payment_stages[app.current_stage].get("material_package") if app.payment_stages else None) or app.manager_panel.get("package") or {}
+        approved = len([row for row in package.get("files", []) if row.get("status") == "accepted"])
+        if not approved:
+            materials = app.manager_panel.get("materials", {})
+            approved = sum(1 for meta in materials.values() if meta.get("status") == "accepted" and meta.get("selected"))
+    files = f"\nОдобренные материалы к заданию: <b>{approved}</b> файл(ов)" if approved else ""
     return (
         f"📋 <b>Предложение по заказу</b> <code>{order.id[:8]}</code>\n"
         f"{escape_html(order.work_type_name)} — {escape_html(order.topic[:80])}\n"

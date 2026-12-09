@@ -18,12 +18,14 @@ from bot.payment_receipt_util import receipt_file_entries
 from bot.storage import ApplicationDraft, MemoryStore, utc_now_iso
 
 MOSCOW = ZoneInfo("Europe/Moscow")
-panel_sequence = 0
+from bot.panel_feed_persist import bump_persisted_sequence, load_feed_state
+
+panel_sequence, panel_epoch = load_feed_state()
 
 
 def bump_panel_sequence() -> int:
     global panel_sequence
-    panel_sequence += 1
+    panel_sequence = bump_persisted_sequence(panel_sequence, panel_epoch)
     return panel_sequence
 
 
@@ -61,6 +63,7 @@ def revision(st: MemoryStore, app: ApplicationDraft) -> int:
     }
     payload["application"]["manager_panel"].pop("commands", None)
     payload["application"]["manager_panel"].pop("uploads", None)
+    payload["application"]["manager_panel"].pop("upload_usage", None)
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()
     return int(hashlib.sha256(encoded).hexdigest()[:12], 16)
 
@@ -245,7 +248,16 @@ def row_projection(st, app, manager_id):
         "files": [], "events": [], "unread": 0,
     }
     if not own:
-        base.update(amount=0, person="Заказчик")
+        base.update(
+            amount=0,
+            person="Заказчик",
+            desc="",
+            files=[],
+            events=[],
+            materialIds=[],
+            receiptIds=[],
+            paymentStages=[],
+        )
         return base, {}, {}, []
     catalog = file_catalog(st, app)
     material_reviews = meta.get("materials", {})
@@ -297,7 +309,13 @@ def row_projection(st, app, manager_id):
             payout = next((p for p in payouts if p.get("stage") == index), None)
             stages.append({
                 "id": stage.get("id", f"{app.id}-{index}"), "name": stage.get("name", f"Этап {index + 1}"),
-                "result": stage["description"], "price": stage["amount_rub"],
+                "result": (
+                    stage["description"]
+                    if stage.get("revision_state") != "pending"
+                    else stage.get("committed_description", stage["description"])
+                ),
+                "price": stage["amount_rub"],
+                "pendingSpec": stage.get("pending_spec_description") if stage.get("revision_state") == "pending" else None,
                 "fee": stage.get("executor_fee_kopecks", stage["amount_rub"] * 30) // 100,
                 "execDue": local_time(stage.get("executor_deadline") or (order.deadline_at if order else meta.get("executor_deadline"))),
                 "clientDue": local_time(stage.get("customer_deadline") or app.customer_deadline_at),
@@ -319,36 +337,128 @@ def row_projection(st, app, manager_id):
     return base, catalog, messages, meta.get("notes", [])
 
 
-def bootstrap(st: MemoryStore, manager_id: int) -> dict:
-    result = {"manager": {"id": str(manager_id), "name": str(manager_id)},
-              "sequence": panel_sequence,
-              "managers": [{"id": str(uid), "name": f"Менеджер {uid}"} for uid in sorted(settings.manager_ids())],
-              "rows": [], "messages": {}, "unreadByRole": {}, "notes": {}, "files": {}, "quoteDrafts": {}}
+def _unread_counts(st: MemoryStore, app, manager_id: int, assigned: int | None) -> tuple[int, int, int]:
+    order = st.order_for_application(app.id)
+    read_at = app.manager_panel.get("read_at", {}).get(str(manager_id), {}).get("customer", "")
+    customer_unread = (
+        sum(1 for message in st.client_messages_for_app(app.id) if message.get("at", "") > read_at)
+        if assigned == manager_id
+        else 0
+    )
+    executor_unread = (
+        sum(
+            1
+            for message in st.executor_conversation_for(order.id, order.executor_telegram_id)
+            if message.get("sender") == "executor" and not message.get("manager_read")
+        )
+        if order and order.executor_telegram_id and assigned == manager_id
+        else 0
+    )
+    unread_bucket = app.manager_panel.get("unread", {}).get(str(manager_id))
+    if isinstance(unread_bucket, bool) and unread_bucket:
+        customer_unread = max(1, customer_unread)
+    elif isinstance(unread_bucket, dict):
+        if unread_bucket.get("customer"):
+            customer_unread = max(1, customer_unread)
+        if unread_bucket.get("executor"):
+            executor_unread = max(1, executor_unread)
+    return customer_unread, executor_unread, customer_unread + executor_unread
+
+
+def request_detail(st: MemoryStore, app_id: str, manager_id: int) -> dict:
+    app = st.applications.get(app_id)
+    if not app:
+        raise HTTPException(404, "Заявка не найдена")
+    assigned = owner(st, app)
+    if assigned != manager_id and not (assigned is None and app.status == "awaiting_price"):
+        raise HTTPException(403, "Заявка недоступна этому менеджеру")
+    row, files, messages, notes = row_projection(st, app, manager_id)
+    customer_unread, executor_unread, total_unread = _unread_counts(st, app, manager_id, assigned)
+    row["unread"] = total_unread
+    bundle = {
+        "row": row,
+        "files": {key: {k: v for k, v in item.items() if k != "file_id"} for key, item in files.items()},
+        "messages": {f"{app.id}|{role}": records for role, records in messages.items()},
+        "notes": {app.id: notes},
+        "unreadByRole": {app.id: {"customer": customer_unread, "executor": executor_unread}},
+    }
+    if assigned == manager_id and app.manager_panel.get("quote_draft"):
+        bundle["quoteDraft"] = app.manager_panel["quote_draft"]
+    return bundle
+
+
+def _hydrate_app_bundle(result: dict, st: MemoryStore, app, manager_id: int) -> None:
+    _, files, messages, notes = row_projection(st, app, manager_id)
+    result["files"].update(
+        {key: {k: v for k, v in item.items() if k != "file_id"} for key, item in files.items()}
+    )
+    result["notes"][app.id] = notes
+    for role, records in messages.items():
+        result["messages"][f"{app.id}|{role}"] = records
+    for item in result["rows"]:
+        if item.get("id") == app.id:
+            item.pop("_lite", None)
+            break
+    if owner(st, app) == manager_id and app.manager_panel.get("quote_draft"):
+        result["quoteDrafts"][app.id] = app.manager_panel["quote_draft"]
+
+
+def bootstrap(
+    st: MemoryStore,
+    manager_id: int,
+    *,
+    lite: bool = True,
+    hydrate_app_id: str | None = None,
+) -> dict:
+    result = {
+        "manager": {"id": str(manager_id), "name": str(manager_id)},
+        "sequence": panel_sequence,
+        "epoch": panel_epoch,
+        "lite": lite,
+        "managers": [{"id": str(uid), "name": f"Менеджер {uid}"} for uid in sorted(settings.manager_ids())],
+        "rows": [],
+        "messages": {},
+        "unreadByRole": {},
+        "notes": {},
+        "files": {},
+        "quoteDrafts": {},
+    }
     for app in sorted(st.applications.values(), key=lambda value: value.created_at, reverse=True):
         assigned = owner(st, app)
         if assigned != manager_id and not (assigned is None and app.status == "awaiting_price"):
             continue
         row, files, messages, notes = row_projection(st, app, manager_id)
-        order = st.order_for_application(app.id)
-        read_at = app.manager_panel.get("read_at", {}).get(str(manager_id), {}).get("customer", "")
-        customer_unread = sum(message.get("at", "") > read_at for message in st.client_messages_for_app(app.id)) if assigned == manager_id else 0
-        executor_unread = sum(1 for message in st.executor_conversation_for(order.id, order.executor_telegram_id) if message.get("sender") == "executor" and not message.get("manager_read")) if order and order.executor_telegram_id and assigned == manager_id else 0
-        if app.manager_panel.get("unread", {}).get(str(manager_id)):
-            customer_unread = max(1, customer_unread)
-        row["unread"] = customer_unread + executor_unread
+        customer_unread, executor_unread, total_unread = _unread_counts(st, app, manager_id, assigned)
+        row["unread"] = total_unread
+        if lite:
+            row["_lite"] = True
         result["rows"].append(row)
-        result["files"].update({key: {k: v for k, v in item.items() if k != "file_id"} for key, item in files.items()})
         result["unreadByRole"][app.id] = {"customer": customer_unread, "executor": executor_unread}
-        result["notes"][app.id] = notes
-        for role, records in messages.items():
-            result["messages"][f"{app.id}|{role}"] = records
+        if not lite:
+            result["files"].update(
+                {key: {k: v for k, v in item.items() if k != "file_id"} for key, item in files.items()}
+            )
+            result["notes"][app.id] = notes
+            for role, records in messages.items():
+                result["messages"][f"{app.id}|{role}"] = records
         if assigned == manager_id and app.manager_panel.get("quote_draft"):
             result["quoteDrafts"][app.id] = app.manager_panel["quote_draft"]
     executors = [uid for uid in settings.executor_ids() if st.get_role(uid) == "executor"]
     paused = sum(uid in st.executor_paused for uid in executors)
     result["capacity"] = {"ready": len(executors) - paused, "paused": paused}
-    result["requisiteMacros"] = [{"id": item["id"], "name": item["title"], "text": item["body"]} for item in st.manager_requisites_templates.get(str(manager_id), [])]
+    result["requisiteMacros"] = [
+        {"id": item["id"], "name": item["title"], "text": item["body"]}
+        for item in st.manager_requisites_templates.get(str(manager_id), [])
+    ]
     result["maxFileBytes"] = min(settings.customer_max_file_mb, 20) * 1024 * 1024
+    if lite and hydrate_app_id:
+        hydrate_app = st.applications.get(hydrate_app_id)
+        if hydrate_app:
+            assigned = owner(st, hydrate_app)
+            if assigned == manager_id or (
+                assigned is None and hydrate_app.status == "awaiting_price"
+            ):
+                _hydrate_app_bundle(result, st, hydrate_app, manager_id)
     return result
 
 

@@ -386,7 +386,27 @@ async def start_submission(callback: CallbackQuery, state: FSMContext) -> None:
     from bot.executor_notify import active_executor_sessions
     active_executor_sessions.add(callback.from_user.id)
     draft = store.executor_submission_drafts.get(order.id, {})
-    await state.update_data(submission_order=order.id, submission_files=list(draft.get("files", [])), submission_comment=draft.get("comment", ""))
+    seed = list(draft.get("files", []))
+    prior = store.submissions_for_order(order.id)
+    previous = prior[-1] if prior else None
+    if previous and previous.get("file_reviews"):
+        existing = {item.get("file_id") for item in seed if item.get("file_id")}
+        for idx, review in (previous.get("file_reviews") or {}).items():
+            if review.get("state") != "approved":
+                continue
+            try:
+                file_index = int(idx)
+            except (TypeError, ValueError):
+                continue
+            source_files = previous.get("files") or []
+            if file_index < 0 or file_index >= len(source_files):
+                continue
+            source = source_files[file_index]
+            if not source.get("file_id") or source["file_id"] in existing:
+                continue
+            seed.append({**source, "reuseFromIndex": file_index})
+            existing.add(source["file_id"])
+    await state.update_data(submission_order=order.id, submission_files=seed, submission_comment=draft.get("comment", ""))
     kb = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="✅ Передать на проверку")], [KeyboardButton(text="Отменить сдачу")]], resize_keyboard=True)
     await callback.answer()
     await callback.message.answer((f"Черновик восстановлен: файлов {len(draft.get('files', []))}.\n" if draft else "") + "Пришлите до 10 документов или фотографий и, при необходимости, комментарий текстом. Затем нажмите «Передать на проверку».", reply_markup=kb)

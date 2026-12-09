@@ -103,10 +103,30 @@
     syncTelegramTheme();
     telegram.onEvent?.("themeChanged", syncTelegramTheme);
   }
-  let devManagerId = document.querySelector('meta[name="dev-manager-id"]')?.content || "";
+  const productionMode = document.querySelector('meta[name="webapp-production"]')?.content === "1";
+  let devManagerId = productionMode ? "" : document.querySelector('meta[name="dev-manager-id"]')?.content || "";
+  function scrubInitDataFromUrl() {
+    try {
+      const url = new URL(location.href);
+      let changed = false;
+      if (url.searchParams.has("tgWebAppData")) {
+        url.searchParams.delete("tgWebAppData");
+        changed = true;
+      }
+      if (url.hash.includes("tgWebAppData")) {
+        url.hash = "";
+        changed = true;
+      }
+      if (changed) history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    } catch { /* ignore */ }
+  }
   function initData() {
     const direct = telegram?.initData || "";
-    if (direct) return direct;
+    if (direct) {
+      scrubInitDataFromUrl();
+      return direct;
+    }
+    if (productionMode) return "";
     const hash = new URLSearchParams(location.hash.slice(1)).get("tgWebAppData");
     if (hash) return hash;
     const query = new URLSearchParams(location.search).get("tgWebAppData");
@@ -146,12 +166,16 @@
   }
   window.ManagerAPI = Object.freeze({
     request, authHeaders, initData, desktopLike, applyTelegramChrome, applyDesktopViewport, syncTelegramTheme, maximizeWebApp,
-    bootstrap: () => request("/api/manager/bootstrap"),
+    bootstrap: (lite = true) =>
+      request(`/api/manager/bootstrap?lite=${lite ? "true" : "false"}`),
+    requestDetail: (appId) =>
+      request(`/api/manager/requests/${encodeURIComponent(appId)}`),
     listRequests: ({
       panel = "apps",
       filter: uiFilter = "all",
       search = "",
       status = "all",
+      statuses = "",
       sort = "priority",
       offset = 0,
       limit = 12,
@@ -167,6 +191,7 @@
         limit: String(limit),
         board: board ? "true" : "false",
       });
+      if (statuses) q.set("statuses", statuses);
       return request(`/api/manager/requests?${q}`);
     },
     saveQuoteDraft: (appId, values, version) =>
@@ -184,9 +209,11 @@
       return request(`/api/manager/requests/${encodeURIComponent(id)}/files`, {method:"POST", body, version, requestId});
     },
     file: (id) => request(`/api/manager/files/${encodeURIComponent(id)}/download`, {blob:true}),
+    previewCapabilities: () => request("/api/manager/files/preview-capabilities"),
     preview: (id) => request(`/api/manager/files/${encodeURIComponent(id)}/preview`),
     archive: (id, fileIds) => request(`/api/manager/requests/${encodeURIComponent(id)}/archive`, {method:"POST", body:{file_ids:fileIds}, blob:true}),
-    events: (since = 0) => request(`/api/manager/events?since=${since}`),
+    events: (since = 0, epoch = "") =>
+      request(`/api/manager/events?since=${encodeURIComponent(since)}&epoch=${encodeURIComponent(epoch || "")}`),
     sendCustomerChat: (appId, { text = "", files = [], caption = "", replyToMsgId = "" } = {}) => {
       const path = files.length > 1
         ? `/api/manager/applications/${encodeURIComponent(appId)}/messages/files`

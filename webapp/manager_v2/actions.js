@@ -187,7 +187,7 @@ initReqMacros = function (row) {
     try {
       const id = deleting || editingId;
       await serverApi.request(`/api/manager/requisites-templates${id ? "/" + encodeURIComponent(id) : ""}`, {method:deleting ? "DELETE" : id ? "PUT" : "POST", body:deleting ? undefined : {title:$("reqMacroName").value.trim(),body:$("reqMacroText").value.trim()}});
-      const snapshot = await serverApi.bootstrap();
+      const snapshot = await serverApi.bootstrap(true);
       reqMacros=snapshot.requisiteMacros;
       editingId=null;
       draw();

@@ -4710,7 +4710,11 @@ $("#btnPayOk")?.addEventListener("click", async () => {
   try {
     const data = await api(`/api/manager/applications/${appId}/payment/confirm`, {
       method: "POST",
-      body: JSON.stringify({ receipt_version: selectedApp()?.payment_receipt_version || "" }),
+      body: JSON.stringify({
+        receipt_version: selectedApp()?.payment_receipt_version || "",
+        actualAmount: selectedApp()?.price_rub || selectedApp()?.amount_due || 0,
+        bankConfirmed: true,
+      }),
     });
     if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
     await afterPaymentConfirmed(data, appId);

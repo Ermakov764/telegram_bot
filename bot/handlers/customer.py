@@ -2148,14 +2148,23 @@ async def customer_work_files(callback: CallbackQuery) -> None:
     order = _customer_review_order(callback, parts[2], parts[3]) if len(parts) == 4 else None
     if not order:
         return await callback.answer("Файлы недоступны для этой версии.", show_alert=True)
+    from bot.manager_delivery_service import customer_delivery_slots, customer_opened_slots
+
     rows = store.submissions_for_order(order.id)
     latest = rows[-1] if rows else None
-    files = (latest or {}).get("files") or []
-    indices = sorted({i for i in (latest or {}).get("customer_delivered_indices", []) if isinstance(i, int) and 0 <= i < len(files) and files[i].get("file_id")})
-    if not latest or latest.get("status") != "accepted" or not indices:
+    slots = customer_delivery_slots(latest)
+    if not latest or latest.get("status") != "accepted" or not slots:
         return await callback.answer("Переданные файлы не найдены. Напишите менеджеру.", show_alert=True)
-    opened = set(order.review_opened_indices or [])
-    keyboard = [[InlineKeyboardButton(text=f"{'✅' if i in opened else '📎'} {i + 1}. {(files[i].get('name') or 'Файл')[:35]}", callback_data=f"cust:workfile:{order.id[:8]}:{parts[3]}:{i}")] for i in indices]
+    opened = customer_opened_slots(order)
+    keyboard = [
+        [
+            InlineKeyboardButton(
+                text=f"{'✅' if row['slot'] in opened else '📎'} {row['slot'] + 1}. {(row.get('name') or 'Файл')[:35]}",
+                callback_data=f"cust:workfile:{order.id[:8]}:{parts[3]}:{row['slot']}",
+            )
+        ]
+        for row in slots
+    ]
     from bot.customer_acceptance import all_work_files_opened
     if all_work_files_opened(order, store):
         from bot.customer_acceptance import acceptance_keyboard
@@ -2172,12 +2181,15 @@ async def customer_work_file(callback: CallbackQuery) -> None:
     order = _customer_review_order(callback, parts[2], parts[3]) if len(parts) == 5 else None
     if not order or not parts[4].isdigit():
         return await callback.answer("Файл недоступен.", show_alert=True)
-    index = int(parts[4]); rows = store.submissions_for_order(order.id)
+    from bot.manager_delivery_service import customer_delivery_slots, customer_opened_slots
+
+    slot = int(parts[4])
+    rows = store.submissions_for_order(order.id)
     latest = rows[-1] if rows else None
-    files = (latest or {}).get("files") or []
-    if not latest or latest.get("status") != "accepted" or index not in (latest.get("customer_delivered_indices") or []) or index >= len(files) or not files[index].get("file_id"):
+    slots = customer_delivery_slots(latest)
+    item = next((row for row in slots if row.get("slot") == slot), None)
+    if not latest or latest.get("status") != "accepted" or not item or not item.get("file_id"):
         return await callback.answer("Файл недоступен.", show_alert=True)
-    item = files[index]
     try:
         if item.get("kind") == "photo":
             await callback.bot.send_photo(callback.from_user.id, item["file_id"])
@@ -2188,10 +2200,11 @@ async def customer_work_file(callback: CallbackQuery) -> None:
         return await callback.answer("Не удалось получить файл. Попробуйте ещё раз или напишите менеджеру.", show_alert=True)
     if not _customer_review_order(callback, parts[2], parts[3]):
         return await callback.answer("Статус заказа изменился. Откройте актуальную карточку.", show_alert=True)
-    opened = set(order.review_opened_indices or []); opened.add(index)
-    order.review_opened_indices = sorted(opened)
-    delivered = {i for i in (latest.get("customer_delivered_indices") or []) if isinstance(i, int) and 0 <= i < len(files) and files[i].get("file_id")}
-    order.review_opened_token = parts[3] if delivered and delivered.issubset(opened) else None
+    opened = set(order.review_opened_slots or [])
+    opened.add(slot)
+    order.review_opened_slots = sorted(opened)
+    delivered = {row["slot"] for row in slots}
+    order.review_opened_token = parts[3] if delivered and delivered.issubset(set(order.review_opened_slots or [])) else None
     store.save()
     from bot.customer_acceptance import acceptance_keyboard
     await callback.answer("Файл отправлен")

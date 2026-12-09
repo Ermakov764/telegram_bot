@@ -138,6 +138,7 @@ def list_requests(
     ui_filter: str = "all",
     search: str = "",
     status: str = "all",
+    statuses: str = "",
     sort: str = "priority",
     offset: int = 0,
     limit: int = 12,

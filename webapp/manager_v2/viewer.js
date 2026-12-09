@@ -107,9 +107,8 @@
     }
   }
 
-  const ux29OriginalPreview = previewFile;
-  previewFile = function (id) {
-    if (!fileRegistry.has(id)) return;
+  function ux29PreparePreview(id) {
+    if (!fileRegistry.has(id)) return false;
     const d = $("filePreview");
     const same = d.open;
     if (
@@ -127,7 +126,12 @@
       ".ux29-view-meta,.ux29-view-controls,.ux29-view-decision",
     ))
       el.remove();
-    ux29OriginalPreview(id);
+    return true;
+  }
+
+  function ux29AttachChrome(id) {
+    if (!fileRegistry.has(id)) return;
+    const d = $("filePreview");
     const head = d.querySelector(".file-preview-head");
     const body = $("filePreviewBody");
     const index = ux29PreviewIds.indexOf(id);
@@ -165,7 +169,27 @@
     ux29ViewScale();
     ux29PreviewObserver = new MutationObserver(ux29ViewScale);
     ux29PreviewObserver.observe(body, { childList: true, subtree: true });
+  }
+
+  const ux29OriginalPreview = previewFile;
+  previewFile = function (id) {
+    if (!ux29PreparePreview(id)) return;
+    const out = ux29OriginalPreview(id);
+    if (out && typeof out.then === "function") {
+      return out.then((value) => {
+        ux29AttachChrome(id);
+        return value;
+      });
+    }
+    ux29AttachChrome(id);
+    return out;
   };
+  window.ManagerViewer = Object.freeze({
+    decorate: (id) => {
+      if (!ux29PreparePreview(id)) return;
+      ux29AttachChrome(id);
+    },
+  });
   $("filePreview").addEventListener("close", () => {
     ux29PreviewObserver?.disconnect();
     ux29PreviewObserver = null;

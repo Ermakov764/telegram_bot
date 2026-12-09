@@ -6,14 +6,15 @@ from pathlib import PurePath
 from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 
 from bot import manager_panel as panel
 from bot.config import settings
+from bot.app_locks import application_lock
 from bot.storage import store, utc_now_iso
+from bot.upload_quota import reserve_upload_bytes
 
 router = APIRouter()
-locks: dict[str, asyncio.Lock] = {}
 
 
 def linked_application(token):
@@ -38,12 +39,61 @@ async def materials_status(token: str):
     app = linked_application(token)
     catalog = panel.file_catalog(store, app)
     materials = app.manager_panel.get("materials", {})
-    return {"title": app.topic, "number": app.id[:8], "files": [
-        {"name": item["name"], "status": materials.get(key, {}).get("status", "new"), "reason": materials.get(key, {}).get("rejectReason", "")}
-        for key, item in catalog.items()
-        if item["category"] == "material" and "заказчик" in item.get("source", "").lower()
-        and materials.get(key, {}).get("status") != "deleted"
-    ]}
+    return {
+        "title": app.topic,
+        "number": app.id[:8],
+        "files": [
+            {
+                "id": key,
+                "name": item["name"],
+                "size": item.get("size") or 0,
+                "status": materials.get(key, {}).get("status", "new"),
+                "reason": materials.get(key, {}).get("rejectReason", ""),
+            }
+            for key, item in catalog.items()
+            if item["category"] == "material"
+            and "заказчик" in item.get("source", "").lower()
+            and materials.get(key, {}).get("status") != "deleted"
+        ],
+    }
+
+
+def _customer_material_entry(app, catalog, key):
+    materials = app.manager_panel.get("materials", {})
+    item = catalog.get(key)
+    if not item or item["category"] != "material":
+        raise HTTPException(404, "Файл недоступен")
+    if "заказчик" not in item.get("source", "").lower():
+        raise HTTPException(403, "Файл недоступен")
+    if materials.get(key, {}).get("status") == "deleted":
+        raise HTTPException(404, "Файл удалён")
+    return item
+
+
+@router.get("/api/materials/{token}/files/{file_id}/download")
+async def download_customer_material(token: str, file_id: str):
+    from bot.webapp_api import _with_bot
+    from bot.webapp_files import download_telegram_file
+
+    app = linked_application(token)
+    catalog = panel.file_catalog(store, app)
+    item = _customer_material_entry(app, catalog, file_id)
+    async def load(bot):
+        return await download_telegram_file(bot, item["file_id"])
+
+    raw, mime, filename = await _with_bot(load)
+    from bot.webapp_api import _content_disposition_filename
+
+    name = item.get("name") or filename
+    return Response(
+        raw,
+        media_type=mime or "application/octet-stream",
+        headers={
+            "Content-Disposition": _content_disposition_filename(name, inline=False),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.post("/api/materials/{token}")
@@ -61,12 +111,16 @@ async def upload_materials(token: str, files: list[UploadFile] = File(...), comm
         if not raw or len(raw) > limit:
             raise HTTPException(413, "Файл должен иметь размер от 1 байта до 20 МБ")
         name = PurePath((file.filename or "file").replace("\\", "/")).name[:200]
+        from bot.upload_safety import assert_upload_allowed
+
+        assert_upload_allowed(name, mime=file.content_type or "", raw=raw)
         buffers.append((raw, name))
     fingerprint = hashlib.sha256(comment.encode())
     for raw, name in buffers:
         fingerprint.update(name.encode())
         fingerprint.update(hashlib.sha256(raw).digest())
-    async with locks.setdefault(app.id, asyncio.Lock()):
+    reserve_upload_bytes(app.manager_panel, sum(len(raw) for raw, _ in buffers))
+    async with application_lock(app.id):
         linked_application(token)
         operations = app.manager_panel.setdefault("customer_uploads", {})
         operation = operations.setdefault(operation_id, {"fingerprint": fingerprint.hexdigest(), "ids": []})
@@ -85,7 +139,12 @@ async def upload_materials(token: str, files: list[UploadFile] = File(...), comm
         await _with_bot(send)
         if not app.manager_panel.get("customer_upload_notified", {}).get(operation_id):
             manager_id = panel.owner(store, app)
-            app.manager_panel.setdefault("unread", {})[str(manager_id)] = True
+            bucket = app.manager_panel.setdefault("unread", {}).setdefault(str(manager_id), {})
+            if isinstance(bucket, bool):
+                bucket = {"customer": True}
+                app.manager_panel["unread"][str(manager_id)] = bucket
+            else:
+                bucket["customer"] = True
             panel.audit(app, app.customer_telegram_id, f"Заказчик загрузил материалов: {len(uploaded)}")
             app.manager_panel.setdefault("customer_upload_notified", {})[operation_id] = True
             if manager_id:

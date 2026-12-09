@@ -68,6 +68,27 @@ async def main() -> None:
             assert body["quoteDraft"]["values"]["orderTitle"] == "Test"
             assert body["quoteDraft"]["base_revision"]
 
+            multi = await client.get(
+                "/api/manager/requests",
+                params={
+                    "panel": "apps",
+                    "ui_filter": "all",
+                    "statuses": "new,quote",
+                    "limit": 5,
+                },
+            )
+            assert multi.status_code == 200
+            assert all(
+                r["status"] in ("new", "quote") for r in multi.json()["rows"]
+            )
+
+            stale = await client.put(
+                f"/api/manager/requests/{data1['rows'][0]['id']}/quote-draft",
+                json={"values": {"orderTitle": "Stale"}},
+                headers={"If-Match": "0"},
+            )
+            assert stale.status_code == 409
+
         print("OK: manager list API pagination and quote draft endpoint")
 
 

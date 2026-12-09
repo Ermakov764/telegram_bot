@@ -1,0 +1,17 @@
+[
+  {
+    "case": "390x844 production shell",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "768x1024 production shell",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
+    "case": "1280x720 production shell",
+    "result": "PASS",
+    "overflow_px": 0
+  }
+]

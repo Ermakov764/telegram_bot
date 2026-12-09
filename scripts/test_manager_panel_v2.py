@@ -65,7 +65,7 @@ async def main():
             assert health.headers['x-frame-options'] == 'SAMEORIGIN'
 
             async def snapshot():
-                response = await client.get('/api/manager/bootstrap')
+                response = await client.get('/api/manager/bootstrap', params={'lite': False})
                 assert response.status_code == 200, response.text
                 return next(row for row in response.json()['rows'] if row['id'] == application.id)
 
@@ -79,7 +79,16 @@ async def main():
             assert claimed.status_code == 200, claimed.text
             send_msg = await command('message.send', {'role':'customer', 'text':'Здравствуйте, уточняю детали'}, 'chat-msg')
             assert send_msg.status_code == 200, send_msg.text
-            assert send_msg.json()['messages'][f'{application.id}|customer'][-1]['text'] == 'Здравствуйте, уточняю детали'
+            detail = await client.get(f'/api/manager/requests/{application.id}')
+            assert detail.status_code == 200
+            assert detail.json()['messages'][f'{application.id}|customer'][-1]['text'] == 'Здравствуйте, уточняю детали'
+            lite_boot = await client.get('/api/manager/bootstrap', params={'lite': True})
+            assert lite_boot.status_code == 200
+            lite_body = lite_boot.json()
+            assert lite_body.get('lite') is True
+            assert lite_body.get('messages') == {}
+            lite_row = next(row for row in lite_body['rows'] if row['id'] == application.id)
+            assert lite_row.get('_lite') is True
             replay = await client.post(f'/api/manager/requests/{application.id}/commands', json={'command':'request.claim', 'payload':{}}, headers={'If-Match':str(free['version']), 'Idempotency-Key':'claim'})
             assert replay.status_code == 200
             stale = await command('note.create', {'text':'stale'}, 'stale', version=free['version'])
@@ -151,7 +160,7 @@ async def main():
             assert stage['revision_state'] == 'accepted' and order.status == 'in_progress'
             assert order.executor_telegram_id == 5
             new_message = st.add_executor_message(order.id, 'executor', 5, 'Сообщение нового исполнителя')
-            panel = (await client.get('/api/manager/bootstrap')).json()
+            panel = (await client.get('/api/manager/bootstrap', params={'lite': False})).json()
             chat = panel['messages'][f'{application.id}|executor']
             assert any(item.get('msgId') == new_message['id'] for item in chat)
             assert all(item.get('msgId') != old_message['id'] for item in chat)

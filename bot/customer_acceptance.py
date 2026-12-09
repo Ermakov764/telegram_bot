@@ -20,11 +20,19 @@ def ensure_delivery_token(order, st=store):
 
 
 def all_work_files_opened(order, st=store):
+    from bot.manager_delivery_service import customer_delivery_slots, customer_opened_slots
+
     submissions = st.submissions_for_order(order.id)
     latest = submissions[-1] if submissions else None
-    files = (latest or {}).get('files') or []
-    delivered = {i for i in (latest or {}).get('customer_delivered_indices', []) if isinstance(i, int) and 0 <= i < len(files) and files[i].get('file_id')}
-    return bool(order.review_delivery_token and order.review_opened_token == order.review_delivery_token and delivered and delivered.issubset(set(order.review_opened_indices or [])))
+    slots = customer_delivery_slots(latest)
+    delivered_slots = {row["slot"] for row in slots}
+    opened = customer_opened_slots(order)
+    return bool(
+        order.review_delivery_token
+        and order.review_opened_token == order.review_delivery_token
+        and delivered_slots
+        and delivered_slots.issubset(opened)
+    )
 
 
 def acceptance_keyboard(order, st=store):

@@ -94,7 +94,7 @@ python scripts/test_manager_list_api.py
 python scripts/test_manager_responsive_e2e.py   # нужен playwright + chromium
 ```
 
-Серверный список (UX-03): `GET /api/manager/requests` — фильтр, поиск, сортировка, `offset`/`limit` (мобильная доска использует его при подключении к API). Черновик заказа: `PUT /api/manager/requests/{id}/quote-draft` с `If-Match`. Просмотр файлов: docx, xlsx, pdf через `/api/manager/files/{id}/preview`.
+Серверный список (UX-03): `GET /api/manager/requests` — фильтр, поиск, сортировка, `offset`/`limit` (мобильная доска использует его при подключении к API). Черновик заказа: `PUT /api/manager/requests/{id}/quote-draft` с `If-Match`. Просмотр файлов: `bot/file_preview.py`, контракт `docs/FILE_PREVIEW_API.md` — `GET /api/manager/files/preview-capabilities`, `GET /api/manager/files/{id}/preview` (pdf, office, текст, csv, листинг zip), архив `POST .../archive`.
 
 ### Вариант A — только бот (без Web App)
 

@@ -36,9 +36,16 @@ async def update_spec(st, app, user, payload):
     require(payload.get("updatePackage") or description != stage["description"], "Техническое задание не изменилось")
     version = stage.get("spec_version", 1) + 1
     package = selected_package(st, app, index, version) if payload.get("updatePackage") else stage.get("material_package") or app.manager_panel.get("package", {"files": []})
-    stage.setdefault("spec_history", []).append({"version": version - 1, "before": stage["description"], "after": description, "reason": reason, "time": utc_now_iso()})
-    stage.update(description=description, spec_version=version, pending_material_package=package)
+    committed = stage.get("committed_description", stage["description"])
+    stage.setdefault("spec_history", []).append({"version": version - 1, "before": committed, "after": description, "reason": reason, "time": utc_now_iso()})
+    stage.setdefault("committed_description", committed)
+    stage.update(spec_version=version, pending_material_package=package, pending_spec_description=description)
     executor_id = stage.get("executor_id") or order.executor_telegram_id
+    if executor_id:
+        stage["description"] = committed
+    else:
+        stage["description"] = description
+        stage["committed_description"] = description
     if executor_id and executor_id not in stage.get("excluded_executor_ids", []):
         stage.update(executor_id=executor_id, revision_state="pending")
         stage["spec_offers"] = [{"executor_id": executor_id, "version": version, "status": "pending", "notified": False}]
@@ -128,6 +135,10 @@ async def stage_spec_callback(callback: CallbackQuery):
                 other["status"] = "expired"
         stage.update(executor_id=uid, revision_state="accepted")
         stage["material_package"] = stage.pop("pending_material_package", stage.get("material_package", {}))
+        proposed = stage.pop("pending_spec_description", None)
+        if proposed:
+            stage["description"] = proposed
+            stage["committed_description"] = proposed
         if index == app.current_stage:
             activate_stage_executor(store, app, order, stage)
         panel.audit(app, uid, f"Исполнитель согласовал этап {index + 1}, ТЗ v{version}")
@@ -141,5 +152,8 @@ async def stage_spec_callback(callback: CallbackQuery):
     else:
         return await callback.answer("Действие недоступно", show_alert=True)
     store.save()
+    from bot.panel_feed import touch_manager_panel_feed
+
+    touch_manager_panel_feed()
     await callback.answer("Решение сохранено")
     await callback.message.answer("Решение по этапу передано менеджеру.")

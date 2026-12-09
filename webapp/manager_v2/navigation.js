@@ -122,10 +122,245 @@
     );
   }
 
+  function ux29ServerReady() {
+    return (
+      typeof serverConnected !== "undefined" &&
+      serverConnected &&
+      window.ManagerAPI?.listRequests
+    );
+  }
+
+  function ux29UseServerList() {
+    return (
+      ux29ServerReady() &&
+      typeof isBoard === "function" &&
+      !isBoard() &&
+      ["tasks", "apps", "orders", "chats"].includes(page)
+    );
+  }
+
+  function ux29ListRecordHtml(r) {
+    return `<div class="record ${selected === r.id ? "selected" : ""}"><button class="item ${selected === r.id ? "active" : ""}" data-row="${esc(r.id)}"><div class="line"><small>${esc(r.displayId || r.id)} · ${esc(r.person)}${draftMark(r)}</small><span class="tag ${hot(r) ? "hot" : r.status === "closed" ? "good" : ""}">${info[r.status][0]}</span></div><h3>${esc(r.title)}</h3><div class="line"><small>${esc(r.due)}${r.amount ? " · " + money(r.amount) : ""}</small><span class="item-arrow" aria-hidden="true">›</span></div>${ownerChip(r)}${deadlineHTML(r)}${continuationHTML(r)}${stageBadge(r)}</button>${
+      isMine(r) && r.status !== "closed"
+        ? `<div class="record-actions">${["customer", "executor"]
+            .filter((role) => roleName(r, role))
+            .map(
+              (role) =>
+                `<button class="quick-chat ${unreadRole(r, role) ? "unread" : ""}" data-quick-row="${esc(r.id)}" data-quick-role="${role}" aria-label="Чат: ${roleTitle(role)} ${esc(roleName(r, role))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${icons.chats}</svg><span>${roleTitle(role)}</span>${countBadge(unreadRole(r, role))}</button>`,
+            )
+            .join("")}</div>`
+        : ""
+    }</div>`;
+  }
+
+  function ux29ServerPager(total, offset, limit) {
+    if (total <= limit) return "";
+    return `<div class="list-pager"><button class="secondary" data-list-offset="${Math.max(0, offset - limit)}" ${offset === 0 ? "disabled" : ""}>‹</button><small>${offset + 1}–${Math.min(offset + limit, total)} из ${total}</small><button class="secondary" data-list-offset="${offset + limit}" ${offset + limit >= total ? "disabled" : ""}>›</button></div>`;
+  }
+
+  let ux29ServerListReq = 0;
+  async function ux29RefreshServerList() {
+    if (!ux29UseServerList()) return;
+    const reqId = ++ux29ServerListReq;
+    const limit = 30;
+    const board = page !== "tasks";
+    $("list").innerHTML =
+      '<div class="lane-empty"><span class="spin227" aria-hidden="true"></span> Загрузка списка…</div>';
+    try {
+      const data = await window.ManagerAPI.listRequests({
+        panel: page,
+        filter,
+        search,
+        sort: boardSort || "priority",
+        offset: listOffset,
+        limit,
+        board,
+      });
+      if (reqId !== ux29ServerListReq) return;
+      ux29MergeRows(data.rows || []);
+      const list = data.rows || [];
+      const total = data.total ?? list.length;
+      $("list").innerHTML = list.length
+        ? list.map(ux29ListRecordHtml).join("")
+        : '<div class="empty">Ничего не найдено. Измените фильтр или поиск.</div>';
+      if (total > limit)
+        $("list").insertAdjacentHTML(
+          "beforeend",
+          ux29ServerPager(total, data.offset ?? listOffset, limit),
+        );
+    } catch {
+      if (reqId !== ux29ServerListReq) return;
+      $("list").innerHTML =
+        '<div class="empty">Не удалось загрузить список. Обновите снимок.</div>';
+    }
+  }
+
+  let ux29DesktopBoardReq = 0;
+  async function ux29DesktopBoard() {
+    if (!ux29ServerReady()) return ux29OldBoard();
+    const reqId = ++ux29DesktopBoardReq;
+    if (page === "tasks") {
+      $("filters").innerHTML = [
+        ["all", "Все"],
+        ["mine", "Мои"],
+        ["unread", "Непрочитанные"],
+      ]
+        .map(
+          ([k, t]) =>
+            `<button data-filter="${k}" class="${filter === k ? "active" : ""}">${t}</button>`,
+        )
+        .join("");
+    }
+    if (page === "orders") {
+      $("filters").innerHTML = [
+        ["active", "Активные"],
+        ["mine", "Мои"],
+        ["archive", "Архив"],
+      ]
+        .map(
+          ([k, t]) =>
+            `<button data-filter="${k}" class="${filter === k ? "active" : ""}">${t}</button>`,
+        )
+        .join("");
+    }
+    const ss = boardStages();
+    if (!ss.some((x) => x.id === stageFocus[page]))
+      stageFocus[page] =
+        ss.find((x) => rows.some((r) => x.statuses.includes(r.status)))?.id ||
+        ss[0]?.id;
+    const f = stageFocus[page];
+    const lim = boardPageSize();
+    $("list").innerHTML =
+      '<div class="lane-empty"><span class="spin227" aria-hidden="true"></span> Загрузка доски…</div>';
+    try {
+      const lanes = await Promise.all(
+        ss.map(async (x) => {
+          const key = page + "|" + x.id;
+          const offset = laneOffsets[key] || 0;
+          const data = await window.ManagerAPI.listRequests({
+            panel: page,
+            filter,
+            search,
+            statuses: x.statuses.join(","),
+            sort: boardSort || "priority",
+            offset,
+            limit: lim,
+            board: true,
+          });
+          return { x, data, key, offset, lim };
+        }),
+      );
+      if (reqId !== ux29DesktopBoardReq) return;
+      const merged = [];
+      for (const lane of lanes) ux29MergeRows(lane.data.rows || []);
+      for (const lane of lanes) merged.push(...(lane.data.rows || []));
+      const laneHtml = lanes
+        .map(({ x, data, offset, lim: laneLim }) => {
+          const items = data.rows || [];
+          const total = data.total ?? items.length;
+          const key = page + "|" + x.id;
+          laneOffsets[key] = Math.min(
+            offset,
+            Math.max(0, Math.floor((Math.max(total, 1) - 1) / laneLim) * laneLim),
+          );
+          return `<section class="lane" id="lane-${esc(x.id)}" data-lane="${esc(x.id)}" style="--stage:${x.color}"><div class="lane-head"><b>${x.name}</b><span class="lane-count">${total}</span></div><small class="lane-value">${items
+            .reduce(
+              (sum, r) =>
+                sum +
+                (x.id === "pay"
+                  ? currentStage(r)?.price ?? r.amount ?? 0
+                  : r.amount || 0),
+              0,
+            )
+            .toLocaleString("ru-RU")} ₽ · ${
+            x.id === "pay" ? "к оплате / на проверке" : "сумма карточек на странице"
+          }</small>${lanePager(x.id, total, laneOffsets[key], laneLim)}${items
+            .map(boardCard)
+            .join("")}${["assign", "work"].includes(x.id) ? futureSearchCards(merged) : ""}${
+            !items.length &&
+            !(
+              ["assign", "work"].includes(x.id) && futureSearchCards(merged)
+            )
+              ? '<div class="lane-empty">Нет карточек</div>'
+              : ""
+          }</section>`;
+        })
+        .join("");
+      $("list").innerHTML = `<div class="stage-strip" aria-label="Этапы воронки">${ss
+        .map((x) => {
+          const lane = lanes.find((l) => l.x.id === x.id);
+          const count = lane?.data.total ?? 0;
+          return `<button data-stage="${esc(x.id)}" class="${x.id === f ? "active" : ""}"><i class="stage-dot" style="--stage:${x.color}"></i>${x.name} <b>${count}</b></button>`;
+        })
+        .join("")}</div><p class="board-help">Карточка открывает детали. Перетаскивание на следующий этап открывает подтверждение действия.</p>${boardControls(
+        lanes.reduce((n, l) => n + (l.data.total || 0), 0),
+      )}<div class="board-scroll ${compactBoard ? "compact-board" : ""}" id="boardScroll">${laneHtml}</div>`;
+      const scroll = $("boardScroll");
+      const lane = $("lane-" + f);
+      if (scroll && lane)
+        scroll.scrollLeft = lane.offsetLeft - scroll.offsetLeft;
+      document.querySelectorAll(".lane").forEach((l) => {
+        l.ondragover = (e) => {
+          e.preventDefault();
+          l.classList.add("drag-over");
+        };
+        l.ondragleave = () => l.classList.remove("drag-over");
+        l.ondrop = (e) => {
+          e.preventDefault();
+          l.classList.remove("drag-over");
+          const id = e.dataTransfer.getData("text/plain");
+          const r = rows.find((z) => z.id === id);
+          if (!r) return;
+          const target = {
+            new: "quote",
+            quote: "wait",
+            verify:
+              r.kind === "order" && currentStage(r) && r.executor
+                ? "work"
+                : "assign",
+            review: "ready",
+            payout:
+              currentStage(r) && r.stageIndex + 1 < r.paymentStages.length
+                ? "wait"
+                : "closed",
+            refund: "closed",
+          }[r.status];
+          const next = target && stageFor({ status: target })?.id;
+          if (next !== l.dataset.lane || stageFor(r).id === next) {
+            toast("Этап меняется только после допустимого действия");
+            return;
+          }
+          selected = r.id;
+          tab = "overview";
+          mobileDetail = true;
+          render();
+          showModal();
+        };
+      });
+      document
+        .querySelectorAll("[data-drag-row][draggable]")
+        .forEach(
+          (c) =>
+            (c.ondragstart = (e) =>
+              e.dataTransfer.setData("text/plain", c.dataset.dragRow)),
+        );
+    } catch {
+      if (reqId !== ux29DesktopBoardReq) return;
+      ux29OldBoard();
+    }
+  }
+
   const ux29OldBoard = renderBoard;
   renderBoard = function () {
     if (ux29Compact.matches) void ux29MobileBoard();
+    else if (ux29ServerReady()) void ux29DesktopBoard();
     else ux29OldBoard();
+  };
+
+  const ux29OldRenderBase = renderBase;
+  renderBase = function () {
+    ux29OldRenderBase();
+    if (ux29UseServerList()) void ux29RefreshServerList();
   };
 
   function ux29Filters() {
@@ -213,10 +448,12 @@
       if (nativeOninput) nativeOninput.call(searchInput, e);
       clearTimeout(ux29SearchTimer);
       ux29SearchTimer = setTimeout(() => {
+        listOffset = 0;
         if (ux29Compact.matches && isBoard()) {
           ux29Offsets[ux29ListKey()] = 0;
           ux29MobileBoard();
-        }
+        } else if (ux29UseServerList()) void ux29RefreshServerList();
+        else if (!ux29Compact.matches && isBoard()) void ux29DesktopBoard();
       }, 350);
     });
   }
