@@ -210,7 +210,15 @@
     },
     file: (id) => request(`/api/manager/files/${encodeURIComponent(id)}/download`, {blob:true}),
     previewCapabilities: () => request("/api/manager/files/preview-capabilities"),
-    preview: (id) => request(`/api/manager/files/${encodeURIComponent(id)}/preview`),
+    preview: async (id) => {
+      let last = null;
+      for (let attempt = 0; attempt < 45; attempt += 1) {
+        last = await request(`/api/manager/files/${encodeURIComponent(id)}/preview`);
+        if (!last || last.kind !== "pending") return last;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      return last;
+    },
     archive: (id, fileIds) => request(`/api/manager/requests/${encodeURIComponent(id)}/archive`, {method:"POST", body:{file_ids:fileIds}, blob:true}),
     events: (since = 0, epoch = "") =>
       request(`/api/manager/events?since=${encodeURIComponent(since)}&epoch=${encodeURIComponent(epoch || "")}`),

@@ -133,6 +133,21 @@ async def upload_materials(token: str, files: list[UploadFile] = File(...), comm
                 telegram_id, kind = await store_receipt_in_telegram(bot, app.customer_telegram_id, raw, name, as_photo=False)
                 file_id = f"{app.id}_{uuid4().hex[:20]}"
                 item = {"id": file_id, "file_id": telegram_id, "name": name, "size": len(raw), "kind": kind, "mime": resolve_content_mime(raw, "", name), "category": "material", "source": "Ссылка · заказчик", "hash": hashlib.sha256(raw).hexdigest(), "at": utc_now_iso(), "comment": comment}
+                from bot.file_service_client import FileServiceError, ufs_enabled, upload_bytes
+
+                if ufs_enabled():
+                    try:
+                        item["ufs_version_id"] = await asyncio.to_thread(
+                            upload_bytes,
+                            scope_id=app.id,
+                            actor_id=f"customer:{app.customer_telegram_id}",
+                            name=name,
+                            raw=raw,
+                            idempotency_key=f"{operation_id}:{name}:{item['hash']}",
+                            source="customer_link",
+                        )
+                    except FileServiceError:
+                        pass
                 app.manager_panel.setdefault("files", []).append(item)
                 uploaded.append(file_id)
                 store.save()

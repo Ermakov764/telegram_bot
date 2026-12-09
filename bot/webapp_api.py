@@ -2462,7 +2462,10 @@ async def manager_index() -> HTMLResponse:
 
 
 from bot.manager_panel_api import router as manager_panel_router
+from bot.ufs_admin_api import router as ufs_admin_router
+
 app.include_router(manager_panel_router)
+app.include_router(ufs_admin_router)
 from bot.manager_material_links import router as material_links_router
 app.include_router(material_links_router)
 app.mount("/manager-static", StaticFiles(directory=WEBAPP_DIR.parent / "manager_v2"), name="manager_panel_static")

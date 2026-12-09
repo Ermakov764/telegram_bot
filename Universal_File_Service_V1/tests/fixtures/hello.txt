@@ -1,0 +1,2 @@
+Привет, UFS acceptance fixture.
+Line two for search.

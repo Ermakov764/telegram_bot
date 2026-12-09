@@ -32,6 +32,17 @@ class Settings(BaseSettings):
     """Шаблон реквизитов в панели менеджера (форма оплаты)."""
     payment_requisites_template: str = ""
 
+    ufs_enabled: bool = False
+    ufs_base_url: str = "http://127.0.0.1:8090"
+    ufs_internal_auth_key: str = ""
+    ufs_admin_telegram_ids: str = ""
+
+    def ufs_admin_ids(self) -> set[int]:
+        raw = (self.ufs_admin_telegram_ids or self.manager_telegram_ids or "").strip()
+        if not raw:
+            return set()
+        return {int(x.strip()) for x in raw.split(",") if x.strip()}
+
     def manager_ids(self) -> set[int]:
         if not self.manager_telegram_ids.strip():
             return set()

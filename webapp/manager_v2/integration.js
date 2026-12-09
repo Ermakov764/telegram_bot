@@ -11,6 +11,7 @@ let appliedPanelSequence = 0;
 const DRAFT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const DRAFT_MAX_LEN = 8000;
 const previewBlobBudget = { bytes: 0, maxBytes: 80 * 1024 * 1024, entries: [] };
+let uxPreviewGeneration = 0;
 
 function registerPreviewBlob(id, blob) {
   const size = blob?.size || 0;
@@ -714,6 +715,23 @@ async function showServerMediaPreview(id, item) {
 function renderManagerPreviewBody(preview, item) {
   const body = $("filePreviewBody");
   body.replaceChildren();
+  if (preview?.kind === "pending") {
+    const wait = document.createElement("div");
+    wait.className = "load227 preview-wait227";
+    wait.setAttribute("role", "status");
+    wait.textContent = "Предпросмотр готовится на файловом сервисе…";
+    body.append(wait);
+    $("filePreviewMeta").textContent = `${fileSize(item.size)} · ${preview.status || "queued"}`;
+    return;
+  }
+  if (preview?.kind === "html" && preview.html) {
+    const wrap = document.createElement("div");
+    wrap.className = "manager-html-preview";
+    wrap.innerHTML = preview.html;
+    body.append(wrap);
+    $("filePreviewMeta").textContent = fileSize(item.size);
+    return;
+  }
   const meta = [];
   if (preview.page_count) meta.push(`${preview.page_count} стр. PDF`);
   if (preview.sheet_name)
@@ -771,6 +789,8 @@ const originalPreviewFile = previewFile;
 previewFile = async function (id) {
   const item = fileRegistry.get(id);
   if (!item) return toast("Файл недоступен");
+  const generation = ++uxPreviewGeneration;
+  const stale = () => generation !== uxPreviewGeneration;
   if (serverConnected && /\.pdf$/i.test(item.name)) {
     return showServerPdfPreview(id, item);
   }
@@ -791,6 +811,7 @@ previewFile = async function (id) {
     dialog.showModal();
     try {
       const preview = await serverApi.preview(id);
+      if (stale()) return;
       renderManagerPreviewBody(preview, item);
       window.ManagerViewer?.decorate?.(id);
       return;

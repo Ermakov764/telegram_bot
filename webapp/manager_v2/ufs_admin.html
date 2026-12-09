@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>File Service Admin</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 16px; background: #111824; color: #e8eefc; }
+    h1 { font-size: 20px; }
+  .card { background: #192332; border-radius: 12px; padding: 16px; margin: 12px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #2a3548; }
+    .muted { color: #8eb5ff; opacity: 0.85; }
+  </style>
+</head>
+<body>
+  <h1>Universal File Service</h1>
+  <p class="muted">Технический мониторинг (без содержимого файлов).</p>
+  <div class="card" id="health">Загрузка…</div>
+  <div class="card">
+    <h2>Очередь</h2>
+    <table><thead><tr><th>ID</th><th>Тип</th><th>Статус</th><th>Попытки</th><th>Ошибка</th></tr></thead><tbody id="jobs"></tbody></table>
+  </div>
+  <script>
+    async function api(path) {
+      const r = await fetch(path, { cache: "no-store", headers: { Accept: "application/json" } });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }
+    async function boot() {
+      const health = await api("/api/manager/files-admin/health");
+      document.getElementById("health").textContent = JSON.stringify(health, null, 2);
+      const jobs = await api("/api/manager/files-admin/jobs");
+      const tbody = document.getElementById("jobs");
+      tbody.replaceChildren();
+      for (const row of jobs.items || []) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${row.id}</td><td>${row.kind}</td><td>${row.state}</td><td>${row.attempts}</td><td>${row.last_error || ""}</td>`;
+        tbody.append(tr);
+      }
+    }
+    boot().catch((e) => { document.getElementById("health").textContent = e.message; });
+  </script>
+</body>
+</html>

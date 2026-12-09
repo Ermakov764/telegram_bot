@@ -252,6 +252,23 @@ async def upload_files(
                     item["payout_id"] = payout_id
                 if category == "delivery":
                     item["stage"] = app.current_stage
+                from bot.file_service_client import FileServiceError, ufs_enabled, upload_bytes
+                import asyncio
+
+                if ufs_enabled():
+                    ufs_key = f"{key}:{name}:{item['hash']}"
+                    try:
+                        version_id = await asyncio.to_thread(
+                            upload_bytes,
+                            scope_id=app.id,
+                            actor_id=user.telegram_id,
+                            name=name,
+                            raw=raw,
+                            idempotency_key=ufs_key,
+                        )
+                        item["ufs_version_id"] = version_id
+                    except FileServiceError:
+                        pass
                 app.manager_panel.setdefault("files", []).append(item)
                 uploaded.append(item["id"])
                 store.save()
@@ -322,6 +339,15 @@ async def download_file(
     user: WebAppUser = Depends(manager_user),
 ):
     _, item = resolve_file(file_id, user)
+    ufs_version = item.get("ufs_version_id")
+    if ufs_version:
+        from bot.file_service_client import fetch_original, ufs_enabled
+        import asyncio
+
+        if ufs_enabled():
+            raw, mime = await asyncio.to_thread(fetch_original, ufs_version)
+            inline = request.query_params.get("inline") == "1"
+            return _file_range_response(raw, mime, item["name"], request, inline=inline)
     from bot.webapp_api import _with_bot
     from bot.webapp_files import download_telegram_file
 
@@ -335,12 +361,51 @@ async def download_file(
 
 @router.get("/files/preview-capabilities")
 async def get_preview_capabilities(user: WebAppUser = Depends(manager_user)):
-    return preview_capabilities()
+    caps = preview_capabilities()
+    from bot.file_service_client import ufs_enabled
+
+    if ufs_enabled():
+        caps["ufs"] = True
+    return caps
+
+
+@router.get("/files-service/health")
+async def ufs_health_proxy(user: WebAppUser = Depends(manager_user)):
+    from bot.file_service_client import ufs_enabled
+    import asyncio
+    import httpx
+
+    from bot.config import settings as bot_settings
+
+    if not ufs_enabled():
+        return {"enabled": False}
+    base = bot_settings.ufs_base_url.rstrip("/")
+
+    async def fetch():
+        with httpx.Client(timeout=10.0) as client:
+            return client.get(
+                f"{base}/internal/v1/admin/health",
+                headers={"X-File-Service-Token": bot_settings.ufs_internal_auth_key},
+            ).json()
+
+    return {"enabled": True, "metrics": await asyncio.to_thread(fetch)}
 
 
 @router.get("/files/{file_id}/preview")
 async def preview_manager_file(file_id: str, user: WebAppUser = Depends(manager_user)):
     _, item = resolve_file(file_id, user)
+    ufs_version = item.get("ufs_version_id")
+    if ufs_version:
+        from bot.file_service_client import build_preview_from_ufs, ufs_enabled
+        import asyncio
+
+        if ufs_enabled():
+            try:
+                preview = await asyncio.to_thread(build_preview_from_ufs, ufs_version, item["name"])
+                if preview.get("kind") != "download":
+                    return preview
+            except Exception:
+                pass
     from bot.webapp_api import _with_bot
     from bot.webapp_files import download_telegram_file
 

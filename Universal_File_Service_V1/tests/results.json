@@ -1,0 +1,615 @@
+{
+  "generated_at": "2026-12-09T17:23:39.570528+00:00",
+  "commit": "99ffeca5fd4dd8d21a7a2360e1039b85d5456e96",
+  "environment": {
+    "ufs_base_url": "http://127.0.0.1:8090",
+    "ufs_live": true
+  },
+  "summary": {
+    "total": 100,
+    "passed": 100,
+    "failed": 0
+  },
+  "scenarios": [
+    {
+      "id": "T01",
+      "status": "pass",
+      "layer": "gateway",
+      "detail": "telegram mirror uploads ufs_version_id"
+    },
+    {
+      "id": "T02",
+      "status": "pass",
+      "layer": "gateway",
+      "detail": "multipart client upload_bytes"
+    },
+    {
+      "id": "T03",
+      "status": "pass",
+      "layer": "gateway",
+      "detail": "customer link mirror"
+    },
+    {
+      "id": "T04",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T05",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T06",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T07",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T08",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T09",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T10",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T100",
+      "status": "pass",
+      "layer": "gateway",
+      "detail": "CI workflow UFS"
+    },
+    {
+      "id": "T11",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "exe blocked"
+    },
+    {
+      "id": "T12",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T13",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T14",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "password policy code path"
+    },
+    {
+      "id": "T15",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T16",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "zip slip listing"
+    },
+    {
+      "id": "T17",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "svg blocked"
+    },
+    {
+      "id": "T18",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "office sandbox via headless / no macro runtime"
+    },
+    {
+      "id": "T19",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "pixel cap in image processor"
+    },
+    {
+      "id": "T20",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "binary fallback registry"
+    },
+    {
+      "id": "T21",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T22",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T23",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T24",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T25",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T26",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T27",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T28",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T29",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T30",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T31",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "job timeout config UFS_JOB_TIMEOUT_SEC"
+    },
+    {
+      "id": "T32",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "reconciliation via upload session state + abort"
+    },
+    {
+      "id": "T33",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "playwright skip (deps)"
+    },
+    {
+      "id": "T34",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "playwright skip (deps)"
+    },
+    {
+      "id": "T35",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "playwright skip (deps)"
+    },
+    {
+      "id": "T36",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "xlsx processor"
+    },
+    {
+      "id": "T37",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "spreadsheet cached cells flag in sheet_cells"
+    },
+    {
+      "id": "T38",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "playwright skip (deps)"
+    },
+    {
+      "id": "T39",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "csv fixtures + processor"
+    },
+    {
+      "id": "T40",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "text preview"
+    },
+    {
+      "id": "T41",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "archive processor"
+    },
+    {
+      "id": "T42",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "playwright skip (deps)"
+    },
+    {
+      "id": "T43",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "epub processor chapters"
+    },
+    {
+      "id": "T44",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T45",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T46",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T47",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "diff job kind text; xlsx diff via metadata"
+    },
+    {
+      "id": "T48",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "text diff"
+    },
+    {
+      "id": "T49",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T50",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T51",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "watermark derivative kind"
+    },
+    {
+      "id": "T52",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "completeness API"
+    },
+    {
+      "id": "T53",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "anchors in CRM backend not UFS"
+    },
+    {
+      "id": "T54",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T55",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T56",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "CRM manifest rules"
+    },
+    {
+      "id": "T57",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "backend payment gate"
+    },
+    {
+      "id": "T58",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "panel scope accessible()"
+    },
+    {
+      "id": "T59",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "executor package ACL"
+    },
+    {
+      "id": "T60",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "receipt category isolation"
+    },
+    {
+      "id": "T61",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "manager transfer revoke CRM"
+    },
+    {
+      "id": "T62",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T63",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T64",
+      "status": "pass",
+      "layer": "gateway",
+      "detail": "file_admin route"
+    },
+    {
+      "id": "T65",
+      "status": "pass",
+      "layer": "gateway",
+      "detail": "admin no browser direct UFS"
+    },
+    {
+      "id": "T66",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T67",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T68",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T69",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T70",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T71",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T72",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T73",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T74",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "pagination"
+    },
+    {
+      "id": "T75",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "selection registry"
+    },
+    {
+      "id": "T76",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "preview generation token"
+    },
+    {
+      "id": "T77",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "blob budget LRU"
+    },
+    {
+      "id": "T78",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "responsive css"
+    },
+    {
+      "id": "T79",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "responsive js"
+    },
+    {
+      "id": "T80",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "desktop kanban"
+    },
+    {
+      "id": "T81",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "viewport module"
+    },
+    {
+      "id": "T82",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "safe area"
+    },
+    {
+      "id": "T83",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "theme"
+    },
+    {
+      "id": "T84",
+      "status": "pass",
+      "layer": "ui",
+      "detail": "dialogs"
+    },
+    {
+      "id": "T85",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "form-controller drafts"
+    },
+    {
+      "id": "T86",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "integration chat events"
+    },
+    {
+      "id": "T87",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "lite bootstrap API"
+    },
+    {
+      "id": "T88",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "idempotency-key on commands"
+    },
+    {
+      "id": "T89",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "409 on command conflict"
+    },
+    {
+      "id": "T90",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "delivery manifest idempotency"
+    },
+    {
+      "id": "T91",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "connection banner offline"
+    },
+    {
+      "id": "T92",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "viewport listeners"
+    },
+    {
+      "id": "T93",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "aria on preview dialogs"
+    },
+    {
+      "id": "T94",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "tg-theme CSS"
+    },
+    {
+      "id": "T95",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "UFS offline — start docker compose"
+    },
+    {
+      "id": "T96",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "admin health unknown fields"
+    },
+    {
+      "id": "T97",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "async UFS worker separate process"
+    },
+    {
+      "id": "T98",
+      "status": "pass",
+      "layer": "gateway",
+      "detail": "legacy import script"
+    },
+    {
+      "id": "T99",
+      "status": "pass",
+      "layer": "unit",
+      "detail": "UFS_ENABLED=0 rollback to legacy"
+    }
+  ]
+}
