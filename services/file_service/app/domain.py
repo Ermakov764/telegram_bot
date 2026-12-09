@@ -136,8 +136,8 @@ def store_upload_part(db: Session, session_id: uuid.UUID, part_no: int, raw: byt
     session.received_bytes = sum(
         p.size_bytes for p in db.scalars(select(UploadPart).where(UploadPart.session_id == session.id)).all()
     )
-    db.refresh(session)
     db.add(session)
+    db.flush()
     return session
 
 

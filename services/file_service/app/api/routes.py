@@ -14,6 +14,8 @@ from app.errors import UfsError
 from app.models import FileDerivative, FileJob, FileManifest, FileVersion, PolicyConfig, UploadSession
 from app.storage import s3
 
+public_router = APIRouter(prefix="/internal/v1")
+
 router = APIRouter(prefix="/internal/v1", dependencies=[Depends(require_internal_auth)])
 
 
@@ -45,12 +47,12 @@ class DiffIn(BaseModel):
     kind: str = "text"
 
 
-@router.get("/health/live")
+@public_router.get("/health/live")
 def health_live():
     return {"status": "live"}
 
 
-@router.get("/health/ready")
+@public_router.get("/health/ready")
 def health_ready(db: Session = Depends(get_db)):
     from sqlalchemy import text
 

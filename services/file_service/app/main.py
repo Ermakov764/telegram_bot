@@ -4,13 +4,14 @@ import logging
 
 from fastapi import FastAPI
 
-from app.api.routes import router
+from app.api.routes import public_router, router
 from app.db import init_db
 from app.storage.s3 import ensure_buckets
 from app.workers.runner import start_worker_background
 
 logging.basicConfig(level=logging.INFO)
 app = FastAPI(title="Universal File Service", version="1.0.0")
+app.include_router(public_router)
 app.include_router(router)
 
 

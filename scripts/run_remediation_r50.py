@@ -39,10 +39,9 @@ def record(rid: str, status: str, detail: str = "", layer: str = "static") -> No
 
 def ufs_live() -> bool:
     try:
-        import httpx
+        from ufs_http_probe import ufs_ready
 
-        c = httpx.Client(timeout=10.0, base_url=BASE, headers={"X-File-Service-Token": TOKEN})
-        return c.get("/internal/v1/health/ready").status_code == 200
+        return ufs_ready(BASE, token=TOKEN)
     except Exception:
         return False
 
@@ -55,7 +54,8 @@ def static_checks() -> None:
     admin = (ROOT / "bot/ufs_admin_api.py").read_text()
     html = (ROOT / "webapp/manager_v2/ufs_admin.html").read_text()
 
-    record("R01", "blocked" if STRICT and not ufs_live() else "skipped", "needs MinIO upload SHA check", "integration")
+    if not ufs_live():
+        record("R01", "blocked" if STRICT else "skipped", "UFS offline — start compose", "integration")
     record("R02", "passed" if "assemble_parts_to_key" in s3 else "failed", "streaming multipart assembly", "static")
     record("R03", "passed" if "completed_version_id" in domain and "with_for_update" in domain else "failed", "idempotent complete", "static")
     record("R04", "passed" if "mirror_to_ufs_or_fail" in mgr else "failed", "fail-closed CRM path", "static")

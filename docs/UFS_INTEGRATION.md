@@ -3,10 +3,13 @@
 ## Локальный стек
 
 ```bash
-cd project/telegram_bot_test
+cd "/home/serafim/Рабочий стол/Проект Аркадий/project/telegram_bot_test"
+# или: bash scripts/ufs_stack_up.sh
 export UFS_INTERNAL_AUTH_KEY=dev-internal-key
 docker compose -f docker-compose.ufs.yml up -d --build
 ```
+
+S3 в dev-стеке: **Adobe S3Mock** (`adobe/s3mock`), т.к. образ `minio/minio` на Docker Hub часто недоступен (401/denied). API S3 совместим с boto3; endpoint внутри сети: `http://ufs-minio:9090`, с хоста: `http://127.0.0.1:9000`.
 
 API: `http://127.0.0.1:8090/internal/v1` (только внутренняя сеть; браузер не ходит напрямую).
 
@@ -42,11 +45,6 @@ ACCEPTANCE_STRICT=1 python3 scripts/run_remediation_r50.py
 ```
 
 Отчёт статуса по `UFS_V1_1_Developer_Remediation.md`: `docs/UFS_V1_1_REMEDIATION_STATUS.md`.
-
-```bash
-# пример (требуется работающий Docker)
-python3 scripts/test_ufs_unit.py
-```
 
 Цель: `summary.failed` = 0 в `results.json`. Без Docker integration-слой помечается fail при `ACCEPTANCE_STRICT=1`.
 

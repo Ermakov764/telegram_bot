@@ -125,6 +125,18 @@ def init_ctx() -> Ctx:
         ready = client.get("/internal/v1/health/ready")
         ctx.ufs = live.status_code < 500 and ready.status_code == 200
         ctx.client = client
+        return ctx
+    except ImportError:
+        pass
+    except Exception:
+        ctx.ufs = False
+        return ctx
+    try:
+        from ufs_http_probe import ufs_ready
+
+        ctx.ufs = ufs_ready(BASE, token=TOKEN)
+        if ctx.ufs:
+            print("BLOCKED: pip install httpx — required for integration layer (see requirements-dev.txt)")
     except Exception:
         ctx.ufs = False
     return ctx

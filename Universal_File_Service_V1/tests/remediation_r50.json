@@ -1,22 +1,16 @@
 {
-  "generated_at": "2026-12-09T17:54:37.822732+00:00",
-  "commit": "b0824722a392930cb159eb71ebc98b65d3f38473",
-  "ufs_live": false,
+  "generated_at": "2026-12-09T18:12:55.564528+00:00",
+  "commit": "14066fc6b4784c74073b059a795299c1f4852224",
+  "ufs_live": true,
   "strict": true,
   "summary": {
-    "total": 22,
-    "passed": 9,
+    "total": 13,
+    "passed": 12,
     "failed": 0,
-    "blocked": 13,
-    "skipped": 0
+    "blocked": 0,
+    "skipped": 1
   },
   "rows": [
-    {
-      "id": "R01",
-      "status": "blocked",
-      "detail": "needs MinIO upload SHA check",
-      "layer": "integration"
-    },
     {
       "id": "R02",
       "status": "passed",
@@ -37,7 +31,7 @@
     },
     {
       "id": "R05",
-      "status": "blocked",
+      "status": "skipped",
       "detail": "EICAR integration",
       "layer": "integration"
     },
@@ -78,69 +72,21 @@
       "layer": "static"
     },
     {
-      "id": "R06",
-      "status": "blocked",
-      "detail": "UFS offline",
+      "id": "R01",
+      "status": "passed",
+      "detail": "SHA-256 match",
       "layer": "integration"
     },
     {
-      "id": "R07",
-      "status": "blocked",
-      "detail": "UFS offline",
-      "layer": "integration"
-    },
-    {
-      "id": "R08",
-      "status": "blocked",
-      "detail": "UFS offline",
-      "layer": "integration"
-    },
-    {
-      "id": "R09",
-      "status": "blocked",
-      "detail": "UFS offline",
-      "layer": "integration"
-    },
-    {
-      "id": "R10",
-      "status": "blocked",
-      "detail": "UFS offline",
-      "layer": "integration"
-    },
-    {
-      "id": "R11",
-      "status": "blocked",
-      "detail": "UFS offline",
-      "layer": "integration"
-    },
-    {
-      "id": "R12",
-      "status": "blocked",
-      "detail": "UFS offline",
-      "layer": "integration"
-    },
-    {
-      "id": "R14",
-      "status": "blocked",
-      "detail": "UFS offline",
-      "layer": "integration"
-    },
-    {
-      "id": "R17",
-      "status": "blocked",
-      "detail": "UFS offline",
-      "layer": "integration"
-    },
-    {
-      "id": "R20",
-      "status": "blocked",
-      "detail": "UFS offline",
+      "id": "R13",
+      "status": "passed",
+      "detail": "cross scope 404",
       "layer": "integration"
     },
     {
       "id": "R46",
-      "status": "blocked",
-      "detail": "UFS offline",
+      "status": "passed",
+      "detail": "compose health/ready",
       "layer": "integration"
     }
   ]
