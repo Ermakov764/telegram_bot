@@ -16,6 +16,15 @@
     syncChrome();
   }
 
+  function insertRouteLayer(entry) {
+    if (!entry?.id || typeof entry.close !== "function") return;
+    unregister(entry.id);
+    const dialogIdx = stack.findIndex((row) => row.kind === "dialog");
+    if (dialogIdx < 0) stack.push(entry);
+    else stack.splice(dialogIdx, 0, entry);
+    syncChrome();
+  }
+
   function unregister(id) {
     const idx = stack.findIndex((row) => row.id === id);
     if (idx >= 0) stack.splice(idx, 1);
@@ -45,49 +54,62 @@
 
   let lastFocus = null;
 
+  function dialogDirtyConfirm(dialog) {
+    if (dialog.dataset.ux29Dirty === "1") {
+      return window.confirm("Закрыть без сохранения?");
+    }
+    const draft = document.getElementById("quoteDraftState");
+    if (dialog.id === "modal" && draft) {
+      const state = draft.textContent || "";
+      if (state.includes("Сохранение") || state.includes("несохран")) {
+        return window.confirm("Закрыть форму? Несохранённые изменения могут быть потеряны.");
+      }
+    }
+    return true;
+  }
+
   function bindDialogs() {
     const proto = HTMLDialogElement.prototype;
     const nativeShow = proto.showModal;
     const nativeClose = proto.close;
     proto.showModal = function showModalTracked() {
       lastFocus = document.activeElement;
-      nativeShow.call(this);
       const dialog = this;
+      if (dialog._navBackdropAbort) {
+        dialog._navBackdropAbort.abort();
+      }
+      dialog._navBackdropAbort = new AbortController();
+      nativeShow.call(dialog);
       dialog.addEventListener(
         "click",
         (event) => {
           if (event.target !== dialog) return;
           void back("backdrop");
         },
-        { once: false },
+        { signal: dialog._navBackdropAbort.signal },
       );
       register({
         id: `dialog:${dialog.id || "anonymous"}`,
         kind: "dialog",
-        dirtyCheck: (reason) => {
-          if (reason === "escape" && dialog.dataset.ux29Dirty === "1") {
-            return window.confirm("Закрыть без сохранения?");
-          }
-          if (dialog.id === "modal" && action === "quote" && quoteRow && $("orderTitle")) {
-            const state = $("quoteDraftState")?.textContent || "";
-            if (state.includes("Сохранение") || state.includes("несохран")) {
-              return window.confirm("Закрыть форму? Несохранённые изменения могут быть потеряны.");
-            }
-          }
-          return true;
-        },
+        dirtyCheck: () => dialogDirtyConfirm(dialog),
         close: () => {
           if (dialog.open) nativeClose.call(dialog);
         },
       });
     };
     proto.close = function closeTracked(...args) {
+      if (this._navBackdropAbort) {
+        this._navBackdropAbort.abort();
+        this._navBackdropAbort = null;
+      }
       nativeClose.apply(this, args);
       unregister(`dialog:${this.id || "anonymous"}`);
       if (lastFocus && typeof lastFocus.focus === "function" && lastFocus.isConnected) {
         try {
           lastFocus.focus();
-        } catch { /* ignore */ }
+        } catch {
+          /* ignore */
+        }
       }
       lastFocus = null;
     };
@@ -97,7 +119,7 @@
     unregister("layer:chat");
     unregister("layer:detail");
     if (typeof tab !== "undefined" && tab === "chat" && typeof selected !== "undefined" && selected) {
-      register({
+      insertRouteLayer({
         id: "layer:chat",
         kind: "chat",
         close: () => {
@@ -109,7 +131,7 @@
         },
       });
     } else if (typeof mobileDetail !== "undefined" && mobileDetail) {
-      register({
+      insertRouteLayer({
         id: "layer:detail",
         kind: "detail",
         close: () => {
@@ -162,6 +184,7 @@
   window.ManagerNavStack = Object.freeze({
     register,
     unregister,
+    insertRouteLayer,
     top,
     back,
     requestClose,

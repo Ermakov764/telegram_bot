@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     max_scan_inline_bytes: int = 64 * 1024 * 1024
     run_worker: bool = True
     worker_poll_sec: float = 1.0
+    ready_requires_clamav: bool = False
+    forbid_insecure_defaults: bool = False
+    backup_offsite_bucket: str = ""
 
 
 settings = Settings()

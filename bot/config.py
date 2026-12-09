@@ -44,19 +44,37 @@ class Settings(BaseSettings):
     crm_store_primary: bool = False
     """Upsert applications/orders/tasks into normalized CRM tables on save."""
     crm_normalized_store: bool = False
+    """Load manager/executor/admin IDs from CRM staff table when non-empty."""
+    crm_staff_from_db: bool = False
+    forbid_insecure_defaults: bool = False
 
     def ufs_admin_ids(self) -> set[int]:
-        raw = (self.ufs_admin_telegram_ids or self.manager_telegram_ids or "").strip()
+        from bot.staff_registry import staff_ids_for_role
+
+        db_ids = staff_ids_for_role("ufs_admin")
+        if db_ids:
+            return db_ids
+        raw = (self.ufs_admin_telegram_ids or "").strip()
         if not raw:
             return set()
         return {int(x.strip()) for x in raw.split(",") if x.strip()}
 
     def manager_ids(self) -> set[int]:
+        from bot.staff_registry import staff_ids_for_role
+
+        db_ids = staff_ids_for_role("manager")
+        if db_ids:
+            return db_ids
         if not self.manager_telegram_ids.strip():
             return set()
         return {int(x.strip()) for x in self.manager_telegram_ids.split(",") if x.strip()}
 
     def executor_ids(self) -> set[int]:
+        from bot.staff_registry import staff_ids_for_role
+
+        db_ids = staff_ids_for_role("executor")
+        if db_ids:
+            return db_ids
         if not self.executor_telegram_ids.strip():
             return set()
         return {int(x.strip()) for x in self.executor_telegram_ids.split(",") if x.strip()}

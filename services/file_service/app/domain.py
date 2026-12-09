@@ -107,6 +107,25 @@ def _part_count(session: UploadSession) -> int:
     return (session.expected_bytes + session.chunk_size - 1) // session.chunk_size
 
 
+def assert_upload_session_scope(session: UploadSession | None, scope_id: str) -> UploadSession:
+    if not session:
+        raise UfsError("FILE_NOT_FOUND", "Сессия загрузки не найдена", status=404)
+    if session.scope_id != scope_id:
+        raise UfsError("ACCESS_REVOKED", "Область доступа не совпадает с сессией загрузки", status=403)
+    return session
+
+
+def expected_upload_part_bytes(session: UploadSession, part_no: int) -> int:
+    max_part = _part_count(session) - 1
+    if part_no < 0 or part_no > max_part:
+        raise UfsError("UNSUPPORTED_FORMAT", "Некорректный номер части", status=416)
+    if session.upload_method == "single-part":
+        return int(session.expected_bytes)
+    if part_no == max_part:
+        return int(session.expected_bytes - session.chunk_size * part_no)
+    return int(session.chunk_size)
+
+
 def store_upload_part(db: Session, session_id: uuid.UUID, part_no: int, raw: bytes) -> UploadSession:
     session = db.get(UploadSession, session_id)
     if not session:
@@ -114,12 +133,7 @@ def store_upload_part(db: Session, session_id: uuid.UUID, part_no: int, raw: byt
     upload_not_expired(session.expires_at)
     if session.state not in {"uploading", "quarantine"}:
         raise UfsError("VERSION_CONFLICT", "Сессия загрузки уже завершена", status=409)
-    max_part = _part_count(session) - 1
-    if part_no < 0 or part_no > max_part:
-        raise UfsError("UNSUPPORTED_FORMAT", "Некорректный номер части", status=416)
-    expected_part_size = session.expected_bytes if session.upload_method == "single-part" else (
-        session.expected_bytes - session.chunk_size * part_no if part_no == max_part else session.chunk_size
-    )
+    expected_part_size = expected_upload_part_bytes(session, part_no)
     if len(raw) != expected_part_size:
         raise UfsError("CHECKSUM_MISMATCH", "Размер части не совпадает", status=422)
     etag = hashlib.sha256(raw).hexdigest()
@@ -301,7 +315,7 @@ def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str | None 
     if size_bytes <= settings.max_scan_inline_bytes:
         inspect = s3.get_bytes(q_bucket, q_key)
     else:
-        inspect = b"".join(s3.iter_chunks(q_bucket, q_key, chunk_size=65536))[:65536]
+        inspect = s3.read_prefix(q_bucket, q_key, 65536)
     mime = detect_mime(session.display_name, inspect)
     from app.security.password import is_encrypted_office, is_password_protected_zip
 
@@ -465,6 +479,25 @@ def _abort_superseded_publish(db: Session, job: FileJob, bucket: str, staging_ke
     db.add(job)
 
 
+def _preview_failure(meta: dict, artifacts: list) -> str | None:
+    status = str((meta or {}).get("status") or "")
+    if status in {"conversion_failed", "timeout", "unavailable", "isolation_unavailable"}:
+        return status
+    if meta.get("unsupported"):
+        return None
+    return None
+
+
+def _preview_requires_artifacts(kind: str, meta: dict) -> bool:
+    if meta.get("unsupported"):
+        return False
+    if kind == "office":
+        return True
+    if kind in {"pdf", "spreadsheet", "image", "archive", "text", "media", "epub"}:
+        return True
+    return False
+
+
 def run_preview_job(db: Session, job: FileJob) -> None:
     version_id = uuid.UUID(job.payload_json["version_id"])
     version = db.get(FileVersion, version_id)
@@ -476,25 +509,77 @@ def run_preview_job(db: Session, job: FileJob) -> None:
     publish_token = job.fencing_token
     blob = db.get(FileBlob, version.blob_id)
     raw = s3.get_bytes(blob.bucket, blob.storage_key)
-    result = process_preview(version.preview_kind or "binary", raw, version.original_name, version.detected_mime)
+    kind = version.preview_kind or "binary"
+    result = process_preview(kind, raw, version.original_name, version.detected_mime)
     version.preview_kind = result.preview_kind
+    meta = dict(result.metadata or {})
+    fail_code = _preview_failure(meta, result.artifacts)
+    if fail_code:
+        version.preview_status = "error"
+        db.add(version)
+        db.add(
+            FileDerivative(
+                version_id=version.id,
+                kind="metadata",
+                processor_version=PROCESSOR_VERSION,
+                params_hash="",
+                status="error",
+                metadata_json=meta,
+                error_code=fail_code,
+            )
+        )
+        job.state = "failed"
+        job.last_error = fail_code
+        db.add(job)
+        return
+    if _preview_requires_artifacts(kind, meta) and not result.artifacts:
+        version.preview_status = "error"
+        db.add(version)
+        job.state = "failed"
+        job.last_error = "no_artifacts"
+        db.add(job)
+        return
+    if kind == "office" and not any(a[0] == "office_pdf" for a in result.artifacts):
+        version.preview_status = "error"
+        db.add(version)
+        job.state = "failed"
+        job.last_error = "missing_office_pdf"
+        db.add(job)
+        return
+    if meta.get("unsupported"):
+        version.preview_status = "unsupported"
+        db.add(
+            FileDerivative(
+                version_id=version.id,
+                kind="metadata",
+                processor_version=PROCESSOR_VERSION,
+                params_hash="",
+                status="ready",
+                metadata_json=meta,
+            )
+        )
+        db.add(version)
+        job.state = "completed"
+        job.last_error = None
+        db.add(job)
+        return
     deriv_bucket = settings.s3_bucket_derivatives
     staged: list[tuple[str, str, str, int]] = []
     staging_keys: list[str] = []
-    for kind, payload, content_type in result.artifacts:
-        stage_key = f"staging/{job.id}/{publish_token}/{kind}"
+    for artifact_kind, payload, content_type in result.artifacts:
+        stage_key = f"staging/{job.id}/{publish_token}/{artifact_kind}"
         s3.put_bytes(deriv_bucket, stage_key, payload, content_type=content_type)
         staging_keys.append(stage_key)
-        staged.append((kind, stage_key, content_type, len(payload)))
+        staged.append((artifact_kind, stage_key, content_type, len(payload)))
     if not _job_publish_gate(db, job, publish_token):
         _abort_superseded_publish(db, job, deriv_bucket, staging_keys)
         return
-    for kind, stage_key, content_type, nbytes in staged:
-        key = f"derivatives/{version.id}/{kind}"
+    for artifact_kind, stage_key, content_type, nbytes in staged:
+        key = f"derivatives/{version.id}/{artifact_kind}"
         s3.move_object(deriv_bucket, stage_key, deriv_bucket, key)
         derivative = FileDerivative(
             version_id=version.id,
-            kind=kind,
+            kind=artifact_kind,
             processor_version=PROCESSOR_VERSION,
             params_hash="",
             object_key=key,
@@ -723,11 +808,17 @@ def archive_entries(db: Session, version_id: uuid.UUID, *, parent_id: str = "", 
 def search_scope(db: Session, scope_id: str, query: str, *, mode: str = "metadata", cursor: int = 0, limit: int = 50) -> dict:
     limit = min(limit, 100)
     q = f"%{query.lower()}%"
+    active_lifecycle = FileRow.lifecycle == "active"
     if mode == "text":
         versions = db.scalars(
             select(FileVersion)
             .join(FileSearchDoc, FileSearchDoc.version_id == FileVersion.id)
-            .where(FileSearchDoc.scope_id == scope_id, func.lower(FileSearchDoc.body).like(q))
+            .join(FileRow, FileRow.id == FileVersion.file_id)
+            .where(
+                FileSearchDoc.scope_id == scope_id,
+                active_lifecycle,
+                func.lower(FileSearchDoc.body).like(q),
+            )
             .order_by(FileVersion.created_at.desc())
             .offset(cursor)
             .limit(limit + 1)
@@ -738,6 +829,7 @@ def search_scope(db: Session, scope_id: str, query: str, *, mode: str = "metadat
             .join(FileRow, FileRow.id == FileVersion.file_id)
             .where(
                 FileRow.scope_id == scope_id,
+                active_lifecycle,
                 or_(func.lower(FileVersion.original_name).like(q), func.lower(FileRow.display_name).like(q)),
             )
             .order_by(FileVersion.created_at.desc())
@@ -1203,18 +1295,29 @@ def run_maintenance_job(db: Session, job: FileJob) -> None:
                     capture_output=True,
                     timeout=600,
                 )
-                if dump.returncode == 0 and dump.stdout:
+                dump_ok = dump.returncode == 0 and bool(dump.stdout)
+                if dump_ok:
                     pg_key = f"backups/pg-{job.id}.dump"
                     s3.put_bytes(settings.s3_bucket_derivatives, pg_key, dump.stdout, content_type="application/octet-stream")
                     summary["pg_dump_key"] = pg_key
                     summary["actions"].append("pg_dump_written")
+                    offsite = (settings.backup_offsite_bucket or "").strip()
+                    if offsite:
+                        s3.put_bytes(offsite, pg_key, dump.stdout, content_type="application/octet-stream")
+                        summary["pg_dump_offsite_bucket"] = offsite
+                        summary["actions"].append("pg_dump_offsite_written")
                 else:
                     summary["actions"].append("pg_dump_failed")
                     summary["pg_dump_error"] = (dump.stderr or b"").decode("utf-8", errors="replace")[:500]
             else:
                 summary["actions"].append("pg_dump_skipped")
-    job.state = "completed"
-    job.last_error = None
+    backup_failed = (
+        kind == "backup_database"
+        and not dry_run
+        and "pg_dump_failed" in summary.get("actions", [])
+    )
+    job.state = "failed" if backup_failed else "completed"
+    job.last_error = summary.get("pg_dump_error") if backup_failed else None
     job.payload_json = {**job.payload_json, "report": summary}
     db.add(job)
 

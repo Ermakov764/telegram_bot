@@ -80,6 +80,15 @@ if DeclarativeBase is not None:
         payload: Mapped[dict] = mapped_column(JSON)
         updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
+    class StaffRoleRow(Base):
+        __tablename__ = "crm_staff_roles"
+
+        telegram_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        role: Mapped[str] = mapped_column(String(32), index=True)
+        active: Mapped[bool] = mapped_column(Integer, default=1)
+        note: Mapped[str | None] = mapped_column(Text, nullable=True)
+        updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
     class CommandJournalRow(Base):
         __tablename__ = "crm_command_journal"
 
@@ -98,7 +107,7 @@ else:  # pragma: no cover
     class Base:
         metadata = None
 
-    OutboxRow = CommandJournalRow = StoreSnapshotRow = None  # type: ignore
+    OutboxRow = CommandJournalRow = StoreSnapshotRow = StaffRoleRow = None  # type: ignore
     ApplicationEntity = OrderEntity = WorkTaskEntity = StoreAuxRow = None  # type: ignore
 
 

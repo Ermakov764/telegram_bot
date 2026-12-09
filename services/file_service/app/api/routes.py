@@ -76,8 +76,17 @@ def health_ready(db: Session = Depends(get_db)):
         ensure_buckets()
     except Exception as exc:
         raise UfsError("STORAGE_UNAVAILABLE", "Хранилище недоступно", status=503, retryable=True) from exc
+    from app.config import settings
+
     av = ping_clamav()
     office = bool(_soffice())
+    if settings.ready_requires_clamav and not av:
+        raise UfsError(
+            "SCAN_UNAVAILABLE",
+            "Проверка безопасности недоступна",
+            status=503,
+            retryable=True,
+        )
     return {"status": "ready", "clamav": av, "libreoffice": office}
 
 
@@ -105,8 +114,22 @@ def create_upload(body: UploadCreateIn, db: Session = Depends(get_db), idempoten
 
 
 @router.put("/uploads/{upload_id}/parts/{part_no}")
-async def upload_part(upload_id: str, part_no: int, request: Request, db: Session = Depends(get_db)):
-    raw = await request.body()
+async def upload_part(
+    upload_id: str,
+    part_no: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    scope_id: str = Depends(require_scope_id),
+):
+    session_row = db.get(UploadSession, uuid.UUID(upload_id))
+    session_row = domain.assert_upload_session_scope(session_row, scope_id)
+    expected = domain.expected_upload_part_bytes(session_row, part_no)
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf.extend(chunk)
+        if len(buf) > expected:
+            raise UfsError("CHECKSUM_MISMATCH", "Размер части превышает ожидаемый", status=422)
+    raw = bytes(buf)
     session = domain.store_upload_part(db, uuid.UUID(upload_id), part_no, raw)
     db.commit()
     part = next((p for p in session.parts if p.part_no == part_no), None)
@@ -114,19 +137,25 @@ async def upload_part(upload_id: str, part_no: int, request: Request, db: Sessio
 
 
 @router.delete("/uploads/{upload_id}", status_code=204)
-def delete_upload(upload_id: str, db: Session = Depends(get_db)):
+def delete_upload(upload_id: str, db: Session = Depends(get_db), scope_id: str = Depends(require_scope_id)):
+    session_row = db.get(UploadSession, uuid.UUID(upload_id))
+    domain.assert_upload_session_scope(session_row, scope_id)
     domain.abort_upload(db, uuid.UUID(upload_id))
     db.commit()
     return Response(status_code=204)
 
 
 @router.get("/uploads/{upload_id}")
-def get_upload(upload_id: str, db: Session = Depends(get_db)):
+def get_upload(upload_id: str, db: Session = Depends(get_db), scope_id: str = Depends(require_scope_id)):
+    session_row = db.get(UploadSession, uuid.UUID(upload_id))
+    domain.assert_upload_session_scope(session_row, scope_id)
     return domain.get_upload_session(db, uuid.UUID(upload_id))
 
 
 @router.post("/uploads/{upload_id}/complete", status_code=202)
-def complete_upload(upload_id: str, db: Session = Depends(get_db)):
+def complete_upload(upload_id: str, db: Session = Depends(get_db), scope_id: str = Depends(require_scope_id)):
+    session_row = db.get(UploadSession, uuid.UUID(upload_id))
+    domain.assert_upload_session_scope(session_row, scope_id)
     version = domain.complete_upload(db, uuid.UUID(upload_id))
     db.commit()
     return {"version_id": str(version.id)}
@@ -416,7 +445,11 @@ def search(scope_id: str, query: str, mode: str = "metadata", cursor: int = 0, l
     if mode == "semantic":
         from app.semantic import semantic_search
 
-        return {"items": semantic_search(db, scope_id, query, limit=limit), "mode": "semantic"}
+        return {
+            "items": semantic_search(db, scope_id, query, limit=limit),
+            "mode": "token_overlap",
+            "note": "keyword overlap surrogate, not embedding semantic search",
+        }
     return domain.search_scope(db, scope_id, query, mode=mode, cursor=cursor, limit=limit)
 
 

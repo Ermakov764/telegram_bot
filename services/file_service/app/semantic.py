@@ -25,6 +25,7 @@ def index_semantic(db: Session, *, version_id, scope_id: str, body: str) -> None
 
 
 def semantic_search(db: Session, scope_id: str, query: str, *, limit: int = 20) -> list[dict]:
+    """Token-overlap search (API mode=semantic). Not embedding-based semantic retrieval."""
     q_tokens = set(_tokenize(query))
     if not q_tokens:
         return []

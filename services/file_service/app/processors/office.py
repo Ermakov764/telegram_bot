@@ -24,9 +24,21 @@ def _office_timeout_sec() -> int:
         return 120
 
 
+def office_net_isolate_required() -> bool:
+    return (os.environ.get("UFS_OFFICE_NET_ISOLATE") or "1").strip() in {"1", "true", "yes"}
+
+
+def conversion_isolation_available() -> bool:
+    if not office_net_isolate_required():
+        return True
+    if shutil.which("firejail") or shutil.which("unshare"):
+        return True
+    return False
+
+
 def _conversion_prefix() -> list[str]:
     """Optional network isolation for soffice (UFS-04 / R47)."""
-    if (os.environ.get("UFS_OFFICE_NET_ISOLATE") or "1").strip() not in {"1", "true", "yes"}:
+    if not office_net_isolate_required():
         return []
     firejail = shutil.which("firejail")
     if firejail:
@@ -57,6 +69,16 @@ def _run_convert(cmd: list[str], *, cwd: Path, timeout: int) -> subprocess.Compl
 
 
 def process(raw: bytes, name: str) -> ProcessorResult:
+    if office_net_isolate_required() and not conversion_isolation_available():
+        return ProcessorResult(
+            "office",
+            {
+                "status": "isolation_unavailable",
+                "reason": "firejail_or_unshare_required",
+                "processor_version": PROCESSOR_VERSION,
+            },
+            [],
+        )
     binary = _soffice()
     if not binary:
         return ProcessorResult("office", {"status": "unavailable", "reason": "libreoffice_missing"}, [])

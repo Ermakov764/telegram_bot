@@ -63,6 +63,19 @@ def delete_object(bucket: str, key: str) -> None:
     _client().delete_object(Bucket=bucket, Key=key)
 
 
+def read_prefix(bucket: str, key: str, max_bytes: int) -> bytes:
+    """Read at most max_bytes without loading the whole object."""
+    if max_bytes <= 0:
+        return b""
+    buf = bytearray()
+    step = min(65536, max_bytes)
+    for piece in iter_chunks(bucket, key, chunk_size=step):
+        buf.extend(piece)
+        if len(buf) >= max_bytes:
+            break
+    return bytes(buf[:max_bytes])
+
+
 def iter_chunks(bucket: str, key: str, *, chunk_size: int = 1024 * 1024) -> Iterator[bytes]:
     body = _client().get_object(Bucket=bucket, Key=key)["Body"]
     while True:

@@ -15,8 +15,17 @@ app.include_router(public_router)
 app.include_router(router)
 
 
+def _guard_insecure_defaults() -> None:
+    from app.config import settings
+
+    weak = {"dev-internal-key", "change-me-internal", "change-me"}
+    if settings.forbid_insecure_defaults and settings.internal_auth_key.strip() in weak:
+        raise RuntimeError("UFS_FORBID_INSECURE_DEFAULTS: set UFS_INTERNAL_AUTH_KEY to a production secret")
+
+
 @app.on_event("startup")
 def startup() -> None:
+    _guard_insecure_defaults()
     init_db()
     try:
         ensure_buckets()
