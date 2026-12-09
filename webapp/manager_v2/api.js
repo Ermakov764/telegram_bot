@@ -15,9 +15,6 @@
     if (tp.hint_color) root.setProperty("--sub", tp.hint_color);
     if (tp.link_color) root.setProperty("--blue", tp.link_color);
   }
-  function linuxDesktop() {
-    return desktopLike() && /linux/i.test(navigator.userAgent || "");
-  }
   function applyTelegramChrome() {
     if (!telegram) return;
     syncTelegramTheme();
@@ -28,8 +25,6 @@
     document.documentElement.classList.toggle("tg-theme-dark", scheme === "dark");
     document.documentElement.classList.toggle("tg-theme-light", scheme === "light");
     applyThemeVars(telegram.themeParams || {});
-    const keepLightGuard = linuxDesktop() && document.body.classList.contains("tg-await-chrome");
-    if (keepLightGuard) return;
     const tp = telegram.themeParams || {};
     if (tp.bg_color) {
       document.body.style.background = tp.bg_color;
@@ -100,7 +95,6 @@
     document.documentElement.classList.add(`tg-platform-${platform}`);
     if (desktopLike()) {
       document.documentElement.classList.add("tg-use-vh");
-      if (linuxDesktop()) document.body.classList.add("tg-await-chrome");
       applyDesktopViewport();
       telegram.onEvent?.("viewportChanged", applyDesktopViewport);
       window.addEventListener("resize", applyDesktopViewport);

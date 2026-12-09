@@ -22,6 +22,7 @@ function saveChatDrafts() {
 }
 
 function finishBoot(message = "") {
+  document.documentElement.classList.remove("panel-loading");
   if (message) setConnection(message, true);
   else {
     setConnection("");
@@ -38,7 +39,6 @@ function panelPainted() {
 }
 
 function revealPanel() {
-  document.body.classList.remove("tg-await-chrome");
   serverApi.applyDesktopViewport?.();
   serverApi.applyTelegramChrome?.();
   if (panelPainted()) finishBoot();

@@ -43,10 +43,6 @@ html.tg-use-vh .shell {
     max-height: 100vh;
   }
 }
-html.tg-use-vh body.tg-await-chrome {
-  background: #eef2f8 !important;
-  color: #17243a;
-}
 button,
 input,
 textarea,
