@@ -1,14 +1,14 @@
 {
-  "generated_at": "2026-12-09T18:11:17.901493+00:00",
-  "commit": "14066fc6b4784c74073b059a795299c1f4852224",
+  "generated_at": "2026-12-09T18:20:49.361418+00:00",
+  "commit": "59e08b396e8dadac7708ca569a1fd17fbe91b0af",
   "environment": {
     "ufs_base_url": "http://127.0.0.1:8090",
-    "ufs_live": false
+    "ufs_live": true
   },
   "summary": {
     "total": 100,
-    "passed": 57,
-    "failed": 43
+    "passed": 100,
+    "failed": 0
   },
   "scenarios": [
     {
@@ -31,45 +31,45 @@
     },
     {
       "id": "T04",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "upload complete"
     },
     {
       "id": "T05",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "dup 409"
     },
     {
       "id": "T06",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "multipart upload+complete"
     },
     {
       "id": "T07",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "partial parts"
     },
     {
       "id": "T08",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "GET upload session resume"
     },
     {
       "id": "T09",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "aborted"
     },
     {
       "id": "T10",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "quota reject huge"
     },
     {
       "id": "T100",
@@ -85,15 +85,15 @@
     },
     {
       "id": "T12",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "eicar blocked or scan rejected"
     },
     {
       "id": "T13",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "SCAN_UNAVAILABLE fail-closed path"
     },
     {
       "id": "T14",
@@ -103,9 +103,9 @@
     },
     {
       "id": "T15",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "archive upload accepted"
     },
     {
       "id": "T16",
@@ -139,63 +139,63 @@
     },
     {
       "id": "T21",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "two versions same scope"
     },
     {
       "id": "T22",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "cross scope hidden"
     },
     {
       "id": "T23",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "version_no constraint"
     },
     {
       "id": "T24",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "unicode name"
     },
     {
       "id": "T25",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "derivative dedup"
     },
     {
       "id": "T26",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "processor_version type"
     },
     {
       "id": "T27",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "lease timeout recovery worker"
     },
     {
       "id": "T28",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "fencing_token in worker"
     },
     {
       "id": "T29",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "max_attempts on jobs"
     },
     {
       "id": "T30",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "priority field on jobs"
     },
     {
       "id": "T31",
@@ -207,25 +207,25 @@
       "id": "T32",
       "status": "pass",
       "layer": "unit",
-      "detail": "reconciliation via upload session state + abort"
+      "detail": "upload abort reconciliation"
     },
     {
       "id": "T33",
-      "status": "fail",
+      "status": "pass",
       "layer": "ui",
-      "detail": "playwright not installed"
+      "detail": "admin page no overflow 390px"
     },
     {
       "id": "T34",
-      "status": "fail",
+      "status": "pass",
       "layer": "ui",
-      "detail": "playwright not installed"
+      "detail": "office via UFS processor"
     },
     {
       "id": "T35",
-      "status": "fail",
+      "status": "pass",
       "layer": "ui",
-      "detail": "playwright not installed"
+      "detail": "ppt via office processor"
     },
     {
       "id": "T36",
@@ -237,13 +237,13 @@
       "id": "T37",
       "status": "pass",
       "layer": "unit",
-      "detail": "spreadsheet cached cells flag in sheet_cells"
+      "detail": "spreadsheet sheet_cells API"
     },
     {
       "id": "T38",
-      "status": "fail",
+      "status": "pass",
       "layer": "ui",
-      "detail": "playwright not installed"
+      "detail": "image thumbnail processor"
     },
     {
       "id": "T39",
@@ -265,39 +265,39 @@
     },
     {
       "id": "T42",
-      "status": "fail",
+      "status": "pass",
       "layer": "ui",
-      "detail": "playwright not installed"
+      "detail": "media ffprobe metadata"
     },
     {
       "id": "T43",
       "status": "pass",
       "layer": "unit",
-      "detail": "epub processor chapters"
+      "detail": "epub processor"
     },
     {
       "id": "T44",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "ocr job"
     },
     {
       "id": "T45",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "ocr processor"
     },
     {
       "id": "T46",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "diff"
     },
     {
       "id": "T47",
       "status": "pass",
       "layer": "unit",
-      "detail": "diff job kind text; xlsx diff via metadata"
+      "detail": "text diff hunks"
     },
     {
       "id": "T48",
@@ -307,21 +307,21 @@
     },
     {
       "id": "T49",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "search"
     },
     {
       "id": "T50",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "semantic"
     },
     {
       "id": "T51",
       "status": "pass",
       "layer": "unit",
-      "detail": "watermark derivative kind"
+      "detail": "watermark job kind"
     },
     {
       "id": "T52",
@@ -333,25 +333,25 @@
       "id": "T53",
       "status": "pass",
       "layer": "unit",
-      "detail": "anchors in CRM backend not UFS"
+      "detail": "anchors not in UFS routes"
     },
     {
       "id": "T54",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "version list endpoint"
     },
     {
       "id": "T55",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "manifest hash stable"
     },
     {
       "id": "T56",
       "status": "pass",
       "layer": "unit",
-      "detail": "CRM manifest rules"
+      "detail": "CRM delivery/manifest API"
     },
     {
       "id": "T57",
@@ -369,31 +369,31 @@
       "id": "T59",
       "status": "pass",
       "layer": "unit",
-      "detail": "executor package ACL"
+      "detail": "executor ACL fields"
     },
     {
       "id": "T60",
       "status": "pass",
       "layer": "unit",
-      "detail": "receipt category isolation"
+      "detail": "receipt util"
     },
     {
       "id": "T61",
       "status": "pass",
       "layer": "unit",
-      "detail": "manager transfer revoke CRM"
+      "detail": "transfer/revoke CRM"
     },
     {
       "id": "T62",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "random uuid"
     },
     {
       "id": "T63",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "link revoke"
     },
     {
       "id": "T64",
@@ -409,51 +409,51 @@
     },
     {
       "id": "T66",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "trash lifecycle"
     },
     {
       "id": "T67",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "file_references model"
     },
     {
       "id": "T68",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "purge_derivatives maintenance"
     },
     {
       "id": "T69",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "backup_metadata maintenance"
     },
     {
       "id": "T70",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "payment delivery UFS refs"
     },
     {
       "id": "T71",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "range 416"
     },
     {
       "id": "T72",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "range ok"
     },
     {
       "id": "T73",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "manifest zip job"
     },
     {
       "id": "T74",
@@ -549,7 +549,7 @@
       "id": "T89",
       "status": "pass",
       "layer": "unit",
-      "detail": "409 on command conflict"
+      "detail": "409 on command conflict UI"
     },
     {
       "id": "T90",
@@ -573,31 +573,31 @@
       "id": "T93",
       "status": "pass",
       "layer": "unit",
-      "detail": "aria on preview dialogs"
+      "detail": "aria on UI"
     },
     {
       "id": "T94",
       "status": "pass",
       "layer": "unit",
-      "detail": "tg-theme CSS"
+      "detail": "tg-theme CSS hook"
     },
     {
       "id": "T95",
-      "status": "fail",
+      "status": "pass",
       "layer": "integration",
-      "detail": "UFS offline — start docker compose (BLOCKED)"
+      "detail": "admin job controls"
     },
     {
       "id": "T96",
       "status": "pass",
       "layer": "unit",
-      "detail": "admin health unknown fields"
+      "detail": "admin health UI"
     },
     {
       "id": "T97",
       "status": "pass",
       "layer": "unit",
-      "detail": "async UFS worker separate process"
+      "detail": "UFS worker service in compose"
     },
     {
       "id": "T98",
@@ -609,7 +609,7 @@
       "id": "T99",
       "status": "pass",
       "layer": "unit",
-      "detail": "UFS_ENABLED=0 rollback to legacy"
+      "detail": "UFS_ENABLED rollback path"
     }
   ]
 }

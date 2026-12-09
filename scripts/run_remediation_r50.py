@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -37,11 +38,18 @@ def record(rid: str, status: str, detail: str = "", layer: str = "static") -> No
     print(f"{rid} {status.upper()} [{layer}] {detail[:100]}")
 
 
-def ufs_live() -> bool:
+def ufs_live(*, wait_sec: int = 0) -> bool:
     try:
+        sys.path.insert(0, str(ROOT / "scripts"))
         from ufs_http_probe import ufs_ready
 
-        return ufs_ready(BASE, token=TOKEN)
+        attempts = max(1, wait_sec) if wait_sec else 1
+        for _ in range(attempts):
+            if ufs_ready(BASE, token=TOKEN):
+                return True
+            if wait_sec:
+                time.sleep(1)
+        return False
     except Exception:
         return False
 
@@ -107,7 +115,29 @@ def integration_checks() -> None:
     other = f"other-{uuid.uuid4().hex[:8]}"
     cross = c.get(f"/internal/v1/versions/{vid}/original", headers={"X-Scope-Id": other})
     record("R13", "passed" if cross.status_code in {403, 404} else "failed", f"cross scope {cross.status_code}", "integration")
-    record("R46", "passed", "compose health/ready", "integration")
+    bad_rng = c.get(
+        f"/internal/v1/versions/{vid}/original",
+        headers={"X-Scope-Id": scope, "Range": "bytes=99999999-"},
+    )
+    ok_rng = c.get(
+        f"/internal/v1/versions/{vid}/original",
+        headers={"X-Scope-Id": scope, "Range": "bytes=0-1"},
+    )
+    r20 = bad_rng.status_code == 416 and ok_rng.status_code in {200, 206}
+    record("R20", "passed" if r20 else "failed", f"range {bad_rng.status_code}/{ok_rng.status_code}", "integration")
+    dup1 = c.post(
+        "/internal/v1/uploads",
+        json={"scope_id": scope, "actor_id": "r50", "name": "a.txt", "size_bytes": 1, "source": "r50"},
+        headers={"X-Scope-Id": scope, "Idempotency-Key": "idem-r50"},
+    )
+    dup2 = c.post(
+        "/internal/v1/uploads",
+        json={"scope_id": scope, "actor_id": "r50", "name": "b.txt", "size_bytes": 2, "source": "r50"},
+        headers={"X-Scope-Id": scope, "Idempotency-Key": "idem-r50"},
+    )
+    record("R03", "passed" if dup1.status_code == 201 and dup2.status_code == 409 else "failed", "idempotency mismatch", "integration")
+    live = c.get("/internal/v1/health/ready")
+    record("R46", "passed" if live.status_code == 200 else "failed", "compose health/ready", "integration")
 
 
 def write_out() -> None:
@@ -134,6 +164,7 @@ def write_out() -> None:
 
 
 def main() -> None:
+    ufs_live(wait_sec=90)
     static_checks()
     integration_checks()
     write_out()

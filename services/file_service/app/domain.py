@@ -75,6 +75,8 @@ def create_upload(
         if existing:
             if fingerprint and existing.fingerprint != fingerprint:
                 raise UfsError("VERSION_CONFLICT", "Идентификатор уже использован для другого файла", status=409)
+            if existing.expected_bytes != size_bytes or existing.display_name != name:
+                raise UfsError("VERSION_CONFLICT", "Идентификатор уже использован для другого файла", status=409)
             return existing
     reserve_scope_quota(db, scope_id, size_bytes)
     chunk = min(settings.chunk_size_bytes, size_bytes)
@@ -257,6 +259,7 @@ def _materialize_quarantine_object(db: Session, session: UploadSession) -> str:
         raise UfsError("CHECKSUM_MISMATCH", str(exc), status=422) from exc
     _cleanup_upload_parts(db, session)
     db.flush()
+    db.expire(session, ["parts"])
     return digest
 
 

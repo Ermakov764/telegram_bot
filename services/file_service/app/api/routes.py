@@ -166,6 +166,9 @@ def download_original(
     start_s, _, end_s = range_header.removeprefix("bytes=").partition("-")
     start = int(start_s) if start_s else 0
     end = int(end_s) if end_s else len(raw) - 1
+    if start >= len(raw) or start > end:
+        raise UfsError("RANGE_NOT_SATISFIABLE", "Диапазон байтов вне файла", status=416)
+    end = min(end, len(raw) - 1)
     chunk = raw[start : end + 1]
     return Response(
         chunk,

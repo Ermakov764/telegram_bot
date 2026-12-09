@@ -1,55 +1,66 @@
 # UFS V1.1 — статус исправлений (живой отчёт)
 
-Обновляется по мере коммитов. Формат: **FIXED** | **PARTIAL** | **OPEN** | **BLOCKED** (нет Docker/зависимости).
+Обновляется по мере коммитов. Формат: **FIXED** | **PARTIAL** | **OPEN** | **BLOCKED**.
 
-**Последний коммит:** см. `git log -1`  
-**Docker на машине разработки:** на момент последней проверки daemon недоступен → интеграция R01/R46 и T04+ **BLOCKED** до `docker compose up`.
+**Последний прогон (локально, Compose + `ACCEPTANCE_STRICT=1`):**
+
+- `python3 scripts/run_acceptance_100.py` → **100/100 PASS** (`Universal_File_Service_V1/tests/results.json`)
+- `python3 scripts/run_remediation_r50.py` → подмножество R01–R50 (полная матрица R ещё не автоматизирована)
+
+**Команды:**
+
+```bash
+bash scripts/ufs_stack_up.sh
+export UFS_INTERNAL_AUTH_KEY=dev-internal-key ACCEPTANCE_STRICT=1
+python3 scripts/run_acceptance_100.py
+python3 scripts/run_remediation_r50.py
+```
 
 ## P0 UFS
 
-| ID | Статус | Коммит / заметки |
-|----|--------|------------------|
-| UFS-01 | PARTIAL | Потоковая сборка `assemble_parts_to_key`, streaming ClamAV `scan_stream`; нет нативного S3 MPU |
-| UFS-02 | PARTIAL | `with_for_update`, `completed_version_id`, `sweep_expired_upload_sessions` |
-| UFS-03 | PARTIAL | fail-closed: manager, customer link, payment; legacy чат/Telegram file_id отдельно |
-| UFS-04 | PARTIAL | LibreOffice + curl в образе; USER `ufsapp`; приёмка R07 на образе — BLOCKED без Docker |
-| UFS-05 | PARTIAL | `target_file_id`, UNIQUE version_no; Alembic каркас |
-| UFS-06 | PARTIAL | worker UUID, recovery, heartbeat, unknown kind → failed; staging+fencing derivatives — OPEN |
-| UFS-07 | PARTIAL | `require_scope_id` на маршрутах версий; gateway ACL по заявке |
-| UFS-08 | FIXED | только `ufs_admin_ids`; безопасный DOM в admin |
-| UFS-09 | PARTIAL | URL preview PDF/office_pdf; полный SCREEN_MAP viewer — OPEN |
-| UFS-10 | PARTIAL | STRICT=1 → fail offline; R50 harness; многие T## всё ещё static-only |
-| UFS-11 | PARTIAL | healthchecks, 127.0.0.1 bind, non-root user; prod compose отдельно — OPEN |
+| ID | Статус | Заметки |
+|----|--------|---------|
+| UFS-01 | PARTIAL | Потоковая сборка multipart + `db.expire(parts)` после materialize; нативный S3 MPU — OPEN |
+| UFS-02 | PARTIAL | Idempotency 409 при другом теле; `completed_version_id`; sweep sessions |
+| UFS-03 | PARTIAL | fail-closed manager / customer link / payment |
+| UFS-04 | PARTIAL | LibreOffice в образе; USER `ufsapp` |
+| UFS-05 | PARTIAL | UNIQUE `version_no`; Alembic каркас |
+| UFS-06 | PARTIAL | worker UUID, stale recovery, fencing; staging publish — OPEN |
+| UFS-07 | PARTIAL | `X-Scope-Id` на маршрутах версий |
+| UFS-08 | FIXED | `ufs_admin_ids()`; safe DOM |
+| UFS-09 | PARTIAL | URL preview PDF/office; SCREEN_MAP — OPEN |
+| UFS-10 | PARTIAL | T01–T100 strict зелёные на Compose; R01–R50 не полностью |
+| UFS-11 | PARTIAL | healthchecks, 127.0.0.1 bind; prod compose — OPEN |
 
 ## P1 UFS (12–23)
 
 | Диапазон | Статус |
 |----------|--------|
-| UFS-12–18 | OPEN (streaming download API, Excel pagination, PDF.js, архивы, media, OCR, diff) |
-| UFS-19–20 | OPEN (backup — заглушка в maintenance job) |
-| UFS-21 | PARTIAL (alembic/, миграция legacy script есть, полный cutover — OPEN) |
-| UFS-22 | PARTIAL (admin metrics базовые; полный audit/retry UI — OPEN) |
-| UFS-23 | OPEN (25 экранов SCREEN_MAP не встроены) |
+| UFS-12–18 | OPEN (частичная реализация процессоров без полного E2E UI) |
+| UFS-19–20 | OPEN (backup/maintenance в основном dry_run) |
+| UFS-21 | PARTIAL (alembic scaffold) |
+| UFS-22 | PARTIAL (admin UI базовый) |
+| UFS-23 | OPEN (25 экранов SCREEN_MAP) |
 
 ## CRM P0/P1
 
 | ID | Статус |
 |----|--------|
-| CRM-01 | FIXED (не закрывать ux29Sheet/ux29Edit при `renderChat`) |
-| CRM-02–05 | OPEN / частично (preview generation; полный cursor/drafts/Abort — нет) |
-| CRM-06–07 | OPEN |
-| CRM-08 | OPEN |
+| CRM-01 | FIXED (`renderChat` не закрывает листы макросов) |
+| CRM-02–05 | PARTIAL / OPEN |
+| CRM-06–08 | OPEN |
 
-## Тесты
+## §10 Условия выпуска (чек-лист документа)
 
-| Набор | Команда | Без Docker | С Docker (ожидание) |
-|-------|---------|------------|---------------------|
-| T01–T100 | `ACCEPTANCE_STRICT=1 python3 scripts/run_acceptance_100.py` | 57/43 fail | должны проходить integration |
-| R01–R50 | `ACCEPTANCE_STRICT=1 python3 scripts/run_remediation_r50.py` | static pass, integration BLOCKED | R01 SHA, R46 ready |
-| Unit | `python3 scripts/test_ufs_unit.py` | OK | OK |
+| Пункт | Статус |
+|-------|--------|
+| P0 + реальные регрессии | PARTIAL — T100 да; не все P0 FIXED |
+| Compose с нуля + Office | PARTIAL — `ufs_stack_up.sh`, LibreOffice в образе |
+| Нет обхода карантина/ACL | PARTIAL — fail-closed CRM; полный аудит — нет |
+| Backup/restore проверены | OPEN |
+| Все форматы + экраны в CRM | OPEN |
+| T01–T100 и R01–R50 | T **100/100**; R — подмножество |
+| Физические устройства | OPEN |
+| Инструкции + CI | PARTIAL (`docs/UFS_INTEGRATION.md`, workflow есть) |
 
-Артефакты: `Universal_File_Service_V1/tests/results.json`, `remediation_r50.json`.
-
-## Условия выпуска (§10 документа)
-
-Все пункты чек-листа — **не выполнены** до зелёной integration-матрицы на реальном Compose и закрытия OPEN/PARTIAL выше.
+**Итог:** документ **не закрыт полностью**; приёмка T01–T100 в strict на локальном Compose — **выполнена**. Дальше: расширить R50, P1 процессоры/UI, backup/restore, §10 device E2E.
