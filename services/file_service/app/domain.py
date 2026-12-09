@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import secrets
+import tempfile
 import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -30,7 +31,7 @@ from app.processors.registry import preview_kind_for_mime, process_preview
 from app.processors.types import PROCESSOR_VERSION
 from app.security.limits import assert_upload_size, commit_scope_quota, release_scope_quota, reserve_scope_quota, upload_not_expired
 from app.security.mime import detect_mime, is_blocked_mime
-from app.security.scanner import scan_bytes
+from app.security.scanner import scan_bytes, scan_stream
 from app.storage import s3
 
 
@@ -140,6 +141,42 @@ def store_upload_part(db: Session, session_id: uuid.UUID, part_no: int, raw: byt
     return session
 
 
+def sweep_expired_upload_sessions(db: Session, *, limit: int = 32) -> int:
+    """Release quota and remove stale upload sessions (UFS-02)."""
+    now = _utcnow()
+    sessions = db.scalars(
+        select(UploadSession)
+        .where(
+            UploadSession.state.in_({"uploading", "quarantine"}),
+            UploadSession.expires_at < now,
+        )
+        .with_for_update(skip_locked=True)
+        .limit(limit)
+    ).all()
+    for session in sessions:
+        for part in list(session.parts):
+            try:
+                s3.delete_object(settings.s3_bucket_quarantine, part.storage_key)
+            except Exception:
+                pass
+        try:
+            s3.delete_object(settings.s3_bucket_quarantine, session.storage_key)
+        except Exception:
+            pass
+        release_scope_quota(db, session.scope_id, session.expected_bytes)
+        session.state = "expired"
+        db.add(session)
+        audit(
+            db,
+            actor="system",
+            action="upload.expire",
+            scope_id=session.scope_id,
+            entity_id=str(session.id),
+            outcome="ok",
+        )
+    return len(sessions)
+
+
 def abort_upload(db: Session, session_id: uuid.UUID) -> None:
     session = db.get(UploadSession, session_id)
     if not session:
@@ -181,30 +218,46 @@ def _cleanup_upload_parts(db: Session, session: UploadSession) -> None:
         db.delete(part)
 
 
-def _materialize_quarantine_object(db: Session, session: UploadSession) -> None:
-    """Assemble parts into session.storage_key (UFS-01)."""
+def _materialize_quarantine_object(db: Session, session: UploadSession) -> str:
+    """Assemble parts into session.storage_key (UFS-01). Returns SHA-256 hex of assembled object."""
     parts = sorted(session.parts, key=lambda p: p.part_no)
+    bucket = settings.s3_bucket_quarantine
     if session.upload_method == "single-part":
         if len(parts) != 1:
             raise UfsError("CHECKSUM_MISMATCH", "Ожидается одна часть", status=409)
-        data = s3.get_bytes(settings.s3_bucket_quarantine, parts[0].storage_key)
-        if parts[0].storage_key != session.storage_key:
-            s3.put_bytes(settings.s3_bucket_quarantine, session.storage_key, data)
-        return
+        part_key = parts[0].storage_key
+        if part_key != session.storage_key:
+            digest, size = s3.sha256_object(bucket, part_key)
+            if size != session.expected_bytes:
+                raise UfsError("CHECKSUM_MISMATCH", "Итоговый размер не совпадает", status=422)
+            with tempfile.SpooledTemporaryFile(max_size=settings.upload_spool_bytes) as tmp:
+                for piece in s3.iter_chunks(bucket, part_key):
+                    tmp.write(piece)
+                tmp.seek(0)
+                s3.put_stream(bucket, session.storage_key, tmp, size)
+        else:
+            digest, size = s3.sha256_object(bucket, session.storage_key)
+            if size != session.expected_bytes:
+                raise UfsError("CHECKSUM_MISMATCH", "Итоговый размер не совпадает", status=422)
+        return digest
     expected = _part_count(session)
     if len(parts) != expected:
         raise UfsError("CHECKSUM_MISMATCH", "Не все части загружены", status=409)
-    digest = hashlib.sha256()
-    buf = io.BytesIO()
-    for part in parts:
-        chunk = s3.get_bytes(settings.s3_bucket_quarantine, part.storage_key)
-        digest.update(chunk)
-        buf.write(chunk)
-    if buf.tell() != session.expected_bytes:
-        raise UfsError("CHECKSUM_MISMATCH", "Итоговый размер не совпадает", status=422)
-    s3.put_bytes(settings.s3_bucket_quarantine, session.storage_key, buf.getvalue())
+    part_keys = [p.storage_key for p in parts]
+    try:
+        digest, _size = s3.assemble_parts_to_key(
+            src_bucket=bucket,
+            part_keys=part_keys,
+            dst_bucket=bucket,
+            dst_key=session.storage_key,
+            expected_size=session.expected_bytes,
+            spool_max=settings.upload_spool_bytes,
+        )
+    except ValueError as exc:
+        raise UfsError("CHECKSUM_MISMATCH", str(exc), status=422) from exc
     _cleanup_upload_parts(db, session)
     db.flush()
+    return digest
 
 
 def _assemble_upload_bytes(db: Session, session: UploadSession) -> bytes:
@@ -239,13 +292,18 @@ def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str) -> Fil
     upload_not_expired(session.expires_at)
     if session.received_bytes != session.expected_bytes:
         raise UfsError("CHECKSUM_MISMATCH", "Загрузка не завершена", status=409)
-    _materialize_quarantine_object(db, session)
-    raw = s3.get_bytes(settings.s3_bucket_quarantine, session.storage_key)
-    digest = hashlib.sha256(raw).hexdigest()
-    mime = detect_mime(session.display_name, raw)
+    digest = _materialize_quarantine_object(db, session)
+    q_bucket = settings.s3_bucket_quarantine
+    q_key = session.storage_key
+    size_bytes = session.expected_bytes
+    if size_bytes <= settings.max_scan_inline_bytes:
+        inspect = s3.get_bytes(q_bucket, q_key)
+    else:
+        inspect = b"".join(s3.iter_chunks(q_bucket, q_key, chunk_size=65536))[:65536]
+    mime = detect_mime(session.display_name, inspect)
     from app.security.password import is_encrypted_office, is_password_protected_zip
 
-    if is_password_protected_zip(raw) or is_encrypted_office(raw):
+    if is_password_protected_zip(inspect) or is_encrypted_office(inspect):
         session.state = "blocked"
         db.add(session)
         release_scope_quota(db, session.scope_id, session.expected_bytes)
@@ -255,7 +313,7 @@ def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str) -> Fil
         db.add(session)
         release_scope_quota(db, session.scope_id, session.expected_bytes)
         raise UfsError("UNSUPPORTED_FORMAT", "Тип файла запрещён политикой", status=415)
-    scan_status, engine = scan_bytes(raw)
+    scan_status, engine = scan_stream(s3.iter_chunks(q_bucket, q_key))
     if scan_status == "blocked":
         session.state = "blocked"
         db.add(session)
@@ -270,7 +328,7 @@ def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str) -> Fil
         select(FileBlob).where(
             FileBlob.scope_id == session.scope_id,
             FileBlob.sha256 == digest,
-            FileBlob.size_bytes == len(raw),
+            FileBlob.size_bytes == size_bytes,
             FileBlob.scan_status == "clean",
         )
     ).first()
@@ -280,7 +338,7 @@ def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str) -> Fil
         blob = FileBlob(
             scope_id=session.scope_id,
             sha256=digest,
-            size_bytes=len(raw),
+            size_bytes=size_bytes,
             storage_key=dst_key,
             bucket=settings.s3_bucket_originals,
             scan_status="clean",

@@ -7,9 +7,14 @@ services:
       POSTGRES_USER: ufs
       POSTGRES_PASSWORD: ufs
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - ufs_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ufs -d ufs"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   ufs-minio:
     image: minio/minio:RELEASE.2024-12-18T13-15-44Z
@@ -18,22 +23,36 @@ services:
       MINIO_ROOT_USER: ufs
       MINIO_ROOT_PASSWORD: ufssecret
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - ufs_minio:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   ufs-clamav:
     image: clamav/clamav:1.4
     ports:
-      - "3310:3310"
+      - "127.0.0.1:3310:3310"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo ping | nc -w 2 127.0.0.1 3310'"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
 
   file-service:
     build: ./services/file_service
     depends_on:
-      - ufs-postgres
-      - ufs-minio
-      - ufs-clamav
+      ufs-postgres:
+        condition: service_healthy
+      ufs-minio:
+        condition: service_healthy
+      ufs-clamav:
+        condition: service_started
     environment:
       UFS_DATABASE_URL: postgresql+psycopg://ufs:ufs@ufs-postgres:5432/ufs
       UFS_INTERNAL_AUTH_KEY: ${UFS_INTERNAL_AUTH_KEY:-dev-internal-key}
@@ -44,7 +63,13 @@ services:
       UFS_CLAMAV_PORT: 3310
       UFS_RUN_WORKER: "false"
     ports:
-      - "8090:8090"
+      - "127.0.0.1:8090:8090"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8090/internal/v1/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
 
   file-service-worker:
     build: ./services/file_service

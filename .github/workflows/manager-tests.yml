@@ -1,0 +1,43 @@
+name: Manager panel tests
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+          playwright install chromium
+
+      - name: Run manager test suite
+        env:
+          CI: "true"
+        run: |
+          python scripts/test_crm_audit_fixes.py
+          python scripts/test_manager_panel_v2.py
+          python scripts/test_staged_payment_entrypoints.py
+          python scripts/test_manager_list_api.py
+          python scripts/test_manager_message_templates_js.py
+          python scripts/test_manager_responsive_e2e.py
+          python scripts/test_manager_file_preview.py
+
+      - name: Production URL smoke (optional)
+        if: ${{ vars.MANAGER_PANEL_URL != '' }}
+        env:
+          MANAGER_PANEL_URL: ${{ vars.MANAGER_PANEL_URL }}
+          MANAGER_PANEL_DEV_ID: ${{ vars.MANAGER_PANEL_DEV_ID }}
+        run: python scripts/test_manager_production_smoke.py

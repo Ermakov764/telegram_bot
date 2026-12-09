@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     upload_expiry_hours: int = 24
     heavy_workers: int = 2
     job_timeout_sec: int = 120
+    job_heartbeat_sec: int = 30
+    upload_spool_bytes: int = 32 * 1024 * 1024
+    max_scan_inline_bytes: int = 64 * 1024 * 1024
     run_worker: bool = True
     worker_poll_sec: float = 1.0
 

@@ -22,7 +22,7 @@ API: `http://127.0.0.1:8090/internal/v1` (только внутренняя се
 
 При `UFS_ENABLED=0` сохраняется прежний поток: Telegram storage + `bot/file_preview.py`.
 
-При включении UFS после загрузки в Telegram в запись файла добавляется `ufs_version_id`; preview/download сначала обращаются к UFS, при ошибке — fallback на legacy.
+При `UFS_ENABLED=1` новые файлы (панель менеджера, ссылка заказчика, чеки оплаты) идут **только** в UFS (fail-closed). Preview/download идут через gateway с `X-Scope-Id`; fallback на Telegram для новых загрузок **отключён**.
 
 ## Тесты
 
@@ -38,6 +38,13 @@ export UFS_INTERNAL_AUTH_KEY=dev-internal-key
 docker compose -f docker-compose.ufs.yml up -d --build
 # Полная матрица T01–T100 → Universal_File_Service_V1/tests/results.json
 ACCEPTANCE_STRICT=1 python3 scripts/run_acceptance_100.py
+ACCEPTANCE_STRICT=1 python3 scripts/run_remediation_r50.py
+```
+
+Отчёт статуса по `UFS_V1_1_Developer_Remediation.md`: `docs/UFS_V1_1_REMEDIATION_STATUS.md`.
+
+```bash
+# пример (требуется работающий Docker)
 python3 scripts/test_ufs_unit.py
 ```
 

@@ -1,0 +1,52 @@
+name: UFS acceptance T01-T100
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "services/file_service/**"
+      - "scripts/run_acceptance_100.py"
+      - "docker-compose.ufs.yml"
+  pull_request:
+    paths:
+      - "services/file_service/**"
+      - "scripts/run_acceptance_100.py"
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: |
+          pip install -r services/file_service/requirements.txt httpx playwright
+          playwright install chromium
+
+      - name: Start UFS stack
+        run: |
+          export UFS_INTERNAL_AUTH_KEY=ci-acceptance-key
+          docker compose -f docker-compose.ufs.yml up -d --build
+          for i in $(seq 1 60); do
+            curl -sf -H "X-File-Service-Token: ci-acceptance-key" http://127.0.0.1:8090/internal/v1/health/live && break
+            sleep 5
+          done
+
+      - name: Run acceptance matrix
+        env:
+          UFS_BASE_URL: http://127.0.0.1:8090
+          UFS_INTERNAL_AUTH_KEY: ci-acceptance-key
+          ACCEPTANCE_STRICT: "1"
+        run: |
+          python3 scripts/test_ufs_unit.py
+          python3 scripts/run_acceptance_100.py
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ufs-acceptance-results
+          path: Universal_File_Service_V1/tests/results.json

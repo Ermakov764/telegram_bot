@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import io
+import tempfile
+from typing import Iterator
 
 import boto3
 from botocore.client import Config
@@ -54,3 +57,46 @@ def move_object(src_bucket: str, src_key: str, dst_bucket: str, dst_key: str) ->
 
 def delete_object(bucket: str, key: str) -> None:
     _client().delete_object(Bucket=bucket, Key=key)
+
+
+def iter_chunks(bucket: str, key: str, *, chunk_size: int = 1024 * 1024) -> Iterator[bytes]:
+    body = _client().get_object(Bucket=bucket, Key=key)["Body"]
+    while True:
+        piece = body.read(chunk_size)
+        if not piece:
+            break
+        yield piece
+
+
+def sha256_object(bucket: str, key: str, *, chunk_size: int = 1024 * 1024) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    size = 0
+    for piece in iter_chunks(bucket, key, chunk_size=chunk_size):
+        digest.update(piece)
+        size += len(piece)
+    return digest.hexdigest(), size
+
+
+def assemble_parts_to_key(
+    *,
+    src_bucket: str,
+    part_keys: list[str],
+    dst_bucket: str,
+    dst_key: str,
+    expected_size: int,
+    spool_max: int = 32 * 1024 * 1024,
+    chunk_size: int = 1024 * 1024,
+) -> tuple[str, int]:
+    """Stream-assemble parts into dst_key without loading the full object into RAM (UFS-01)."""
+    digest = hashlib.sha256()
+    with tempfile.SpooledTemporaryFile(max_size=spool_max) as tmp:
+        for part_key in part_keys:
+            for piece in iter_chunks(src_bucket, part_key, chunk_size=chunk_size):
+                digest.update(piece)
+                tmp.write(piece)
+        size = tmp.tell()
+        if size != expected_size:
+            raise ValueError(f"assembled size {size} != expected {expected_size}")
+        tmp.seek(0)
+        put_stream(dst_bucket, dst_key, tmp, size)
+    return digest.hexdigest(), size

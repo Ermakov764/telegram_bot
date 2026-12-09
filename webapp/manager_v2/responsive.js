@@ -54,7 +54,7 @@ function ux29AttachExisting(r,role){let chosen=new Set();const ids=ux29AllowedAt
   $('ux29AttachApply').onclick=()=>{if(!isMine(r)||get()!==r||chatRole!==role)return;const allowed=new Set(ux29AllowedAttachments(r,role)),key=chatKey(r,role);attachments[key]=[...new Set([...(attachments[key]||[]),...[...chosen].filter(id=>allowed.has(id))])];ux29Sheet.close();renderChat(r);toast('Файлы добавлены в черновик')};
 }
 const ux29OldChat=renderChat;
-renderChat=function(r){if(ux29ToolNode)ux29RestoreTools();if(ux29ToolsDialog.open)ux29ToolsDialog.close();if(ux29Sheet.open)ux29Sheet.close();if(ux29Edit.open)ux29Edit.close();ux29OldChat(r);if(!isMine(r)||tab!=='chat')return;
+renderChat=function(r){if(ux29ToolNode)ux29RestoreTools();if(ux29ToolsDialog.open)ux29ToolsDialog.close();ux29OldChat(r);if(!isMine(r)||tab!=='chat')return;
   const people=document.querySelector('.chat-switch'),compose=document.querySelector('.chat-compose'),thread=$('thread');if(!people)return;
   const actionRow=document.createElement('div');actionRow.className='ux29-chat-action-row ux29-only';actionRow.innerHTML='<button class="secondary ux29-next-unread" data-next-unread type="button">Непрочитанные</button><button class="secondary" type="button" id="ux29Manage">Управление</button><button class="secondary" type="button" id="ux29ChatMore" aria-label="Другие действия">⋯</button>';people.append(actionRow);
   $('ux29Manage').onclick=()=>ux29Tools(r);$('ux29ChatMore').onclick=()=>ux29ChatMenu(r,chatRole);

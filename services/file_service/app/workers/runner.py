@@ -22,6 +22,18 @@ from app.domain import (
 from app.models import FileJob
 from app.workers.leases import lease_valid
 
+
+def _extend_lease(job_id: uuid.UUID, owner: str, token: int) -> None:
+    db = db_session()
+    try:
+        job = db.get(FileJob, job_id)
+        if job and lease_valid(job, owner, token):
+            job.lease_until = datetime.now(timezone.utc) + timedelta(seconds=settings.job_timeout_sec)
+            db.add(job)
+            db.commit()
+    finally:
+        db.close()
+
 log = logging.getLogger(__name__)
 WORKER_ID = str(uuid.uuid4())
 
@@ -72,6 +84,14 @@ def _claim_job(db) -> tuple[FileJob | None, str | None, int | None]:
 
 
 def _execute(job_id: uuid.UUID, owner: str, token: int) -> None:
+    stop_hb = threading.Event()
+
+    def heartbeat() -> None:
+        while not stop_hb.wait(settings.job_heartbeat_sec):
+            _extend_lease(job_id, owner, token)
+
+    hb_thread = threading.Thread(target=heartbeat, name="ufs-job-hb", daemon=True)
+    hb_thread.start()
     db = db_session()
     try:
         job = db.get(FileJob, job_id)
@@ -114,10 +134,21 @@ def _execute(job_id: uuid.UUID, owner: str, token: int) -> None:
                 db.commit()
             log.exception("UFS job %s failed", job_id)
     finally:
+        stop_hb.set()
         db.close()
 
 
 def process_jobs_once() -> bool:
+    db = db_session()
+    try:
+        from app.domain import sweep_expired_upload_sessions
+
+        sweep_expired_upload_sessions(db)
+        db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
     db = db_session()
     try:
         job, owner, token = _claim_job(db)

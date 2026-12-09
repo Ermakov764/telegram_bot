@@ -1,0 +1,147 @@
+{
+  "generated_at": "2026-12-09T17:54:37.822732+00:00",
+  "commit": "b0824722a392930cb159eb71ebc98b65d3f38473",
+  "ufs_live": false,
+  "strict": true,
+  "summary": {
+    "total": 22,
+    "passed": 9,
+    "failed": 0,
+    "blocked": 13,
+    "skipped": 0
+  },
+  "rows": [
+    {
+      "id": "R01",
+      "status": "blocked",
+      "detail": "needs MinIO upload SHA check",
+      "layer": "integration"
+    },
+    {
+      "id": "R02",
+      "status": "passed",
+      "detail": "streaming multipart assembly",
+      "layer": "static"
+    },
+    {
+      "id": "R03",
+      "status": "passed",
+      "detail": "idempotent complete",
+      "layer": "static"
+    },
+    {
+      "id": "R04",
+      "status": "passed",
+      "detail": "fail-closed CRM path",
+      "layer": "static"
+    },
+    {
+      "id": "R05",
+      "status": "blocked",
+      "detail": "EICAR integration",
+      "layer": "integration"
+    },
+    {
+      "id": "R13",
+      "status": "passed",
+      "detail": "scope headers",
+      "layer": "static"
+    },
+    {
+      "id": "R15",
+      "status": "passed",
+      "detail": "admin ACL",
+      "layer": "static"
+    },
+    {
+      "id": "R16",
+      "status": "passed",
+      "detail": "safe error DOM",
+      "layer": "static"
+    },
+    {
+      "id": "R18",
+      "status": "passed",
+      "detail": "STRICT=1 enforced in CI",
+      "layer": "static"
+    },
+    {
+      "id": "R35",
+      "status": "passed",
+      "detail": "renderChat keeps sheets",
+      "layer": "static"
+    },
+    {
+      "id": "R47",
+      "status": "passed",
+      "detail": "LibreOffice image",
+      "layer": "static"
+    },
+    {
+      "id": "R06",
+      "status": "blocked",
+      "detail": "UFS offline",
+      "layer": "integration"
+    },
+    {
+      "id": "R07",
+      "status": "blocked",
+      "detail": "UFS offline",
+      "layer": "integration"
+    },
+    {
+      "id": "R08",
+      "status": "blocked",
+      "detail": "UFS offline",
+      "layer": "integration"
+    },
+    {
+      "id": "R09",
+      "status": "blocked",
+      "detail": "UFS offline",
+      "layer": "integration"
+    },
+    {
+      "id": "R10",
+      "status": "blocked",
+      "detail": "UFS offline",
+      "layer": "integration"
+    },
+    {
+      "id": "R11",
+      "status": "blocked",
+      "detail": "UFS offline",
+      "layer": "integration"
+    },
+    {
+      "id": "R12",
+      "status": "blocked",
+      "detail": "UFS offline",
+      "layer": "integration"
+    },
+    {
+      "id": "R14",
+      "status": "blocked",
+      "detail": "UFS offline",
+      "layer": "integration"
+    },
+    {
+      "id": "R17",
+      "status": "blocked",
+      "detail": "UFS offline",
+      "layer": "integration"
+    },
+    {
+      "id": "R20",
+      "status": "blocked",
+      "detail": "UFS offline",
+      "layer": "integration"
+    },
+    {
+      "id": "R46",
+      "status": "blocked",
+      "detail": "UFS offline",
+      "layer": "integration"
+    }
+  ]
+}
