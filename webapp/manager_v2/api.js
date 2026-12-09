@@ -42,7 +42,7 @@
   }
   function maximizeWebApp() {
     if (!telegram) return;
-    telegram.expand();
+    try { telegram.expand?.(); } catch { /* Older clients may not support expanding. */ }
     if (typeof telegram.requestFullscreen === "function") {
       try { telegram.requestFullscreen(); } catch { /* ignore */ }
     }
@@ -51,7 +51,7 @@
   function exitWebAppFullscreen() {
     if (!telegram || typeof telegram.exitFullscreen !== "function") return;
     try { telegram.exitFullscreen(); } catch { /* ignore */ }
-    telegram.expand();
+    try { telegram.expand?.(); } catch { /* Older clients may not support expanding. */ }
     applyDesktopViewport();
   }
   function updateViewportButton() {
@@ -72,7 +72,7 @@
       else maximizeWebApp();
       updateViewportButton();
     });
-    telegram.onEvent("fullscreenChanged", () => {
+    telegram.onEvent?.("fullscreenChanged", () => {
       updateViewportButton();
       applyDesktopViewport();
     });
@@ -80,13 +80,7 @@
   }
   function applyDesktopViewport() {
     if (!telegram || !desktopLike()) return;
-    const height = Math.max(
-      telegram.viewportStableHeight || 0,
-      telegram.viewportHeight || 0,
-      window.innerHeight || 0,
-      document.documentElement.clientHeight || 0,
-      480,
-    );
+    const height = window.innerHeight || telegram.viewportHeight || 1;
     const px = `${height}px`;
     document.documentElement.style.height = px;
     document.documentElement.style.minHeight = px;
@@ -100,22 +94,20 @@
     }
   }
   if (telegram) {
-    telegram.ready();
-    telegram.expand();
+    try { telegram.ready?.(); } catch { /* Continue if the client bridge is unavailable. */ }
+    try { telegram.expand?.(); } catch { /* Continue with the available window size. */ }
     const platform = telegram.platform || "unknown";
     document.documentElement.classList.add(`tg-platform-${platform}`);
     if (desktopLike()) {
       document.documentElement.classList.add("tg-use-vh");
       if (linuxDesktop()) document.body.classList.add("tg-await-chrome");
       applyDesktopViewport();
-      telegram.onEvent("viewportChanged", applyDesktopViewport);
+      telegram.onEvent?.("viewportChanged", applyDesktopViewport);
       window.addEventListener("resize", applyDesktopViewport);
-      setTimeout(() => { maximizeWebApp(); applyDesktopViewport(); }, 80);
-      setTimeout(() => { maximizeWebApp(); applyDesktopViewport(); }, 400);
       wireViewportButton();
     }
     syncTelegramTheme();
-    telegram.onEvent("themeChanged", syncTelegramTheme);
+    telegram.onEvent?.("themeChanged", syncTelegramTheme);
   }
   let devManagerId = document.querySelector('meta[name="dev-manager-id"]')?.content || "";
   function initData() {

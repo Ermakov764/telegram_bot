@@ -29,10 +29,6 @@ function finishBoot(message = "") {
   }
 }
 
-function isDesktopTelegram() {
-  return Boolean(serverApi.desktopLike?.());
-}
-
 function panelPainted() {
   const nav = document.getElementById("nav");
   const list = document.getElementById("list");
@@ -42,26 +38,8 @@ function panelPainted() {
 }
 
 function revealPanel() {
-  $("connectionBanner").hidden = true;
-  if (isDesktopTelegram()) {
-    serverApi.applyDesktopViewport?.();
-    requestAnimationFrame(() => {
-      try { render(); } catch (error) { console.error(error); }
-      serverApi.applyDesktopViewport?.();
-      requestAnimationFrame(() => {
-        if (panelPainted()) {
-          document.body.classList.remove("tg-await-chrome");
-          serverApi.syncTelegramTheme?.();
-          serverApi.maximizeWebApp?.();
-          finishBoot();
-        } else {
-          finishBoot(`Данные загружены (${rows.length} заказов). Если экран пустой — это баг WebView в Flatpak Telegram на Linux. Поставьте клиент с desktop.telegram.org или откройте бота в web.telegram.org`);
-        }
-      });
-    });
-    return;
-  }
   document.body.classList.remove("tg-await-chrome");
+  serverApi.applyDesktopViewport?.();
   serverApi.applyTelegramChrome?.();
   if (panelPainted()) finishBoot();
   else finishBoot("Не удалось отрисовать панель. Обновите окно.");
@@ -229,12 +207,6 @@ async function connectManagerFrontend({ background = false } = {}) {
     }
   }
 }
-
-window.addEventListener("error", (event) => {
-  if (!isDesktopTelegram()) return;
-  finishBoot("Сбой в WebView Telegram Desktop. Попробуйте официальный клиент с desktop.telegram.org или web.telegram.org");
-  console.error(event.error || event.message);
-});
 
 async function runServerCommand(row, command, payload = {}, after) {
   if (!serverConnected || requestBusy || !row) return false;
@@ -551,7 +523,7 @@ window.addEventListener("change", async event => {
 }, true);
 
 $("reloadSnapshot").onclick = () => connectManagerFrontend();
-if (!isDesktopTelegram()) render();
+render();
 void connectManagerFrontend();
 async function pollPanelFeed() {
   if (!serverConnected || document.hidden) return;
