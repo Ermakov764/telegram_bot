@@ -174,6 +174,34 @@
       body.append("group", files.length > 1 ? "1" : "0");
       return request(path, { method: "POST", body });
     },
+    messageTemplates: (role = "customer") =>
+      request(
+        role === "executor"
+          ? "/api/manager/executor-message-templates"
+          : "/api/manager/message-templates",
+      ),
+    saveMessageTemplate: (role, { id, title, body }) =>
+      id
+        ? request(
+            `${role === "executor" ? "/api/manager/executor-message-templates" : "/api/manager/message-templates"}/${encodeURIComponent(id)}`,
+            { method: "PUT", body: { title, body } },
+          )
+        : request(
+            role === "executor"
+              ? "/api/manager/executor-message-templates"
+              : "/api/manager/message-templates",
+            { method: "POST", body: { title, body } },
+          ),
+    deleteMessageTemplate: (role, id) =>
+      request(
+        `${role === "executor" ? "/api/manager/executor-message-templates" : "/api/manager/message-templates"}/${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+      ),
+    reorderMessageTemplates: (role, ids) =>
+      request(
+        `${role === "executor" ? "/api/manager/executor-message-templates" : "/api/manager/message-templates"}/order`,
+        { method: "PUT", body: { ids } },
+      ),
     sendExecutorChat: (orderId, { text = "", files = [], caption = "", replyToMsgId = "", batchId = "" } = {}) => {
       if (!files.length) {
         return request(`/api/manager/orders/${encodeURIComponent(orderId)}/executor-chat`, { method: "POST", body: { text } });

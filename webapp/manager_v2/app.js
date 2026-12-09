@@ -512,15 +512,29 @@ function toolsHTML(r) {
 }
 
 function macroBar(r, role) {
-  return `<div class="macro-strip" aria-label="Быстрые шаблоны для ${roleTitle(role)}"><span class="macro-label">ϟ Макросы</span>${macrosFor(
-    r,
-    role,
-  )
+  const items =
+    window.ManagerTemplates?.chatTemplatesFor(r, role) ||
+    macrosFor(r, role).map(([name, text], i) => ({
+      id: `b${i}`,
+      name,
+      text,
+      builtin: true,
+    }));
+  return `<div class="macro-strip" aria-label="Быстрые шаблоны для ${roleTitle(role)}"><span class="macro-label">ϟ Макросы</span>${items
     .map(
-      ([label], i) =>
-        `<button type="button" class="secondary" data-macro="${i}">${esc(label)}</button>`,
+      (m) =>
+        `<button type="button" class="secondary" data-chat-tpl="${esc(m.id)}">${esc(m.name)}</button>`,
     )
-    .join("")}</div>`;
+    .join("")}<button type="button" class="secondary" data-open-template-manager>Изменить</button></div>`;
+}
+function applyChatTemplate(r, role, id) {
+  const items = window.ManagerTemplates?.chatTemplatesFor(r, role) || [];
+  const m = items.find((x) => x.id === id);
+  if (!m) return;
+  const text = window.ManagerTemplates
+    ? window.ManagerTemplates.resolveTemplate(r, role, m)
+    : m.text;
+  insertMacro(r, role, text);
 }
 function insertMacro(r, role, text) {
   const key = chatKey(r, role),
@@ -590,7 +604,11 @@ function renderChat(r) {
   $("chatTools").onclick = (e) => {
     let b = e.target.closest("button");
     if (!b) return;
-    if (b.dataset.macro !== undefined) {
+    if (b.dataset.chatTpl) {
+      applyChatTemplate(r, role, b.dataset.chatTpl);
+    } else if (b.dataset.openTemplateManager) {
+      window.openManagerChatTemplates?.(r, role);
+    } else if (b.dataset.macro !== undefined) {
       insertMacro(r, role, macrosFor(r, role)[Number(b.dataset.macro)][1]);
     } else if (b.dataset.chatInfo) {
       showChatInfo(r, b.dataset.chatInfo);
@@ -641,8 +659,12 @@ function renderChat(r) {
     toast("Внутренняя заметка сохранена в демо");
   };
   document.querySelector(".macro-strip")?.addEventListener("click", (e) => {
-    let b = e.target.closest("[data-macro]");
-    if (b) insertMacro(r, role, macrosFor(r, role)[Number(b.dataset.macro)][1]);
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.chatTpl) applyChatTemplate(r, role, b.dataset.chatTpl);
+    else if (b.dataset.openTemplateManager) window.openManagerChatTemplates?.(r, role);
+    else if (b.dataset.macro)
+      insertMacro(r, role, macrosFor(r, role)[Number(b.dataset.macro)][1]);
   });
   const thread = $("thread");
   thread.scrollTop = scrollByChat[key] ?? thread.scrollHeight;

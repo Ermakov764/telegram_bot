@@ -198,6 +198,7 @@ async function connectManagerFrontend({ background = false } = {}) {
       // Access revocation is immediate, even while reading a conversation.
       if (selected && !snapshot.rows.some(row => row.id === selected)) applyServerSnapshot(snapshot);
     } else applyServerSnapshot(snapshot);
+    void window.ManagerTemplates?.loadAllMessageTemplates?.();
   } catch (error) {
     serverConnected = false;
     document.body.classList.add("server-offline");

@@ -516,6 +516,7 @@ dialog .actions {
 .step.current i {
   background: var(--blue);
 }
+/* Legacy ≤850px layout: main mobile rules live in responsive.css (V2.29, ≤1279px). */
 @media (max-width: 850px) {
   .shell {
     grid-template-columns: 1fr;
