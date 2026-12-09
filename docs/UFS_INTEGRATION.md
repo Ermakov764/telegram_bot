@@ -50,7 +50,7 @@ python3 scripts/test_ufs_unit.py
 
 Цель: `summary.failed` = 0 в `results.json`. Без Docker integration-слой помечается fail при `ACCEPTANCE_STRICT=1`.
 
-Админка (менеджеры из `UFS_ADMIN_TELEGRAM_IDS` или `MANAGER_TELEGRAM_IDS`): `/api/manager/files-admin/page`.
+Техническая админка (только `UFS_ADMIN_TELEGRAM_IDS`): `/api/manager/files-admin/page`.
 
 Стек: API (`file-service`, worker выключен) + `file-service-worker` (только очередь).
 
