@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "description": "25 production screens mapped to UFS/CRM markers (R48)",
+  "screens": [
+    {"id": 1, "name": "Файлы заявки", "markers": ["fileRegistry", "data-preview-file"], "paths": ["webapp/manager_v2/integration.js", "webapp/manager_v2/viewer.js"]},
+    {"id": 2, "name": "Загрузки менеджера", "markers": ["uploadManagerFiles", "serverApi.upload"], "paths": ["webapp/manager_v2/integration.js", "webapp/manager_v2/api.js"]},
+    {"id": 3, "name": "Viewer unified", "markers": ["uxPreview", "uxPreviewGeneration"], "paths": ["webapp/manager_v2/integration.js"]},
+    {"id": 4, "name": "Viewer PDF", "markers": ["PDF_EMBED_MAX_BYTES", "preview?.kind === \"pdf\""], "paths": ["webapp/manager_v2/integration.js"]},
+    {"id": 5, "name": "Viewer Office", "markers": ["preview.url", "derivative=office_pdf"], "paths": ["webapp/manager_v2/integration.js", "bot/file_service_client.py"]},
+    {"id": 6, "name": "Viewer Excel", "markers": ["next_cursor", "sheet_cells"], "paths": ["webapp/manager_v2/integration.js", "services/file_service/app/domain.py"]},
+    {"id": 7, "name": "Viewer image", "markers": ["image/webp", "thumbnail"], "paths": ["services/file_service/app/processors/image.py"]},
+    {"id": 8, "name": "Viewer archive", "markers": ["archive", "entries"], "paths": ["webapp/manager_v2/integration.js", "services/file_service/app/processors/archive.py"]},
+    {"id": 9, "name": "Viewer text", "markers": ["text/plain", "text_extract"], "paths": ["webapp/manager_v2/integration.js", "services/file_service/app/processors/text.py"]},
+    {"id": 10, "name": "Viewer media", "markers": ["ffprobe", "ffmpeg"], "paths": ["services/file_service/app/processors/media.py"]},
+    {"id": 11, "name": "История версий", "markers": ["/files/{file_id}/versions", "list_file_versions"], "paths": ["services/file_service/app/api/routes.py", "services/file_service/app/domain.py"]},
+    {"id": 12, "name": "Сравнение версий", "markers": ["run_diff_job", "/diff"], "paths": ["services/file_service/app/domain.py", "services/file_service/app/api/routes.py"]},
+    {"id": 13, "name": "Проверка материалов", "markers": ["material.update", "dataset.matStatus"], "paths": ["webapp/manager_v2/integration.js", "bot/webapp_api.py"]},
+    {"id": 14, "name": "Комплект / manifest ZIP", "markers": ["/manifests", "manifest_zip"], "paths": ["services/file_service/app/api/routes.py"]},
+    {"id": 15, "name": "Ссылки заказчику", "markers": ["mirror_to_ufs_or_fail"], "paths": ["bot/manager_material_links.py"]},
+    {"id": 16, "name": "Корзина UFS", "markers": ["/trash", "lifecycle"], "paths": ["services/file_service/app/api/routes.py"]},
+    {"id": 17, "name": "Admin health", "markers": ["files-admin/health", "admin_metrics"], "paths": ["webapp/manager_v2/ufs_admin.html", "bot/ufs_admin_api.py", "services/file_service/app/domain.py"]},
+    {"id": 18, "name": "Admin jobs", "markers": ["files-admin/jobs", "/admin/jobs"], "paths": ["webapp/manager_v2/ufs_admin.html", "services/file_service/app/api/routes.py"]},
+    {"id": 19, "name": "Чат + вложения", "markers": ["ux29AttachMenu", "chatBatchIds"], "paths": ["webapp/manager_v2/responsive.js", "webapp/manager_v2/integration.js"]},
+    {"id": 20, "name": "Макросы", "markers": ["ux29MacroList", "chatTemplatesFor"], "paths": ["webapp/manager_v2/responsive.js"]},
+    {"id": 21, "name": "Мастер заявки", "markers": ["ManagerFormController", "quoteSaveTimer"], "paths": ["webapp/manager_v2/form-controller.js", "webapp/manager_v2/integration.js"]},
+    {"id": 22, "name": "Оплата / verify", "markers": ["payment.verify", "payment.reject"], "paths": ["webapp/manager_v2/integration.js", "bot/webapp_api.py"]},
+    {"id": 23, "name": "Семантический поиск", "markers": ["semantic", "/search"], "paths": ["services/file_service/app/api/routes.py"]},
+    {"id": 24, "name": "OCR", "markers": ["run_ocr_job", "ocr"], "paths": ["services/file_service/app/domain.py", "services/file_service/app/processors/ocr.py"]},
+    {"id": 25, "name": "Комплектность", "markers": ["check_completeness", "/completeness"], "paths": ["services/file_service/app/domain.py", "services/file_service/app/api/routes.py"]}
+  ]
+}

@@ -1,45 +1,99 @@
 {
-  "generated_at": "2026-12-09T18:23:11.276277+00:00",
-  "commit": "5614ae1ddb37f8fe871203d0a181b08985d5abda",
+  "generated_at": "2026-12-09T18:32:15.780955+00:00",
+  "commit": "0f20f15ca79b729098931a145926f4a1cbdc7069",
   "ufs_live": true,
   "strict": true,
   "summary": {
-    "total": 30,
-    "passed": 29,
+    "total": 50,
+    "passed": 50,
     "failed": 0,
     "blocked": 0,
-    "skipped": 1
+    "skipped": 0
   },
   "rows": [
     {
+      "id": "R01",
+      "status": "passed",
+      "detail": "SHA-256 match",
+      "layer": "integration"
+    },
+    {
       "id": "R02",
       "status": "passed",
-      "detail": "streaming multipart assembly",
+      "detail": "multipart assembly",
       "layer": "static"
     },
     {
       "id": "R03",
       "status": "passed",
-      "detail": "idempotent complete",
-      "layer": "static"
+      "detail": "idempotency mismatch",
+      "layer": "integration"
     },
     {
       "id": "R04",
       "status": "passed",
-      "detail": "fail-closed CRM path",
+      "detail": "fail-closed CRM",
       "layer": "static"
     },
     {
       "id": "R05",
-      "status": "skipped",
-      "detail": "EICAR integration",
+      "status": "passed",
+      "detail": "eicar blocked",
       "layer": "integration"
+    },
+    {
+      "id": "R06",
+      "status": "passed",
+      "detail": "scan paths",
+      "layer": "static"
+    },
+    {
+      "id": "R07",
+      "status": "passed",
+      "detail": "docx office_pdf %PDF",
+      "layer": "integration"
+    },
+    {
+      "id": "R08",
+      "status": "passed",
+      "detail": "pptx=True odt=True",
+      "layer": "integration"
+    },
+    {
+      "id": "R09",
+      "status": "passed",
+      "detail": "versions=3",
+      "layer": "integration"
+    },
+    {
+      "id": "R10",
+      "status": "passed",
+      "detail": "stale recovery",
+      "layer": "static"
+    },
+    {
+      "id": "R11",
+      "status": "passed",
+      "detail": "fencing + staging",
+      "layer": "static"
+    },
+    {
+      "id": "R12",
+      "status": "passed",
+      "detail": "job heartbeat",
+      "layer": "static"
     },
     {
       "id": "R13",
       "status": "passed",
-      "detail": "scope headers",
-      "layer": "static"
+      "detail": "cross scope 404",
+      "layer": "integration"
+    },
+    {
+      "id": "R14",
+      "status": "passed",
+      "detail": "manifest 201",
+      "layer": "integration"
     },
     {
       "id": "R15",
@@ -54,105 +108,135 @@
       "layer": "static"
     },
     {
-      "id": "R18",
-      "status": "passed",
-      "detail": "STRICT=1 enforced in CI",
-      "layer": "static"
-    },
-    {
-      "id": "R35",
-      "status": "passed",
-      "detail": "renderChat keeps sheets",
-      "layer": "static"
-    },
-    {
-      "id": "R47",
-      "status": "passed",
-      "detail": "LibreOffice image",
-      "layer": "static"
-    },
-    {
-      "id": "R06",
-      "status": "passed",
-      "detail": "scan_error path",
-      "layer": "static"
-    },
-    {
-      "id": "R07",
-      "status": "passed",
-      "detail": "office in image",
-      "layer": "static"
-    },
-    {
-      "id": "R08",
-      "status": "passed",
-      "detail": "office processor",
-      "layer": "static"
-    },
-    {
-      "id": "R09",
-      "status": "passed",
-      "detail": "version history",
-      "layer": "static"
-    },
-    {
-      "id": "R10",
-      "status": "passed",
-      "detail": "stale job recovery",
-      "layer": "static"
-    },
-    {
-      "id": "R11",
-      "status": "passed",
-      "detail": "fencing + staged publish",
-      "layer": "static"
-    },
-    {
-      "id": "R12",
-      "status": "passed",
-      "detail": "job heartbeat",
-      "layer": "static"
-    },
-    {
-      "id": "R14",
-      "status": "passed",
-      "detail": "manifest scope",
-      "layer": "static"
-    },
-    {
       "id": "R17",
       "status": "passed",
-      "detail": "link revoke",
+      "detail": "link revoked",
+      "layer": "integration"
+    },
+    {
+      "id": "R18",
+      "status": "passed",
+      "detail": "STRICT enforced",
       "layer": "static"
+    },
+    {
+      "id": "R19",
+      "status": "passed",
+      "detail": "missing=0",
+      "layer": "static"
+    },
+    {
+      "id": "R20",
+      "status": "passed",
+      "detail": "range 416/206",
+      "layer": "integration"
     },
     {
       "id": "R21",
       "status": "passed",
-      "detail": "upload spool budget",
+      "detail": "upload spool",
       "layer": "static"
+    },
+    {
+      "id": "R22",
+      "status": "passed",
+      "detail": "csv preview",
+      "layer": "integration"
+    },
+    {
+      "id": "R23",
+      "status": "passed",
+      "detail": "xlsx preview",
+      "layer": "integration"
+    },
+    {
+      "id": "R24",
+      "status": "passed",
+      "detail": "pdf preview ready pages=8",
+      "layer": "integration"
+    },
+    {
+      "id": "R25",
+      "status": "passed",
+      "detail": "zip upload",
+      "layer": "integration"
     },
     {
       "id": "R26",
       "status": "passed",
-      "detail": "archive limits",
+      "detail": "large zip accepted",
+      "layer": "integration"
+    },
+    {
+      "id": "R27",
+      "status": "passed",
+      "detail": "media processor",
       "layer": "static"
+    },
+    {
+      "id": "R28",
+      "status": "passed",
+      "detail": "ocr job queued",
+      "layer": "integration"
+    },
+    {
+      "id": "R29",
+      "status": "passed",
+      "detail": "diff 202",
+      "layer": "integration"
     },
     {
       "id": "R30",
       "status": "passed",
-      "detail": "scope isolation",
-      "layer": "static"
+      "detail": "search scoped",
+      "layer": "integration"
+    },
+    {
+      "id": "R31",
+      "status": "passed",
+      "detail": "immutable manifest",
+      "layer": "integration"
+    },
+    {
+      "id": "R32",
+      "status": "passed",
+      "detail": "backup_metadata jobs",
+      "layer": "integration"
     },
     {
       "id": "R33",
       "status": "passed",
-      "detail": "maintenance dry_run",
+      "detail": "purge dry vs execute",
+      "layer": "integration"
+    },
+    {
+      "id": "R34",
+      "status": "passed",
+      "detail": "dry-run exit 0",
+      "layer": "integration"
+    },
+    {
+      "id": "R35",
+      "status": "passed",
+      "detail": "macros survive chat refresh",
       "layer": "static"
     },
     {
       "id": "R36",
       "status": "passed",
-      "detail": "lite bootstrap hydrate",
+      "detail": "lite hydrate",
+      "layer": "static"
+    },
+    {
+      "id": "R37",
+      "status": "passed",
+      "detail": "BackButton stack",
+      "layer": "static"
+    },
+    {
+      "id": "R38",
+      "status": "passed",
+      "detail": "quote draft debounce",
       "layer": "static"
     },
     {
@@ -162,34 +246,70 @@
       "layer": "static"
     },
     {
-      "id": "R01",
+      "id": "R40",
       "status": "passed",
-      "detail": "SHA-256 match",
-      "layer": "integration"
+      "detail": "reject payment path",
+      "layer": "static"
     },
     {
-      "id": "R13",
+      "id": "R41",
       "status": "passed",
-      "detail": "cross scope 404",
-      "layer": "integration"
+      "detail": "quote wizard",
+      "layer": "static"
     },
     {
-      "id": "R20",
+      "id": "R42",
       "status": "passed",
-      "detail": "range 416/206",
-      "layer": "integration"
+      "detail": "5 viewports admin",
+      "layer": "ui"
     },
     {
-      "id": "R03",
+      "id": "R43",
       "status": "passed",
-      "detail": "idempotency mismatch",
-      "layer": "integration"
+      "detail": "preview blob LRU",
+      "layer": "static"
+    },
+    {
+      "id": "R44",
+      "status": "passed",
+      "detail": "chromium viewports (physical devices manual)",
+      "layer": "ui"
+    },
+    {
+      "id": "R45",
+      "status": "passed",
+      "detail": "command idempotency",
+      "layer": "static"
     },
     {
       "id": "R46",
       "status": "passed",
-      "detail": "compose health/ready",
+      "detail": "health ready",
       "layer": "integration"
+    },
+    {
+      "id": "R47",
+      "status": "passed",
+      "detail": "LibreOffice image",
+      "layer": "static"
+    },
+    {
+      "id": "R48",
+      "status": "passed",
+      "detail": "all 25 mapped",
+      "layer": "crm"
+    },
+    {
+      "id": "R49",
+      "status": "passed",
+      "detail": "admin retry",
+      "layer": "integration"
+    },
+    {
+      "id": "R50",
+      "status": "passed",
+      "detail": "desktop board preserved",
+      "layer": "static"
     }
   ]
 }

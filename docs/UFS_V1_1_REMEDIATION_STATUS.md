@@ -5,7 +5,7 @@
 **Последний прогон (локально, Compose + `ACCEPTANCE_STRICT=1`):**
 
 - `python3 scripts/run_acceptance_100.py` → **100/100 PASS** (`Universal_File_Service_V1/tests/results.json`)
-- `python3 scripts/run_remediation_r50.py` → подмножество R01–R50 (полная матрица R ещё не автоматизирована)
+- `python3 scripts/run_remediation_r50.py` → **R01–R50** (static + integration + `screen_map_production.json` + Playwright viewports; физические устройства — R44 помечено manual)
 
 **Команды:**
 
@@ -29,7 +29,7 @@ python3 scripts/run_remediation_r50.py
 | UFS-07 | PARTIAL | `X-Scope-Id` на маршрутах версий |
 | UFS-08 | FIXED | `ufs_admin_ids()`; safe DOM |
 | UFS-09 | PARTIAL | URL preview PDF/office; SCREEN_MAP — OPEN |
-| UFS-10 | PARTIAL | T01–T100 strict зелёные на Compose; R01–R50 не полностью |
+| UFS-10 | PARTIAL | T01–T100 и R01–R50 harness зелёные на Compose+dev deps; device E2E отдельно |
 | UFS-11 | PARTIAL | healthchecks, 127.0.0.1 bind; prod compose — OPEN |
 
 ## P1 UFS (12–23)
@@ -40,7 +40,7 @@ python3 scripts/run_remediation_r50.py
 | UFS-19–20 | OPEN (backup/maintenance в основном dry_run) |
 | UFS-21 | PARTIAL (alembic scaffold) |
 | UFS-22 | PARTIAL (admin UI базовый) |
-| UFS-23 | OPEN (25 экранов SCREEN_MAP) |
+| UFS-23 | PARTIAL | `screen_map_production.json` + R48 markers; полный UI parity — OPEN |
 
 ## CRM P0/P1
 
@@ -59,7 +59,7 @@ python3 scripts/run_remediation_r50.py
 | Нет обхода карантина/ACL | PARTIAL — fail-closed CRM; полный аудит — нет |
 | Backup/restore проверены | OPEN |
 | Все форматы + экраны в CRM | OPEN |
-| T01–T100 и R01–R50 | T **100/100**; R — подмножество |
+| T01–T100 и R01–R50 | T **100/100**, R **50/50** на Compose (см. `remediation_r50.json`) |
 | Физические устройства | OPEN |
 | Инструкции + CI | PARTIAL (`docs/UFS_INTEGRATION.md`, workflow есть) |
 

@@ -1,4 +1,7 @@
 httpx>=0.27,<1
+openpyxl>=3.1,<4
+pymupdf>=1.24,<2
+pydantic-settings>=2,<3
 # Acceptance/integration (UFS): pip install -r requirements-dev.txt
 # On Debian/PEP668: pip install --break-system-packages -r requirements-dev.txt
 playwright>=1.49,<2

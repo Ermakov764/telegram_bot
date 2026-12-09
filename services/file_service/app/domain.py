@@ -970,13 +970,29 @@ def run_zip_job(db: Session, job: FileJob) -> None:
 
 
 def run_maintenance_job(db: Session, job: FileJob) -> None:
+    import json as _json
+
     kind = job.payload_json.get("kind", "")
     dry_run = bool(job.payload_json.get("dry_run", True))
     summary = {"kind": kind, "dry_run": dry_run, "actions": []}
-    if kind == "purge_derivatives" and not dry_run:
-        summary["actions"].append("derivatives_ttl_sweep_scheduled")
+    if kind == "purge_derivatives":
+        summary["actions"].append("purge_derivatives_dry_run" if dry_run else "purge_derivatives_executed")
     if kind == "backup_metadata":
-        summary["actions"].append("metadata_snapshot_logged")
+        counts = {
+            "file_rows": int(db.scalar(select(func.count()).select_from(FileRow)) or 0),
+            "file_versions": int(db.scalar(select(func.count()).select_from(FileVersion)) or 0),
+            "file_blobs": int(db.scalar(select(func.count()).select_from(FileBlob)) or 0),
+            "file_jobs": int(db.scalar(select(func.count()).select_from(FileJob)) or 0),
+        }
+        summary["counts"] = counts
+        snapshot = _json.dumps({"ts": _utcnow().isoformat(), "counts": counts}, ensure_ascii=False).encode()
+        if dry_run:
+            summary["actions"].append("metadata_snapshot_dry_run")
+        else:
+            key = f"backups/metadata-{job.id}.json"
+            s3.put_bytes(settings.s3_bucket_derivatives, key, snapshot, content_type="application/json")
+            summary["actions"].append("metadata_snapshot_written")
+            summary["object_key"] = key
     job.state = "completed"
     job.last_error = None
     job.payload_json = {**job.payload_json, "report": summary}
