@@ -1,52 +1,20 @@
-/* V2.29 responsive UX — integrates with production app.js / integration.js. */
-const ux29Compact = matchMedia('(max-width:1279px)');
+/* V2.29 chat, wizard, macros — production integration layer. */
+const ux29Compact = window.ManagerNavigation?.ux29Compact || matchMedia('(max-width:1279px)');
 const ux29Phone = matchMedia('(max-width:767px),(max-width:1023px) and (max-height:520px)');
-const ux29Stages={},ux29Offsets={},ux29Scroll={};
-const ux29ListKey=()=>[page,filter,ux29Stages[page]||'all',search].join('|');
-const ux29OldBoard=renderBoard;
-function ux29Cards(){return visible().filter(scopeRow);}
-function ux29MobileBoard(){
-  const a=ux29Cards(), codes=[...new Set(boardStages().flatMap(s=>s.statuses))];
-  let chosen=ux29Stages[page]||'all';if(chosen!=='all'&&!codes.includes(chosen))chosen='all';ux29Stages[page]=chosen;
-  const key=ux29ListKey(),list=a.filter(r=>chosen==='all'||r.status===chosen),limit=12;
-  const offset=Math.min(ux29Offsets[key]||0,Math.max(0,Math.floor((list.length-1)/limit)*limit));ux29Offsets[key]=offset;
-  const extras=chosen==='all'||chosen==='assign'?futureSearchCards(a):'';
-  const options=[['all','Все статусы'],...codes.map(c=>[c,info[c][0]])];
-  $('list').innerHTML=`<div class="ux29-list-head"><label><span class="ux29-field-label">Этап воронки</span><select id="ux29Status" aria-label="Этап воронки">${options.map(([c,n])=>`<option value="${esc(c)}" ${chosen===c?'selected':''}>${esc(n)} · ${c==='all'?a.length:a.filter(r=>r.status===c).length}</option>`).join('')}</select></label><label><span class="ux29-field-label">Сортировка</span><select id="boardSort" aria-label="Сортировка карточек"><option value="priority" ${boardSort==='priority'?'selected':''}>По приоритету</option><option value="deadline" ${boardSort==='deadline'?'selected':''}>По сроку</option><option value="unread" ${boardSort==='unread'?'selected':''}>Непрочитанные</option><option value="amount" ${boardSort==='amount'?'selected':''}>По сумме</option></select></label></div><div class="ux29-list-sub"><span>${chosen==='all'?'Все статусы':esc(info[chosen][0])} · ${list.length}</span><button type="button" class="secondary" data-next-unread>Непрочитанные</button></div><div class="ux29-list">${list.slice(offset,offset+limit).map(r=>boardCard(r).replace(/ draggable="true"/g,'')).join('')}${extras?`<section class="ux29-panel"><h3>Отдельный поиск будущих этапов</h3>${extras}</section>`:''}${!list.length&&!extras?'<div class="lane-empty">Нет записей. Выберите другой статус или измените поиск.</div>':''}</div>${list.length>limit?`<div class="list-pager"><button class="secondary" type="button" data-ux29-page="${Math.max(0,offset-limit)}" ${offset===0?'disabled':''} aria-label="Предыдущая страница">‹</button><small>${offset+1}–${Math.min(offset+limit,list.length)} из ${list.length}</small><button class="secondary" type="button" data-ux29-page="${offset+limit}" ${offset+limit>=list.length?'disabled':''} aria-label="Следующая страница">›</button></div>`:''}`;
-  $('ux29Status').onchange=e=>{ux29Stages[page]=e.target.value;ux29Offsets[ux29ListKey()]=0;ux29MobileBoard();refreshNextUnread()};
-  refreshNextUnread();
-}
-renderBoard=function(){if(ux29Compact.matches)ux29MobileBoard();else ux29OldBoard()};
-function ux29Filters(){
-  if(!ux29Compact.matches)return;const host=$('filters');if(!host)return;
-  const btns=[...host.querySelectorAll('button[data-filter]')];if(!btns.length)return;
-  host.querySelector('.ux29-filter-select')?.remove();const sel=document.createElement('select');sel.className='ux29-filter-select';sel.setAttribute('aria-label','Фильтр записей');
-  btns.forEach(b=>{const o=new Option(b.textContent.trim(),b.dataset.filter,b.dataset.filter===filter,b.dataset.filter===filter);sel.add(o)});
-  sel.onchange=()=>btns.find(b=>b.dataset.filter===sel.value)?.click();host.append(sel);
-}
-const ux29OldRender=render;
-render=function(){if(ux29Compact.matches&&['apps','orders'].includes(page))views[page]='board';ux29OldRender();ux29Filters();};
-const ux29OldNav=navigate;
-navigate=function(p,f='all'){if(ux29Compact.matches&&!mobileDetail)ux29Scroll[ux29ListKey()]=window.scrollY;ux29OldNav(p,f);if(ux29Compact.matches)requestAnimationFrame(()=>window.scrollTo(0,ux29Scroll[ux29ListKey()]||0));};
+const { ux29Sheet, ux29Edit, ux29Show } = window.ManagerDialogs;
 let ux29ChatOrigin=null;
 const ux29OldOpenChat=openChat;
 openChat=function(role){if(tab!=='chat')ux29ChatOrigin={page,filter,id:selected,detail:mobileDetail};return ux29OldOpenChat(role)};
 const ux29OldTarget=openTarget;
 openTarget=function(r,role){ux29ChatOrigin={page:inApps(r)?'apps':'orders',filter:inApps(r)?'all':'active',id:r.id,detail:false};return ux29OldTarget(r,role)};
-function ux29BackChat(){const r=get();if(!r)return;const dest=ux29ChatOrigin;const toDetail=!!(dest?.detail&&dest.id===r.id);tab='overview';mobileDetail=toDetail;render();if(!toDetail)requestAnimationFrame(()=>window.scrollTo(0,ux29Scroll[ux29ListKey()]||0));}
+function ux29BackChat(){const r=get();if(!r)return;const dest=ux29ChatOrigin;const scroll=window.ManagerNavigation?.ux29Scroll;const key=window.ManagerNavigation?.ux29ListKey?.();const toDetail=!!(dest?.detail&&dest.id===r.id);tab='overview';mobileDetail=toDetail;render();if(!toDetail&&scroll&&key)requestAnimationFrame(()=>window.scrollTo(0,scroll[key]||0));}
 /* Keep the underlying list scroll position when details are full-screen. */
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
-  if(ux29Compact.matches&&b.matches('[data-row],[data-next-row],[data-quick-row]')&&!mobileDetail)ux29Scroll[ux29ListKey()]=window.scrollY;
-  if(ux29Compact.matches&&b.id==='back'){const y=ux29Scroll[ux29ListKey()]||0;requestAnimationFrame(()=>window.scrollTo(0,y));}
+  const scroll=window.ManagerNavigation?.ux29Scroll,key=window.ManagerNavigation?.ux29ListKey?.();
+  if(ux29Compact.matches&&scroll&&key&&b.matches('[data-row],[data-next-row],[data-quick-row]')&&!mobileDetail)scroll[key]=window.scrollY;
+  if(ux29Compact.matches&&scroll&&key&&b.id==='back'){const y=scroll[key]||0;requestAnimationFrame(()=>window.scrollTo(0,y));}
   if(ux29Compact.matches&&b.id==='chatBack'){e.preventDefault();e.stopImmediatePropagation();ux29BackChat();}
-  if(b.dataset.ux29Page!==undefined){e.preventDefault();ux29Offsets[ux29ListKey()]=+b.dataset.ux29Page;ux29MobileBoard();$('ux29Status')?.scrollIntoView({block:'start'});}
 },true);
-ux29Compact.addEventListener('change',()=>{if(!document.querySelector('dialog[open]')&&tab!=='chat'&&!mobileDetail)render()});
-/* Reusable, real modal sheets. One level of nested selection/editor is permitted. */
-function ux29Dialog(id){const d=document.createElement('dialog');d.id=id;d.className='ux29-sheet';d.setAttribute('aria-modal','true');document.body.append(d);return d}
-const ux29Sheet=ux29Dialog('ux29Sheet');const ux29Edit=ux29Dialog('ux29Edit');
-function ux29Header(title,sub=''){return `<div class="ux29-sheet-head"><div><h2>${esc(title)}</h2>${sub?`<small class="ux29-note">${esc(sub)}</small>`:''}</div><button type="button" class="secondary ux29-icon" data-ux29-close aria-label="Закрыть">×</button></div>`}
-function ux29Show(d,title,sub,content,foot='',screen=false){d.classList.toggle('ux29-screen',screen);d.innerHTML=ux29Header(title,sub)+`<div class="ux29-sheet-body">${content}</div>`+(foot?`<div class="ux29-sheet-foot">${foot}</div>`:'');d.setAttribute('aria-label',title);d.querySelector('[data-ux29-close]').onclick=()=>d.close();if(!d.open)d.showModal();window.ManagerViewport?.syncBackButton?.();return d;}
 function ux29Tpl(){return window.ManagerTemplates}
 function ux29MacroPreview(r,role,m){const T=ux29Tpl();if(!T)return m.text;return m.builtin?m.text:T.expandTemplateText(r,role,m.text)}
 function ux29MacroMenu(r,role,refreshOnly){if(!isMine(r)||!roleName(r,role))return;const T=ux29Tpl();
@@ -143,24 +111,5 @@ const ux29OldMat=matRender;
 matRender=function(){const host=materialDialog.querySelector('.mat-scroll'),pos=host?.scrollTop||0;ux29OldMat();for(const el of materialDialog.querySelectorAll('.mat-file > .mat-actions')){const extra=[...el.querySelectorAll('button[data-mat-status],button[data-mat-reject],button[data-mat-trash],button[data-mat-restore]')];if(!extra.length)continue;const d=document.createElement('details');d.className='ux29-file-more';d.innerHTML='<summary>Решение и действия</summary><div class="mat-actions"></div>';el.append(d);extra.forEach(b=>d.lastElementChild.append(b));}if(materialDialog.querySelector('.mat-scroll'))materialDialog.querySelector('.mat-scroll').scrollTop=pos;};
 const ux29OldResults=drawResults224;
 drawResults224=function(){const pos=resultDialog.querySelector('.mat-scroll')?.scrollTop||0;ux29OldResults();if(resultDialog.querySelector('.mat-scroll'))resultDialog.querySelector('.mat-scroll').scrollTop=pos;};
-let ux29PreviewScope=null,ux29PreviewIds=[],ux29PreviewId=null,ux29Zoom=100,ux29Rotate=0,ux29PreviewObserver=null;
-document.addEventListener('click',e=>{const b=e.target.closest('[data-preview-file]');if(!b)return;const host=b.closest('dialog')||b.closest('#detail')||document;const group=b.closest('.file-stack,.mat-list')||host;ux29PreviewScope=host;ux29PreviewIds=[...new Set([...group.querySelectorAll('[data-preview-file]')].map(x=>x.dataset.previewFile).filter(id=>fileRegistry.has(id)))];if(!ux29PreviewIds.includes(b.dataset.previewFile))ux29PreviewIds=[b.dataset.previewFile]},true);
-const ux29OriginalPreview=previewFile;
-function ux29ViewScale(){const body=$('filePreviewBody'),img=body.querySelector('img'),pre=body.querySelector('pre');if(img){img.style.maxWidth='none';img.style.width=ux29Zoom+'%';img.style.transform='rotate('+ux29Rotate+'deg)';img.style.margin=ux29Rotate%180?'24px auto':'auto'}if(pre)pre.style.fontSize=Math.round(14*ux29Zoom/100)+'px';const z=$('ux29ZoomLabel');if(z)z.textContent=ux29Zoom+'%';if($('ux29Rotate'))$('ux29Rotate').hidden=!img;if($('ux29ZoomOut'))$('ux29ZoomOut').disabled=!(img||pre)||ux29Zoom<=100;if($('ux29ZoomIn'))$('ux29ZoomIn').disabled=!(img||pre)||ux29Zoom>=250;}
-function ux29Decision(){const host=$('ux29ViewDecision');host.replaceChildren();if(!ux29PreviewScope?.isConnected||!isMine(get()))return;const b=[...ux29PreviewScope.querySelectorAll('[data-preview-file]')].find(x=>x.dataset.previewFile===ux29PreviewId);const row=b?.closest('.mat-file');if(!row)return;
-  const approve=row.querySelector('button[data-mat-status="accepted"]'),reject=row.querySelector('button[data-mat-reject]'),select=row.querySelector('[data-res-state]');
-  if(approve&&!approve.disabled){const a=document.createElement('button');a.type='button';a.className='primary';a.textContent='✓ Одобрить';a.onclick=()=>{const id=ux29PreviewId;approve.click();toast('Материал одобрен');ux29Decision();};host.append(a);}
-  if(reject&&!reject.disabled){const a=document.createElement('button');a.type='button';a.className='secondary danger';a.textContent='Не одобрить';a.onclick=()=>{$('filePreview').close();reject.click()};host.append(a);}
-  if(select){const a=document.createElement('button');a.type='button';a.className='primary';a.textContent='✓ Одобрить файл';a.onclick=()=>{select.value='approved';select.dispatchEvent(new Event('change',{bubbles:true}));toast('Решение по файлу сохранено');};const fix=document.createElement('button');fix.type='button';fix.className='secondary';fix.textContent='На доработку';fix.onclick=()=>{const input=row.querySelector('[data-res-note]');$('filePreview').close();select.value='fix';select.dispatchEvent(new Event('change',{bubbles:true}));input?.focus();};host.append(fix,a);}
-}
-previewFile=function(id){if(!fileRegistry.has(id))return;const d=$('filePreview'),same=d.open;if(!same&&(!ux29PreviewIds.includes(id)||!ux29PreviewScope?.isConnected)){ux29PreviewIds=[id];ux29PreviewScope=null}ux29PreviewId=id;ux29Zoom=100;ux29Rotate=0;ux29PreviewObserver?.disconnect();
-  for(const el of d.querySelectorAll('.ux29-view-meta,.ux29-view-controls,.ux29-view-decision'))el.remove();
-  ux29OriginalPreview(id);const head=d.querySelector('.file-preview-head'),body=$('filePreviewBody');const index=ux29PreviewIds.indexOf(id);
-  head.insertAdjacentHTML('afterend',`<div class="ux29-view-meta"><span>Документ ${Math.max(0,index)+1} из ${Math.max(1,ux29PreviewIds.length)}</span><span>Оригинал не изменяется</span></div>`);
-  body.insertAdjacentHTML('afterend','<div class="ux29-view-controls"><button class="secondary" type="button" id="ux29PrevFile" aria-label="Предыдущий файл">‹</button><button class="secondary" type="button" id="ux29ZoomOut" aria-label="Уменьшить">−</button><span id="ux29ZoomLabel">100%</span><button class="secondary" type="button" id="ux29ZoomIn" aria-label="Увеличить">＋</button><button class="secondary" type="button" id="ux29Rotate" aria-label="Повернуть" hidden>↻</button><button class="secondary" type="button" id="ux29Fit" aria-label="По ширине">По ширине</button><button class="secondary" type="button" id="ux29NextFile" aria-label="Следующий файл">›</button></div><div class="ux29-view-decision" id="ux29ViewDecision"></div>');
-  $('ux29PrevFile').disabled=index<=0;$('ux29NextFile').disabled=index<0||index>=ux29PreviewIds.length-1;
-  $('ux29PrevFile').onclick=()=>previewFile(ux29PreviewIds[index-1]);$('ux29NextFile').onclick=()=>previewFile(ux29PreviewIds[index+1]);$('ux29ZoomIn').onclick=()=>{ux29Zoom=Math.min(250,ux29Zoom+25);ux29ViewScale()};$('ux29ZoomOut').onclick=()=>{ux29Zoom=Math.max(100,ux29Zoom-25);ux29ViewScale()};$('ux29Fit').onclick=()=>{ux29Zoom=100;ux29Rotate=0;ux29ViewScale();body.scrollTo(0,0)};$('ux29Rotate').onclick=()=>{ux29Rotate=(ux29Rotate+90)%360;ux29ViewScale()};
-  ux29Decision();ux29ViewScale();ux29PreviewObserver=new MutationObserver(ux29ViewScale);ux29PreviewObserver.observe(body,{childList:true,subtree:true});};
-$('filePreview').addEventListener('close',()=>{ux29PreviewObserver?.disconnect();ux29PreviewObserver=null;ux29PreviewScope=null;ux29PreviewIds=[];ux29PreviewId=null;});
 window.addEventListener("manager:resume",()=>{if(!document.hidden&&typeof connectManagerFrontend==="function")void connectManagerFrontend({background:true});});
 ux29Compact.addEventListener("change",()=>window.ManagerViewport?.syncBackButton?.());
