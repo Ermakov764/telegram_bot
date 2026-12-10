@@ -1301,6 +1301,8 @@ class MemoryStore:
 
     def pending_offers_for_executor(self, executor_id: int) -> list[dict]:
         from bot.config import settings
+        if self.get_role(executor_id) != "executor" or executor_id not in settings.executor_ids():
+            return []
         if executor_id in self.executor_paused or not self.executor_has_capacity(executor_id):
             return []
         out: list[dict] = []
@@ -1344,6 +1346,8 @@ class MemoryStore:
         if not order or order.status != "awaiting_executor":
             return None, "Заказ уже не ждёт исполнителя"
         from bot.config import settings
+        if self.get_role(executor_id) != "executor" or executor_id not in settings.executor_ids():
+            return None, "Рабочий доступ исполнителя недоступен"
         if int(executor_id) in self.executor_paused or int(executor_id) in order.previous_executor_ids or not self.executor_has_capacity(executor_id):
             return None, "Предложение недоступно"
         if not settings.allow_self_assignment and int(executor_id) in {order.customer_telegram_id, order.manager_telegram_id}:

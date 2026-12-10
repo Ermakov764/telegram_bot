@@ -16,20 +16,24 @@ from bot.config import settings
 from bot.manager_panel_api import manager_user
 from bot.staff_registry import staff_ids_for_role
 from bot.upload_safety import assert_upload_allowed
-from bot.webapp_auth import WebAppUser, dev_admin_from_headers, dev_user_from_headers, parse_init_data
+from bot.webapp_auth import WebAppUser, dev_admin_from_headers, dev_user_from_headers, is_administration, parse_init_data
 
 router = APIRouter(prefix="/api/manager/workspace")
 message_lock = asyncio.Lock()
 
 
-def admin_ids() -> set[int]:
-    ids = staff_ids_for_role("administrator") | staff_ids_for_role("superuser")
-    if ids:
+def administrator_ids() -> set[int]:
+    ids = staff_ids_for_role("administrator")
+    if settings.crm_staff_from_db:
         return ids
     raw = (settings.admin_telegram_ids or "").strip()
     if not raw:
-        return set()
-    return {int(x.strip()) for x in raw.split(",") if x.strip()}
+        return ids
+    return ids | {int(x.strip()) for x in raw.split(",") if x.strip()}
+
+
+def admin_ids() -> set[int]:
+    return administrator_ids() | staff_ids_for_role("superuser")
 
 
 def workspace(uid: int) -> dict:
@@ -52,7 +56,7 @@ async def staff_user(request: Request) -> WebAppUser:
     user = dev_admin_from_headers(dict(request.headers)) or dev_user_from_headers(dict(request.headers)) or parse_init_data(_init_data_from_request(request))
     if not user:
         raise HTTPException(401, "Откройте панель через Telegram")
-    if user.telegram_id not in admin_ids():
+    if not is_administration(user.telegram_id):
         raise HTTPException(403, "Доступ только администрации")
     return user
 

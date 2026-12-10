@@ -1,7 +1,7 @@
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.config import settings
 from bot.keyboards import role_choice_kb
@@ -21,15 +21,55 @@ ROLE_NAMES = {
     "customer": "заказчик",
     "executor": "исполнитель",
     "manager": "менеджер",
+    "administrator": "администратор",
+    "superuser": "суперпользователь",
 }
+
+
+def role_allowed(user_id: int, role: str) -> bool:
+    if role == "customer":
+        return True
+    if role == "executor":
+        return user_id in settings.executor_ids()
+    if role == "manager":
+        return user_id in settings.manager_ids()
+    if role in {"administrator", "superuser"}:
+        if role == "superuser":
+            from bot.staff_access import is_owner
+
+            return is_owner(user_id)
+        from bot.manager_workspace_api import administrator_ids
+
+        return user_id in administrator_ids()
+    return False
 
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext) -> None:
+    payload = (message.text or "").split(maxsplit=1)
+    if len(payload) == 2 and payload[1].startswith("staff_"):
+        token = payload[1][6:]
+        if not token or len(token) > 48:
+            await message.answer("Приглашение недействительно")
+            return
+        await message.answer(
+            "Вас пригласили на рабочую роль. Подтвердите, что хотите использовать этот Telegram-аккаунт.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="Принять", callback_data=f"staff:claim:{token}")],
+                [InlineKeyboardButton(text="Отказаться", callback_data="staff:decline")],
+            ]),
+        )
+        return
     await state.clear()
     from bot.executor_notify import active_executor_sessions
     active_executor_sessions.discard(message.from_user.id)
     role = store.get_role(message.from_user.id)  # type: ignore[union-attr]
+    if role and not role_allowed(message.from_user.id, role):  # type: ignore[union-attr]
+        await message.answer(
+            "Рабочий доступ изменился. Выберите доступный режим:",
+            reply_markup=role_choice_kb(),
+        )
+        return
     if role:
         extra = ""
         if role == "customer":
@@ -54,18 +94,65 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
     from bot.formatting import escape_html
     welcome = (store.admin_settings.get("bot_welcome") or "Биржа интеллектуального труда (тестовый бот).").strip()
     await message.answer(
-        escape_html(welcome) + "\nВыберите роль:",
+        escape_html(welcome)
+        + "\nВыберите режим работы. Чтобы оформить заявку, выберите «Заказчик». "
+        "Рабочие режимы доступны сотрудникам с соответствующими полномочиями.",
         reply_markup=role_choice_kb(),
     )
 
 
+@router.callback_query(F.data == "staff:decline")
+async def decline_staff_invitation(callback: CallbackQuery) -> None:
+    await callback.message.edit_text("Приглашение отклонено.")  # type: ignore[union-attr]
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("staff:claim:"))
+async def claim_staff_invitation(callback: CallbackQuery) -> None:
+    from bot.staff_access import StaffAccessError, claim_invitation
+    from bot.staff_registry import staff_ids_for_role
+
+    token = (callback.data or "").split(":", 2)[2]
+    try:
+        invitation = claim_invitation(token=token, claimant_id=callback.from_user.id)
+    except StaffAccessError as exc:
+        await callback.answer(exc.message, show_alert=True)
+        return
+    await callback.message.edit_text(  # type: ignore[union-attr]
+        "Запрос передан владельцу. Доступ появится после подтверждения."
+    )
+    await callback.answer()
+    if callback.bot:
+        for owner_id in staff_ids_for_role("superuser"):
+            try:
+                await callback.bot.send_message(
+                    owner_id,
+                    f"Приглашение принято: {invitation['name']}. "
+                    f"Telegram ID {callback.from_user.id}. Откройте админ-панель для подтверждения.",
+                )
+            except Exception:
+                pass
+
+
 @router.callback_query(F.data.startswith("role:"))
 async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
+    role = (callback.data or "").split(":", 1)[1]
+    uid = callback.from_user.id
+    current = store.get_role(uid)
+    if not role_allowed(uid, role) or (
+        current and role_allowed(uid, current) and current != role
+        and "customer" in {current, role}
+    ):
+        label = ROLE_NAMES.get(role, "неизвестный")
+        await callback.answer(
+            f"Режим «{label}» недоступен для вашего аккаунта. "
+            "Если вам выдали приглашение, откройте его в этом боте.",
+            show_alert=True,
+        )
+        return
     await state.clear()
     from bot.executor_notify import active_executor_sessions
-    active_executor_sessions.discard(callback.from_user.id)
-    role = callback.data.split(":", 1)[1]
-    uid = callback.from_user.id
+    active_executor_sessions.discard(uid)
     store.set_role(uid, role)
     if role != "customer":
         store.clear_customer_active_dialog(uid)
@@ -77,7 +164,9 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
         n = store.customer_unread_total(callback.from_user.id)
         if n:
             extra = f"\n\n🔴 Непрочитанных от менеджера: <b>{n}</b> — откройте «Мои заявки»."
-    if role == "manager" and (settings.webapp_public_url or "").strip():
+    if role in {"administrator", "superuser"} and (settings.webapp_public_url or "").strip():
+        extra = "\n\nАдминистративная панель: кнопка <b>🛡 Админ-панель</b>."
+    elif role == "manager" and (settings.webapp_public_url or "").strip():
         extra = (
             "\n\nРабочая панель: кнопка <b>📱 Панель</b> (Mini App). "
             "Список заявок, переписка с клиентом, цена."
@@ -89,7 +178,7 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
         )
     msg = callback.message
     sent = await msg.answer(  # type: ignore[union-attr]
-        "Главное меню. Прототип — данные в `data/store.json`." + extra,
+        "Главное меню." + extra,
         reply_markup=main_menu_for_user(callback.from_user.id),
     )
     if role == "customer":
@@ -144,11 +233,6 @@ async def change_role(message: Message, state: FSMContext) -> None:
         or (st and str(st).startswith("NewApplication"))
     ):
         await purge_draft_flow_messages(message.bot, message.chat.id, state)
-    if app_id and app_id in store.applications:
-        app = store.applications[app_id]
-        if app.status == "draft":
-            del store.applications[app_id]
-            store.save()
     await state.clear()
     await consume_user_nav(message)
     await message.answer("Выберите роль:", reply_markup=role_choice_kb())

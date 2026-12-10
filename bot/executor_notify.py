@@ -7,6 +7,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from bot.formatting import escape_html
 from bot.menu_kb import main_menu_for_user
 from bot.storage import store
+from bot.webapp_auth import is_executor
 
 log = logging.getLogger(__name__)
 # Не заменять клавиатуру выхода во время диалога или сдачи работы.
@@ -14,7 +15,7 @@ active_executor_sessions: set[int] = set()
 
 
 async def refresh_executor_menu(bot: Bot, executor_id: int) -> None:
-    if store.get_role(executor_id) != "executor" or executor_id in active_executor_sessions:
+    if not is_executor(executor_id) or executor_id in active_executor_sessions:
         return
     try:
         await bot.send_message(executor_id, "Меню исполнителя", reply_markup=main_menu_for_user(executor_id))
@@ -23,7 +24,7 @@ async def refresh_executor_menu(bot: Bot, executor_id: int) -> None:
 
 
 async def notify_executor_messages(bot: Bot, executor_id: int) -> None:
-    if store.get_role(executor_id) != "executor":
+    if not is_executor(executor_id):
         return
     rows = store.executor_unread_messages(executor_id)
     groups: dict[str, list[dict]] = {}

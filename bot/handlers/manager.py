@@ -178,10 +178,10 @@ async def chat_close_cb(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.message(F.text == "🛡 Админ-панель")
 async def mgr_admin_panel_hint(message: Message) -> None:
-    from bot.manager_workspace_api import admin_ids
+    from bot.webapp_auth import is_administration
 
     uid = message.from_user.id  # type: ignore[union-attr]
-    if uid not in admin_ids():
+    if not is_administration(uid):
         return
     pub = (settings.webapp_public_url or "").strip().rstrip("/")
     if pub:

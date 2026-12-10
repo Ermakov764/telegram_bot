@@ -5,6 +5,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     bot_token: str = ""
+    bot_username: str = ""
     manager_telegram_ids: str = ""
     executor_telegram_ids: str = ""
     allow_self_assignment: bool = False
@@ -38,6 +39,7 @@ class Settings(BaseSettings):
     ufs_admin_telegram_ids: str = ""
     """Telegram IDs for administrator chat in manager workspace (fallback without CRM staff DB)."""
     admin_telegram_ids: str = ""
+    superuser_telegram_id: str = ""
     """When set, CRM outbox + command journal are mirrored to PostgreSQL (CRM-06/08)."""
     crm_database_url: str = ""
     """Mirror full store.json payload to CRM PostgreSQL on each save."""
@@ -54,7 +56,7 @@ class Settings(BaseSettings):
         from bot.staff_registry import staff_ids_for_role
 
         db_ids = staff_ids_for_role("ufs_admin")
-        if db_ids:
+        if self.crm_staff_from_db:
             return db_ids
         raw = (self.ufs_admin_telegram_ids or "").strip()
         if not raw:
@@ -65,7 +67,7 @@ class Settings(BaseSettings):
         from bot.staff_registry import staff_ids_for_role
 
         db_ids = staff_ids_for_role("manager")
-        if db_ids:
+        if self.crm_staff_from_db:
             return db_ids
         if not self.manager_telegram_ids.strip():
             return set()
@@ -75,7 +77,7 @@ class Settings(BaseSettings):
         from bot.staff_registry import staff_ids_for_role
 
         db_ids = staff_ids_for_role("executor")
-        if db_ids:
+        if self.crm_staff_from_db:
             return db_ids
         if not self.executor_telegram_ids.strip():
             return set()

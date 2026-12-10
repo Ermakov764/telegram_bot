@@ -15,6 +15,8 @@ def role_choice_kb() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="Заказчик", callback_data="role:customer")],
             [InlineKeyboardButton(text="Исполнитель", callback_data="role:executor")],
             [InlineKeyboardButton(text="Менеджер", callback_data="role:manager")],
+            [InlineKeyboardButton(text="Администратор", callback_data="role:administrator")],
+            [InlineKeyboardButton(text="Суперпользователь", callback_data="role:superuser")],
         ]
     )
 
@@ -38,7 +40,7 @@ def main_menu_kb(role: str, *, customer_unread: int = 0, customer_review_pending
             [KeyboardButton(text="▶️ Снять паузу" if executor_paused else "⏸ Пауза предложений")],
             [KeyboardButton(text="Сменить роль")],
         ]
-    else:
+    elif role == "manager":
         rows = [
             [
                 KeyboardButton(text="Новые заявки"),
@@ -51,6 +53,13 @@ def main_menu_kb(role: str, *, customer_unread: int = 0, customer_review_pending
         if admin_panel and pub:
             rows.append([KeyboardButton(text="🛡 Админ-панель")])
         rows.append([KeyboardButton(text="Сменить роль")])
+    elif role in {"administrator", "superuser"}:
+        rows = []
+        if (settings.webapp_public_url or "").strip():
+            rows.append([KeyboardButton(text="🛡 Админ-панель")])
+        rows.append([KeyboardButton(text="Сменить роль")])
+    else:
+        rows = [[KeyboardButton(text="Сменить роль")]]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 

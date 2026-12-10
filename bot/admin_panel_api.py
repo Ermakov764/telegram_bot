@@ -11,9 +11,10 @@ from pydantic import BaseModel, Field
 
 from bot import admin_panel_list, global_macros, manager_panel as panel, storage
 from bot.config import settings
-from bot.manager_workspace_api import admin_ids, workspace
+from bot.manager_workspace_api import workspace
 from bot.storage import utc_now_iso
-from bot.webapp_auth import WebAppUser, parse_init_data
+from bot.webapp_auth import WebAppUser, is_administration, parse_init_data
+from bot.staff_access import StaffAccessError, create_invitation, is_owner
 
 router = APIRouter(prefix="/api/admin")
 
@@ -32,16 +33,13 @@ async def admin_user(request: Request) -> WebAppUser:
     user = parse_init_data(init_data)
     if not user:
         raise HTTPException(401, "initData не прошёл проверку.")
-    if user.telegram_id not in admin_ids():
+    if not is_administration(user.telegram_id):
         raise HTTPException(403, "Доступ только для администратора.")
     return user
 
 
 def _manager_ids() -> list[int]:
-    ids = sorted(settings.manager_ids())
-    if ids:
-        return ids
-    return sorted(uid for uid, role in storage.store.roles.items() if role == "manager")
+    return sorted(settings.manager_ids())
 
 
 def _executor_stats() -> list[dict]:
@@ -197,6 +195,9 @@ class ExecutorMetaIn(BaseModel):
 
 
 class ExecutorInviteIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    bound_id: int | None = Field(default=None, gt=0, lt=2**63)
+    ttl_hours: int = 24
     note: str = Field(default="", max_length=500)
 
 
@@ -257,6 +258,8 @@ async def get_bootstrap(user: WebAppUser = Depends(admin_user)):
         reconcile += len(prefs.get("reconcile") or [])
     return {
         "admin": {"id": str(user.telegram_id), "name": f"Администратор {user.telegram_id}"},
+        "owner": is_owner(user.telegram_id),
+        "botUsername": settings.bot_username.lstrip("@"),
         "managers": managers,
         "executors": _executor_stats(),
         "adminUnread": unread,
@@ -709,15 +712,14 @@ async def admin_put_executor(
 async def admin_executor_invite(
     body: ExecutorInviteIn, user: WebAppUser = Depends(admin_user)
 ):
-    row = {
-        "id": uuid4().hex,
-        "note": body.note.strip(),
-        "by": user.telegram_id,
-        "time": utc_now_iso(),
-    }
-    storage.store.admin_executor_invites.append(row)
-    storage.store.save()
-    return row
+    try:
+        return create_invitation(
+            actor_id=user.telegram_id, role="executor", name=body.name,
+            bound_id=body.bound_id, ttl_hours=body.ttl_hours, note=body.note,
+        )
+    except StaffAccessError as exc:
+        status = 403 if exc.code == "FORBIDDEN" else 503 if exc.code == "UNAVAILABLE" else 422
+        raise HTTPException(status, exc.message)
 
 
 @router.post("/requests/{app_id}/notes")

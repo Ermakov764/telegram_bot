@@ -195,7 +195,7 @@
             if (closed) return;
             if (job?.state !== "completed") throw new Error("Сравнение ещё не готово");
             const output = document.createElement("pre");
-            const changes = job.diff?.hunks || job.diff?.cell_changes || [];
+            const changes = job.diff?.hunks?.length ? job.diff.hunks : (job.diff?.cell_changes || []);
             output.textContent = changes.length ? JSON.stringify(changes, null, 2) : "Изменения не найдены";
             body.replaceChildren(output);
           } catch (error) {

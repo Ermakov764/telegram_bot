@@ -77,11 +77,7 @@ def _is_orphan(st: MemoryStore, app, assigned: int | None) -> bool:
         return False
     from bot.config import settings
 
-    ids = set(settings.manager_ids())
-    for uid, role in st.roles.items():
-        if role == "manager":
-            ids.add(uid)
-    return assigned not in ids
+    return assigned not in settings.manager_ids()
 
 
 def _reconcile_ids(st: MemoryStore) -> set[str]:

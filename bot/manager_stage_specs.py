@@ -9,6 +9,7 @@ from bot.config import settings
 from bot.formatting import escape_html
 from bot.manager_panel_commands import integer, order_for, require, text_value
 from bot.storage import store, utc_now_iso
+from bot.webapp_auth import is_executor
 
 router = Router(name="manager_stage_specs")
 log = logging.getLogger(__name__)
@@ -114,7 +115,7 @@ async def stage_spec_callback(callback: CallbackQuery):
     stage = app.payment_stages[index]
     uid = callback.from_user.id
     offer = next((item for item in stage.get("spec_offers", []) if item["executor_id"] == uid and item["version"] == version and item["status"] == "pending"), None)
-    if not order or order.status in {"closed", "cancelled", "refund_pending"} or not offer or stage.get("spec_version") != version or store.get_role(uid) != "executor":
+    if not order or order.status in {"closed", "cancelled", "refund_pending"} or not offer or stage.get("spec_version") != version or not is_executor(uid):
         return await callback.answer("Предложение уже изменилось", show_alert=True)
     if action == "files":
         package = stage.get("pending_material_package") or stage.get("material_package") or app.manager_panel.get("package", {})

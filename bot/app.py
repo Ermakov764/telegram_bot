@@ -60,6 +60,10 @@ async def main() -> None:
             "Задайте BOT_TOKEN в .env (скопируйте из .env.example). Токен: @BotFather"
         )
     bot = make_bot(settings.bot_token)
+    try:
+        settings.bot_username = (await bot.get_me()).username or ""
+    except Exception:
+        log.warning("Не удалось определить имя бота для ссылок приглашения")
     dp = Dispatcher(storage=MemoryStorage())
     for r in routers:
         dp.include_router(r)

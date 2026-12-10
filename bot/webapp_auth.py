@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from aiogram.utils.web_app import safe_parse_webapp_init_data
 
 from bot.config import settings
-from bot.storage import store
+from bot import storage
 
 
 @dataclass
@@ -39,16 +39,28 @@ def parse_init_data(init_data: str | None) -> WebAppUser | None:
 
 
 def is_manager(user_id: int) -> bool:
-    configured = settings.manager_ids()
-    if configured:
-        return user_id in configured
-    if store.get_role(user_id) == "manager":
-        return True
-    return user_id in settings.manager_ids()
+    return storage.store.get_role(user_id) == "manager" and user_id in settings.manager_ids()
+
+
+def is_executor(user_id: int) -> bool:
+    return storage.store.get_role(user_id) == "executor" and user_id in settings.executor_ids()
 
 
 def is_customer(user_id: int) -> bool:
-    return store.get_role(user_id) == "customer"
+    return storage.store.get_role(user_id) == "customer"
+
+
+def is_administration(user_id: int) -> bool:
+    role = storage.store.get_role(user_id)
+    if role == "administrator":
+        from bot.manager_workspace_api import administrator_ids
+
+        return user_id in administrator_ids()
+    if role == "superuser":
+        from bot.staff_access import is_owner
+
+        return is_owner(user_id)
+    return False
 
 
 def dev_admin_from_headers(headers: dict[str, str]) -> WebAppUser | None:
@@ -57,10 +69,8 @@ def dev_admin_from_headers(headers: dict[str, str]) -> WebAppUser | None:
     raw = headers.get("x-dev-admin-id", "").strip()
     if not raw.isdigit():
         return None
-    from bot.manager_workspace_api import admin_ids
-
     uid = int(raw)
-    if uid not in admin_ids():
+    if not is_administration(uid):
         return None
     return WebAppUser(telegram_id=uid, username="dev-admin")
 
@@ -84,6 +94,6 @@ def dev_customer_from_headers(headers: dict[str, str]) -> WebAppUser | None:
     if not raw.isdigit():
         return None
     uid = int(raw)
-    if store.get_role(uid) == "manager" and uid in settings.manager_ids():
+    if is_manager(uid):
         return None
     return WebAppUser(telegram_id=uid, username="dev")

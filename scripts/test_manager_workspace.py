@@ -19,9 +19,10 @@ async def main():
         settings.webapp_dev_bypass = True
         settings.webapp_production = False
         settings.manager_telegram_ids = '2,4,6'
+        settings.admin_telegram_ids = '4'
         storage.store = storage.MemoryStore()
         st = storage.store
-        st.roles.update({2: 'manager', 4: 'manager', 6: 'manager'})
+        st.roles.update({2: 'manager', 4: 'administrator', 6: 'manager'})
         import bot.webapp_api as api
         import bot.manager_workspace_api as workspace
         workspace.admin_ids = lambda: {4}
@@ -56,8 +57,8 @@ async def main():
             assert (await client.get(prefix+'/files/'+file_id)).content == b'%PDF-test'
             assert (await client.get(prefix+'/files/'+file_id,headers={'X-Dev-Manager-Id':'6'})).status_code == 404
             assert (await client.get(prefix+'/staff/threads')).status_code == 403
-            assert (await client.get(prefix+'/staff/threads',headers={'X-Dev-Manager-Id':'4'})).status_code == 200
-            response = await client.post(prefix+'/staff/threads/2',headers={'X-Dev-Manager-Id':'4'},data={'key':'reply','text':'answer'})
+            assert (await client.get(prefix+'/staff/threads',headers={'X-Dev-Admin-Id':'4'})).status_code == 200
+            response = await client.post(prefix+'/staff/threads/2',headers={'X-Dev-Admin-Id':'4'},data={'key':'reply','text':'answer'})
             assert response.status_code == 200, response.text
             assert (await client.get(prefix)).json()['adminUnread'] == 1
             reply = await client.post(prefix+'/messages', data={'key':'quoted','text':'reply','reply_to':message_id})

@@ -23,14 +23,23 @@ def main() -> int:
     if not (settings.crm_database_url or "").strip():
         print("SKIP: no CRM_DATABASE_URL")
         return 0
-    for uid in _env_ids(settings.manager_telegram_ids):
-        upsert_staff_role(telegram_id=uid, role="manager", note="env seed")
-    for uid in _env_ids(settings.executor_telegram_ids):
-        upsert_staff_role(telegram_id=uid, role="executor", note="env seed")
+    roles = {
+        "manager": _env_ids(settings.manager_telegram_ids),
+        "executor": _env_ids(settings.executor_telegram_ids),
+        "administrator": _env_ids(settings.admin_telegram_ids),
+    }
+    assigned: dict[int, str] = {}
+    for role, ids in roles.items():
+        for uid in ids:
+            if uid in assigned and assigned[uid] != role:
+                print(f"Конфликт ролей для Telegram ID {uid}: {assigned[uid]} и {role}")
+                return 1
+            assigned[uid] = role
+    for role, ids in roles.items():
+        for uid in ids:
+            upsert_staff_role(telegram_id=uid, role=role, note="env seed")
     for uid in _env_ids(settings.ufs_admin_telegram_ids):
         upsert_staff_role(telegram_id=uid, role="ufs_admin", note="env seed")
-    for uid in _env_ids(settings.admin_telegram_ids):
-        upsert_staff_role(telegram_id=uid, role="administrator", note="env seed")
     print("OK crm staff migrate")
     return 0
 

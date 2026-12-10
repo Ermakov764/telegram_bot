@@ -21,7 +21,7 @@ async def main():
         settings.admin_telegram_ids = "4"
         storage.store = storage.MemoryStore()
         st = storage.store
-        st.roles.update({2: "manager", 4: "manager"})
+        st.roles.update({2: "manager", 4: "administrator"})
         app = st.create_application(1)
         app.status = "awaiting_price"
         st._create_work_task("quote", "application", app.id, priority=10)

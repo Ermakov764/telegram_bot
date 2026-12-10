@@ -12,7 +12,7 @@ def main_menu_for_user(user_id: int):
     offers = len(store.executor_unseen_offers(user_id)) if role == "executor" else 0
     messages = len(store.executor_unread_messages(user_id)) if role == "executor" else 0
     pending = role == "customer" and any(o.customer_telegram_id == user_id and o.status == "delivered" and not any(d.get("status") == "open" for d in o.disputes) for o in store.orders.values())
-    from bot.manager_workspace_api import admin_ids
+    from bot.webapp_auth import is_administration
 
     return main_menu_kb(
         role,
@@ -21,5 +21,5 @@ def main_menu_for_user(user_id: int):
         executor_offers=offers,
         executor_unread=messages,
         executor_paused=user_id in store.executor_paused,
-        admin_panel=user_id in admin_ids(),
+        admin_panel=is_administration(user_id),
     )

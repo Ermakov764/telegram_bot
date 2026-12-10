@@ -1,22 +1,25 @@
-# Staff roles (Wave C)
+# Доступ сотрудников
 
 ## Модель
 
-- Таблица `crm_staff_roles` (telegram_id PK, role, active, note).
+- Действующие полномочия хранятся в `crm_staff_grants` с BIGINT Telegram ID. Старую `crm_staff_roles` читаем только для пользователей, которых ещё не переносили в новую таблицу.
 - Роли: `manager`, `executor`, `ufs_admin`, `administrator`, `superuser`.
-- Админ Mini App: `/admin` (Telegram WebApp), API `/api/admin/*`, доступ по `ADMIN_TELEGRAM_IDS` или роли `administrator` в CRM staff.
-- `CRM_STAFF_FROM_DB=1` — `config.manager_ids()` / `executor_ids()` / `ufs_admin_ids()` читают **только** активные строки БД (если не пусто).
-- Без БД или пустой таблицы — fallback на `MANAGER_TELEGRAM_IDS`, `EXECUTOR_TELEGRAM_IDS`, `UFS_ADMIN_TELEGRAM_IDS`.
+- Админ Mini App `/admin` требует одновременно выбранный режим и действующее полномочие администратора или владельца.
+- `CRM_STAFF_FROM_DB=1` — `config.manager_ids()` / `executor_ids()` / `ufs_admin_ids()` / `admin_ids()` читают действующие полномочия из БД. При пустой таблице и сбое БД доступ закрыт.
+- До переключения на БД можно использовать `MANAGER_TELEGRAM_IDS`, `EXECUTOR_TELEGRAM_IDS`, `UFS_ADMIN_TELEGRAM_IDS`, `ADMIN_TELEGRAM_IDS`.
+- Для первого владельца задайте `CRM_DATABASE_URL` и `SUPERUSER_TELEGRAM_ID`, затем однократно выполните `.venv/bin/python scripts/bootstrap_superuser.py`. После этого ID из ENV не выдаёт права. Владелец нажимает `/start` и выбирает «Суперпользователь».
+- Приглашения хранятся в `crm_staff_invitations`. Администратор может пригласить исполнителя, владелец подтверждает назначение. Владелец приглашает менеджеров, администраторов и исполнителей. Токен показывается один раз, в БД остаётся SHA-256. Для полного `t.me`-адреса API использует `BOT_USERNAME` или имя, полученное ботом при запуске.
+- Перед `CRM_STAFF_FROM_DB=1` перенесите проверенные действующие ID через `scripts/crm_migrate_staff.py` и проверьте список вручную. Этот скрипт не подтверждает личность импортируемого сотрудника.
 - **UFS admin больше не подставляется из списка менеджеров** — только `UFS_ADMIN_TELEGRAM_IDS` или БД.
 
 ## Миграция из .env
 
 ```bash
 export CRM_DATABASE_URL=postgresql+psycopg://crm:crm@127.0.0.1:5434/crm
-export CRM_STAFF_FROM_DB=1
 .venv/bin/python scripts/crm_migrate_staff.py
+# После проверки миграции включите CRM_STAFF_FROM_DB=1 в .env и перезапустите бота.
 ```
 
 ## UI
 
-Полноценная админка назначения/отзыва ролей — отдельный эпик (API `bot/staff_registry.upsert_staff_role` готов для скриптов и будущего UI).
+Владелец видит раздел «Сотрудники и доступ» в админ-панели. Он создаёт приглашения и подтверждает принятые. Отзыв и приостановка доступа ещё не подключены к передаче открытых задач, поэтому эксплуатационная приёмка по D05 и A07 ещё не пройдена.

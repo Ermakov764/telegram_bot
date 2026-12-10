@@ -6,6 +6,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message, InlineKeyboardButton, InlineKeyboardMarkup
 from bot.storage import store
+from bot.webapp_auth import is_executor, is_manager
 from bot.formatting import escape_html
 from bot.executor_compensation import format_compensation
 
@@ -102,7 +103,7 @@ async def payout_callback(callback: CallbackQuery, state: FSMContext):
     order = get_order(prefix)
     payout = payout_for(order, prefix) if order else None
     uid = callback.from_user.id
-    if action == 'view' and order and payout and payout.get('status') == 'paid' and payout.get('executor_id', order.executor_telegram_id) == uid and store.get_role(uid) == 'executor':
+    if action == 'view' and order and payout and payout.get('status') == 'paid' and payout.get('executor_id', order.executor_telegram_id) == uid and is_executor(uid):
         receipt = payout.get('receipt') or {}
         await callback.answer()
         if receipt.get('kind') == 'photo':
@@ -113,7 +114,7 @@ async def payout_callback(callback: CallbackQuery, state: FSMContext):
     if not payout_active(order, payout):
         return await callback.answer('Выплата недоступна', show_alert=True)
     if action in ('requisites', 'confirm', 'change', 'reset', 'review'):
-        if store.get_role(uid) != 'executor' or payout.get('executor_id', order.executor_telegram_id) != uid:
+        if not is_executor(uid) or payout.get('executor_id', order.executor_telegram_id) != uid:
             return await callback.answer('Доступно исполнителю заказа', show_alert=True)
         if action == 'review':
             if payout.get('status') != 'requisites_review' or not payout.get('requisites') or not payout.get('requisites_version'):
@@ -145,7 +146,7 @@ async def payout_callback(callback: CallbackQuery, state: FSMContext):
         await callback.answer()
         return await callback.message.answer('Отправьте реквизиты одним текстовым сообщением. Не отправляйте CVV, PIN или коды подтверждения.', reply_markup=button('Отмена', f'payexec:cancel:{payout_target(order, payout)}'))
     if action == 'cancel':
-        allowed = (store.get_role(uid) == 'executor' and payout.get('executor_id', order.executor_telegram_id) == uid) or (store.get_role(uid) == 'manager' and store.manager_may_act_on_order(order.id, uid)[0])
+        allowed = (is_executor(uid) and payout.get('executor_id', order.executor_telegram_id) == uid) or (is_manager(uid) and store.manager_may_act_on_order(order.id, uid)[0])
         if not allowed:
             return await callback.answer('Доступ запрещён', show_alert=True)
         await state.clear()
@@ -202,7 +203,7 @@ async def requisites_message(message: Message, state: FSMContext):
     uid = message.from_user.id
     order = store.orders.get((await state.get_data()).get('payout_order'))
     payout = payout_for(order, (await state.get_data()).get('payout_id')) if order else None
-    if not payout_active(order, payout) or payout.get('executor_id', order.executor_telegram_id) != uid or store.get_role(uid) != 'executor':
+    if not payout_active(order, payout) or payout.get('executor_id', order.executor_telegram_id) != uid or not is_executor(uid):
         await state.clear(); return await message.answer('Выплата недоступна.')
     if payout.get('status') == 'requisites_confirmed':
         await state.clear()

@@ -5,6 +5,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 from bot.storage import store
+from bot.webapp_auth import is_executor
 from bot.formatting import escape_html
 from bot.menu_kb import main_menu_for_user
 
@@ -17,7 +18,7 @@ class Difficulty(StatesGroup):
 @router.message(F.text.in_({'⏸ Пауза предложений', '▶️ Снять паузу'}))
 async def toggle_pause(message: Message):
     uid = message.from_user.id
-    if store.get_role(uid) != 'executor': return
+    if not is_executor(uid): return
     if message.text == '⏸ Пауза предложений':
         if uid not in store.executor_paused: store.executor_paused.append(uid)
         text = 'Пауза включена. Новые предложения не поступают; принятые заказы остаются в работе.'
@@ -34,7 +35,7 @@ async def toggle_pause(message: Message):
 async def open_difficulty(callback: CallbackQuery, state: FSMContext):
     uid = callback.from_user.id
     order = store.find_order_by_id_prefix((callback.data or '').split(':')[-1])
-    if store.get_role(uid) != 'executor' or not order or order.executor_telegram_id != uid or order.status != 'in_progress':
+    if not is_executor(uid) or not order or order.executor_telegram_id != uid or order.status != 'in_progress':
         return await callback.answer('Действие недоступно', show_alert=True)
     await state.set_state(Difficulty.reason); await state.update_data(difficulty_order=order.id)
     await callback.answer(); await callback.message.answer('Опишите, почему не можете продолжить работу. Менеджер решит вопрос о переназначении. Отмена: /cancel.')
@@ -42,7 +43,7 @@ async def open_difficulty(callback: CallbackQuery, state: FSMContext):
 @router.message(Difficulty.reason, F.text, ~F.text.startswith("/"))
 async def difficulty_reason(message: Message, state: FSMContext):
     uid=message.from_user.id
-    if store.get_role(uid) != 'executor':
+    if not is_executor(uid):
         await state.clear(); return await message.answer('Действие недоступно.')
     reason=(message.text or '').strip()
     order, error=store.request_reassignment((await state.get_data()).get('difficulty_order',''),uid,reason)

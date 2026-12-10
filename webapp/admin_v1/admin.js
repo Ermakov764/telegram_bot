@@ -28,7 +28,8 @@
     ["settings", "Рабочие настройки", "settings"],
     ["health", "Состояние системы", "activity"],
   ];
-  const nav = [...mainNav, ...extrasNav];
+  const ownerNav = ["access", "Сотрудники и доступ", "users"];
+  const nav = [...mainNav, ...extrasNav, ownerNav];
   const icons = {
     overview: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
     users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2"/>',
@@ -396,6 +397,23 @@
     return `<div class="ad-list ad-panel">${data.items.map((i) => `<div class="ad-item">${ico("activity")}<div class="ad-item-main"><b>${esc(i.name)}</b><small>${esc(i.detail || "")}</small></div><span class="ad-tag ${i.status === "ok" ? "ad-ok" : ""}">${esc(i.status)}</span></div>`).join("")}</div>`;
   }
 
+  async function pageAccess() {
+    if (!boot?.owner) return empty("Доступ только владельцу");
+    const data = await api().request("/api/owner/invitations");
+    const staff = await api().request("/api/owner/staff");
+    const roleName = { manager: "Менеджер", administrator: "Администратор", executor: "Исполнитель", superuser: "Суперпользователь", ufs_admin: "Файловый администратор" };
+    const stateName = { created: "Ожидает принятия", claimed: "Ожидает подтверждения", approved: "Назначено", expired: "Истекло" };
+    const accessButtons = (item) => {
+      if (!["manager", "administrator", "executor"].includes(item.role)) return "";
+      if (item.state === "active" && item.active_work) return `<small>Сначала передайте ${item.active_work} открытых объектов и задач</small>`;
+      const key = `${item.telegram_id}|${item.role}|${item.version}`;
+      if (item.state === "active") return btn("ownerAccess", "Приостановить", "", key + "|suspend") + btn("ownerAccess", "Отозвать", "", key + "|revoke");
+      if (item.state === "suspended") return btn("ownerAccess", "Восстановить", "", key + "|restore") + btn("ownerAccess", "Отозвать", "", key + "|revoke");
+      return "";
+    };
+    return `<div class="ad-toolbar">${btn("ownerInvite", "Пригласить сотрудника", "users", "", "primary")}</div><h2>Сотрудники</h2><div class="ad-list ad-panel">${(staff.staff || []).map((item) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(roleName[item.role] || item.role)} · ${esc(item.telegram_id)}</b><small>${esc(item.state)} · открытых объектов ${esc(item.active_work)} · версия ${esc(item.version)}</small></div><div class="ad-actions">${accessButtons(item)}</div></div>`).join("") || empty("Сотрудников пока нет")}</div><h2>Приглашения</h2><div class="ad-list ad-panel">${(data.invitations || []).map((item) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(item.name)} · ${esc(roleName[item.role] || item.role)}</b><small>Telegram ID ${esc(item.claimed_id || item.bound_id || "после принятия")} · ${esc(stateName[item.state] || item.state)} · до ${esc(item.expires_at)}</small></div>${item.state === "claimed" ? btn("ownerApprove", "Подтвердить", "check", item.id, "primary") : ""}</div>`).join("") || empty("Приглашений пока нет")}</div>`;
+  }
+
   const pages = {
     overview: pageOverview,
     team: () => Promise.resolve(pageTeam()),
@@ -411,6 +429,7 @@
     analytics: pageAnalytics,
     macros: pageMacros,
     health: pageHealth,
+    access: pageAccess,
   };
 
   async function draw() {
@@ -481,7 +500,7 @@
     const title = nav.find((n) => n[0] === page)?.[1] || "Обзор";
     const unread = boot?.adminUnread ? ` · ${boot.adminUnread}` : "";
     const noticeBtn = notices.length ? btn("notices", String(notices.length), "bell", "", "secondary ad-iconbtn") : "";
-    root.innerHTML = `<aside class="ad-rail"><div class="ad-brand"><span class="ad-logo">Б</span><div><b>Биржа</b><small>Панель администратора<br>V1.1+</small></div></div>${mainNav.map(navBtn).join("")}<div class="ad-rail-label">ИНСТРУМЕНТЫ</div>${extrasNav.map(navBtn).join("")}</aside><main class="ad-main"><div class="ad-wrap"><header class="ad-header"><div><div class="ad-eyebrow">Управление биржей</div><h1>${esc(title)}</h1></div><div class="ad-header-controls">${noticeBtn}${btn("search", "Поиск по CRM", "search", "", "secondary ad-iconbtn")}<span class="ad-label">${btn("page", "Чат" + unread, "chat", "chat")}</span>${btn("refresh", "Обновить", "check", "", "secondary ad-iconbtn")}</div></header><div id="adContent"></div></div></main><nav class="ad-bottom">${mainNav.slice(0, 5).map(navBtn).join("")}</nav>`;
+    root.innerHTML = `<aside class="ad-rail"><div class="ad-brand"><span class="ad-logo">Б</span><div><b>Биржа</b><small>Панель администратора<br>V1.1+</small></div></div>${mainNav.map(navBtn).join("")}<div class="ad-rail-label">ИНСТРУМЕНТЫ</div>${extrasNav.map(navBtn).join("")}${boot?.owner ? navBtn(ownerNav) : ""}</aside><main class="ad-main"><div class="ad-wrap"><header class="ad-header"><div><div class="ad-eyebrow">Управление биржей</div><h1>${esc(title)}</h1></div><div class="ad-header-controls">${noticeBtn}${btn("search", "Поиск по CRM", "search", "", "secondary ad-iconbtn")}<span class="ad-label">${btn("page", "Чат" + unread, "chat", "chat")}</span>${btn("refresh", "Обновить", "check", "", "secondary ad-iconbtn")}</div></header><div id="adContent"></div></div></main><nav class="ad-bottom">${mainNav.slice(0, 5).map(navBtn).join("")}</nav>`;
     await draw();
   }
 
@@ -926,10 +945,24 @@
   function execInviteForm() {
     openDlg(
       "Приглашение исполнителя",
-      "Запись в журнал (ручной онбординг)",
-      `<form class="ad-form"><label>Комментарий<textarea id="execInviteNote" rows="3" maxlength="500"></textarea></label></form>`,
-      btn("execInviteSave", "Сохранить", "check", "", "primary") + btn("closeDlg", "Отмена"),
+      "Доступ появится после принятия и подтверждения владельцем",
+      `<form class="ad-form"><label>Имя<input id="execInviteName" required maxlength="120"></label><label>Telegram ID, если известен<input id="execInviteId" inputmode="numeric" pattern="[0-9]*"></label><label>Срок действия<select id="execInviteTtl"><option value="1">1 час</option><option value="24" selected>24 часа</option><option value="72">3 дня</option><option value="168">7 дней</option></select></label><label>Комментарий<textarea id="execInviteNote" rows="3" maxlength="500"></textarea></label></form>`,
+      btn("execInviteSave", "Создать приглашение", "check", "", "primary") + btn("closeDlg", "Отмена"),
     );
+  }
+
+  function ownerInviteForm() {
+    openDlg(
+      "Пригласить сотрудника", "Назначение подтвердится после принятия приглашения",
+      `<form class="ad-form"><label>Имя<input id="ownerInviteName" required maxlength="120"></label><label>Роль<select id="ownerInviteRole"><option value="manager">Менеджер</option><option value="administrator">Администратор</option><option value="executor">Исполнитель</option></select></label><label>Telegram ID, если известен<input id="ownerInviteId" inputmode="numeric" pattern="[0-9]*"></label><label>Срок действия<select id="ownerInviteTtl"><option value="1">1 час</option><option value="24" selected>24 часа</option><option value="72">3 дня</option><option value="168">7 дней</option></select></label><label>Комментарий<textarea id="ownerInviteNote" rows="3" maxlength="500"></textarea></label></form>`,
+      btn("ownerInviteSave", "Создать приглашение", "check", "", "primary") + btn("closeDlg", "Отмена"),
+    );
+  }
+
+  function invitationResult(result) {
+    const payload = "staff_" + result.token;
+    const link = boot?.botUsername ? `https://t.me/${boot.botUsername}?start=${payload}` : `/start ${payload}`;
+    openDlg("Приглашение создано", "Скопируйте ссылку и передайте сотруднику", `<div class="ad-form"><label>Ссылка или команда<textarea id="inviteLink" readonly rows="3">${esc(link)}</textarea></label><small>Код показывается один раз. Срок действия до ${esc(result.expires_at)}.</small></div>`, btn("copyInvite", "Копировать", "file", "", "primary") + btn("closeDlg", "Закрыть"));
   }
 
   function extMsgForm(payload) {
@@ -1166,13 +1199,66 @@
         execInviteForm();
         break;
       case "execInviteSave":
-        await api().request("/executors/invites", {
+        {
+        const name = $("execInviteName").value.trim();
+        const rawId = $("execInviteId").value.trim();
+        if (!name || (rawId && !/^\d+$/.test(rawId))) return toast("Укажите имя и корректный Telegram ID");
+        const result = await api().request("/executors/invites", {
           method: "POST",
-          body: { note: $("execInviteNote").value.trim() },
+          body: { name, bound_id: rawId || null, ttl_hours: +$("execInviteTtl").value, note: $("execInviteNote").value.trim() },
+        });
+        invitationResult(result);
+        break;
+        }
+      case "ownerInvite":
+        ownerInviteForm();
+        break;
+      case "ownerInviteSave": {
+        const name = $("ownerInviteName").value.trim();
+        const rawId = $("ownerInviteId").value.trim();
+        if (!name || (rawId && !/^\d+$/.test(rawId))) return toast("Укажите имя и корректный Telegram ID");
+        const result = await api().request("/api/owner/invitations", {
+          method: "POST",
+          body: { name, role: $("ownerInviteRole").value, bound_id: rawId || null, ttl_hours: +$("ownerInviteTtl").value, note: $("ownerInviteNote").value.trim() },
+        });
+        invitationResult(result);
+        break;
+      }
+      case "ownerApprove":
+        if (!window.confirm("Подтвердить назначение сотрудника? Проверьте Telegram ID в списке.")) break;
+        await api().request("/api/owner/invitations/" + encodeURIComponent(value) + "/approve", { method: "POST" });
+        toast("Полномочие назначено");
+        await draw();
+        break;
+      case "ownerAccess": {
+        const [telegramId, role, version, action] = value.split("|");
+        const title = { suspend: "Приостановить доступ", restore: "Восстановить доступ", revoke: "Отозвать доступ" }[action];
+        openDlg(title, `Telegram ID ${telegramId} · ${role}`, `<form class="ad-form"><label>Причина<textarea id="ownerAccessReason" required rows="3" maxlength="500"></textarea></label></form>`, btn("ownerAccessSave", "Подтвердить", "check", value, "primary") + btn("closeDlg", "Отмена"));
+        break;
+      }
+      case "ownerAccessSave": {
+        const [telegramId, role, version, action] = value.split("|");
+        const reason = $("ownerAccessReason").value.trim();
+        if (!reason) return toast("Укажите причину");
+        await api().request(`/api/owner/staff/${encodeURIComponent(telegramId)}/${encodeURIComponent(role)}/${encodeURIComponent(action)}`, {
+          method: "POST", body: { reason, expected_version: +version },
         });
         closeDlg();
-        toast("Запись добавлена");
+        toast("Доступ обновлён");
+        await draw();
         break;
+      }
+      case "copyInvite": {
+        const field = $("inviteLink");
+        try {
+          await navigator.clipboard.writeText(field.value);
+          toast("Скопировано");
+        } catch {
+          field.select();
+          toast("Выделите и скопируйте ссылку");
+        }
+        break;
+      }
       case "orderChat":
         await orderChatDlg(value);
         break;

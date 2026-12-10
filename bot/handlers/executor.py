@@ -10,6 +10,7 @@ from bot.executor_offers import (
 )
 from bot.formatting import order_status_label
 from bot.storage import store
+from bot.webapp_auth import is_executor
 from bot.executor_limits import check_executor_send_quota, consume_executor_send_quota, attachment_too_large
 from bot.config import settings
 from bot.keyboards import customer_chat_room_kb
@@ -46,14 +47,14 @@ def _deadline_label(value: str | None) -> str:
 
 def _executor_order(uid: int, order_id: str, *, include_closed: bool = False):
     order = store.orders.get(order_id)
-    if store.get_role(uid) != "executor" or not order or order.executor_telegram_id != uid or (not include_closed and order.status in store._TERMINAL_ORDER_STATUSES):
+    if not is_executor(uid) or not order or order.executor_telegram_id != uid or (not include_closed and order.status in store._TERMINAL_ORDER_STATUSES):
         return None
     return order
 
 
 def _executor_id(message: Message) -> int | None:
     uid = message.from_user.id if message.from_user else None
-    if uid is None or store.get_role(uid) != "executor":
+    if uid is None or not is_executor(uid):
         return None
     return uid
 
@@ -124,7 +125,7 @@ async def offers_list(message: Message) -> None:
 @router.callback_query(F.data.startswith("exec:offer:"))
 async def offer_callback(callback: CallbackQuery) -> None:
     uid = callback.from_user.id if callback.from_user else None
-    if uid is None or store.get_role(uid) != "executor":
+    if uid is None or not is_executor(uid):
         await callback.answer("Только для исполнителя", show_alert=True)
         return
     parts = (callback.data or "").split(":")
@@ -211,7 +212,7 @@ def _executor_orders_page(eid: int, page: int, mode: str = "active"):
 async def executor_orders_page(callback: CallbackQuery) -> None:
     uid = callback.from_user.id
     raw = (callback.data or "").split(":")[-1]
-    if store.get_role(uid) != "executor" or not raw.isdigit():
+    if not is_executor(uid) or not raw.isdigit():
         await callback.answer("Список недоступен", show_alert=True)
         return
     parts = (callback.data or "").split(":")
@@ -455,7 +456,7 @@ async def finish_submission(message: Message, state: FSMContext) -> None:
 @router.callback_query(F.data.startswith("exec:draft"))
 async def submission_draft_action(callback: CallbackQuery, state: FSMContext) -> None:
     uid = callback.from_user.id
-    if store.get_role(uid) != "executor" or await state.get_state() != WorkSubmission.collecting.state:
+    if not is_executor(uid) or await state.get_state() != WorkSubmission.collecting.state:
         return await callback.answer("Откройте сдачу работы заново", show_alert=True)
     parts = (callback.data or "").split(":")
     action = parts[1] if len(parts) > 2 else ""
@@ -600,7 +601,7 @@ async def choose_executor_chat(message: Message, state: FSMContext) -> None:
 async def open_executor_chat(callback: CallbackQuery, state: FSMContext) -> None:
     uid = callback.from_user.id
     order = store.orders.get((callback.data or "").split(":", 2)[-1])
-    if store.get_role(uid) != "executor" or not order or order.executor_telegram_id != uid or order.status in store._TERMINAL_ORDER_STATUSES:
+    if not is_executor(uid) or not order or order.executor_telegram_id != uid or order.status in store._TERMINAL_ORDER_STATUSES:
         await callback.answer("Чат недоступен", show_alert=True)
         return
     await state.set_state(ExecutorChat.active)

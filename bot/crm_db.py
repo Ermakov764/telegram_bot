@@ -13,10 +13,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 try:
-    from sqlalchemy import JSON, DateTime, Integer, String, Text, create_engine, select
+    from sqlalchemy import JSON, BigInteger, DateTime, Integer, String, Text, create_engine, select
     from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 except ImportError:  # pragma: no cover - optional until CRM_DATABASE_URL is used
-    JSON = DateTime = Integer = String = Text = create_engine = select = None  # type: ignore
+    JSON = BigInteger = DateTime = Integer = String = Text = create_engine = select = None  # type: ignore
     DeclarativeBase = Mapped = mapped_column = sessionmaker = None  # type: ignore
 
 
@@ -89,6 +89,51 @@ if DeclarativeBase is not None:
         note: Mapped[str | None] = mapped_column(Text, nullable=True)
         updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
+    class StaffGrantRow(Base):
+        __tablename__ = "crm_staff_grants"
+
+        telegram_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+        role: Mapped[str] = mapped_column(String(32), primary_key=True)
+        state: Mapped[str] = mapped_column(String(16), index=True)
+        version: Mapped[int] = mapped_column(Integer, default=1)
+        issued_by: Mapped[int] = mapped_column(BigInteger)
+        note: Mapped[str | None] = mapped_column(Text, nullable=True)
+        updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    class StaffInvitationRow(Base):
+        __tablename__ = "crm_staff_invitations"
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+        role: Mapped[str] = mapped_column(String(32), index=True)
+        name: Mapped[str] = mapped_column(String(120))
+        note: Mapped[str | None] = mapped_column(Text, nullable=True)
+        bound_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+        claimed_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+        issued_by: Mapped[int] = mapped_column(BigInteger)
+        state: Mapped[str] = mapped_column(String(16), index=True)
+        version: Mapped[int] = mapped_column(Integer, default=1)
+        expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+        updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    class StaffAuditRow(Base):
+        __tablename__ = "crm_staff_audit"
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        actor_id: Mapped[int] = mapped_column(BigInteger)
+        subject_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+        role: Mapped[str] = mapped_column(String(32))
+        action: Mapped[str] = mapped_column(String(32), index=True)
+        reason: Mapped[str] = mapped_column(Text)
+        occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    class StaffBootstrapRow(Base):
+        __tablename__ = "crm_staff_bootstrap"
+
+        id: Mapped[str] = mapped_column(String(32), primary_key=True)
+        owner_id: Mapped[int] = mapped_column(BigInteger)
+        created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
     class CommandJournalRow(Base):
         __tablename__ = "crm_command_journal"
 
@@ -108,6 +153,7 @@ else:  # pragma: no cover
         metadata = None
 
     OutboxRow = CommandJournalRow = StoreSnapshotRow = StaffRoleRow = None  # type: ignore
+    StaffGrantRow = StaffInvitationRow = StaffAuditRow = StaffBootstrapRow = None  # type: ignore
     ApplicationEntity = OrderEntity = WorkTaskEntity = StoreAuxRow = None  # type: ignore
 
 

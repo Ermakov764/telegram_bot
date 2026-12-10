@@ -22,7 +22,7 @@
   }
 
   async function request(path = "", options = {}) {
-    const url = prefix + path;
+    const url = path.startsWith("/api/") ? path : prefix + path;
     const init = {
       method: options.method || "GET",
       headers: headers(

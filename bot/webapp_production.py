@@ -22,7 +22,7 @@ def validate_production_settings() -> None:
     if not pub.startswith("https://"):
         problems.append("WEBAPP_PUBLIC_URL должен быть HTTPS без завершающего /")
     elif not settings.manager_ids():
-        problems.append("Задайте MANAGER_TELEGRAM_IDS")
+        problems.append("Назначьте действующего менеджера в CRM или MANAGER_TELEGRAM_IDS")
     parsed = urlparse(pub) if pub else None
     if parsed and parsed.path not in ("", "/"):
         problems.append("WEBAPP_PUBLIC_URL укажите корнем домена туннеля (без пути)")

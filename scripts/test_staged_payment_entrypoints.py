@@ -65,11 +65,12 @@ async def main():
         patches.enter_context(patch.object(storage, "DATA_DIR", Path(tmp)))
         patches.enter_context(patch.object(storage, "DATA_FILE", Path(tmp) / "store.json"))
         st = storage.MemoryStore()
+        patches.enter_context(patch.object(storage, "store", st))
         for name in (
             "bot.webapp_api", "bot.webapp_manager_actions", "bot.webapp_inbox",
             "bot.webapp_order_inbox", "bot.customer_payment_view", "bot.customer_dialogue",
             "bot.customer_payment_report", "bot.handlers.customer", "bot.handlers.manager",
-            "bot.webapp_auth", "bot.executor_offers", "bot.executor_notify",
+            "bot.executor_offers", "bot.executor_notify",
         ):
             patches.enter_context(patch.object(importlib.import_module(name), "store", st))
         patches.enter_context(patch("bot.application_status.default_store", st))
