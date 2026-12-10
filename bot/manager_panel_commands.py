@@ -57,7 +57,7 @@ async def note(st, app, user, payload):
 async def transfer(st, app, user, payload):
     manager_id = telegram_id(payload.get("managerId"), "менеджер")
     managers = settings.manager_ids()
-    require(manager_id in managers if managers else st.get_role(manager_id) == "manager", "Менеджер недоступен")
+    require(manager_id in managers, "Менеджер недоступен")
     require(manager_id != user.telegram_id, "Выберите другого менеджера")
     reason = text_value(payload, "reason", "причину передачи", limit=1000)
     order = st.order_for_application(app.id)

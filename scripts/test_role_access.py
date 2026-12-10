@@ -55,6 +55,18 @@ async def main() -> None:
         assert is_manager(200)
         settings.manager_telegram_ids = ""
         assert not is_manager(200)
+        from bot.manager_panel_commands import transfer
+        from fastapi import HTTPException
+        application = storage.store.create_application(100)
+        application.manager_panel["owner_id"] = 201
+        try:
+            await transfer(storage.store, application, SimpleNamespace(telegram_id=201),
+                           {"managerId": "200", "reason": "Передача"})
+        except HTTPException as exc:
+            assert exc.status_code == 422
+        else:
+            raise AssertionError("Transfer accepted an ungranted manager")
+        assert application.manager_panel["owner_id"] == 201
         storage.store.roles[400] = "administrator"
         assert is_administration(400)
         storage.store.roles[400] = "superuser"

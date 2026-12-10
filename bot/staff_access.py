@@ -10,6 +10,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from bot import crm_db
+from bot.staff_registry import lock_staff_account
 from bot.staff_registry import staff_ids_for_role
 
 STAFF_ROLES = {"manager", "administrator", "executor"}
@@ -140,7 +141,7 @@ def list_invitations(*, actor_id: int) -> list[dict]:
         return [{
             "id": row.id, "name": row.name, "role": row.role,
             "bound_id": row.bound_id, "claimed_id": row.claimed_id,
-            "state": "expired" if row.state == "created" and row.expires_at.replace(tzinfo=timezone.utc) < _now() else row.state,
+            "state": "expired" if row.state in {"created", "claimed"} and row.expires_at.replace(tzinfo=timezone.utc) < _now() else row.state,
             "expires_at": row.expires_at.isoformat(), "issuer": row.issued_by,
         } for row in rows]
 
@@ -165,6 +166,7 @@ def approve_invitation(*, actor_id: int, invitation_id: str) -> dict:
 
         if store.get_role(row.claimed_id) == "customer":
             raise StaffAccessError("ROLE_CONFLICT", "Аккаунт заказчика требует отдельного решения владельца")
+        lock_staff_account(db, row.claimed_id)
         active = db.scalars(select(crm_db.StaffGrantRow)
                             .where(crm_db.StaffGrantRow.telegram_id == row.claimed_id,
                                    crm_db.StaffGrantRow.state == "active")
@@ -263,6 +265,7 @@ def change_staff_access(*, actor_id: int, telegram_id: int, role: str,
         raise StaffAccessError("REASON_REQUIRED", "Укажите причину")
     _db_ready()
     with crm_db.session() as db:
+        lock_staff_account(db, telegram_id)
         row = db.scalar(select(crm_db.StaffGrantRow)
                         .where(crm_db.StaffGrantRow.telegram_id == telegram_id,
                                crm_db.StaffGrantRow.role == role).with_for_update())

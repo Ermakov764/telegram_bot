@@ -1281,7 +1281,7 @@
           repeat_count: Number($("shiftRepeatCount").value), repeat_days: Number($("shiftRepeatDays").value),
         } });
         closeDlg();
-        toast("Смена создана");
+        toast(id ? "Смена обновлена" : "Смены созданы");
         await draw();
         break;
       }

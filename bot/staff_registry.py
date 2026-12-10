@@ -53,6 +53,14 @@ def _load_all_roles() -> dict[str, set[int]]:
         return {}
 
 
+def lock_staff_account(db, telegram_id: int) -> None:
+    """Serialize role changes even when this account has no grant row yet."""
+    from sqlalchemy import text
+
+    if db.bind.dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:telegram_id)"), {"telegram_id": telegram_id})
+
+
 def upsert_staff_role(*, telegram_id: int, role: str, active: bool = True, note: str = "") -> None:
     if role not in {"manager", "executor", "administrator", "ufs_admin"}:
         raise ValueError("unsupported staff role")
@@ -63,6 +71,7 @@ def upsert_staff_role(*, telegram_id: int, role: str, active: bool = True, note:
     crm_db.init_crm_db()
     now = _utcnow()
     with crm_db.session() as db:
+        lock_staff_account(db, telegram_id)
         if active and role != "ufs_admin":
             conflicting = db.scalars(crm_db.select(crm_db.StaffGrantRow).where(
                 crm_db.StaffGrantRow.telegram_id == telegram_id,

@@ -59,6 +59,19 @@ def main() -> None:
         assert approve_invitation(actor_id=owner_id, invitation_id=invite["id"]) == result
         assert claim_invitation(token=invite["token"], claimant_id=manager_id)["state"] == "approved"
         assert manager_id in staff_ids_for_role("manager")
+        conflict = create_invitation(actor_id=owner_id, role="executor", name="Другая роль",
+                                     bound_id=manager_id, ttl_hours=24)
+        claim_invitation(token=conflict["token"], claimant_id=manager_id)
+        fails("ROLE_CONFLICT", lambda: approve_invitation(
+            actor_id=owner_id, invitation_id=conflict["id"]))
+        from datetime import datetime, timedelta, timezone
+        with crm_db.session() as db:
+            expired = db.get(crm_db.StaffInvitationRow, conflict["id"])
+            expired.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            db.commit()
+        assert next(row for row in list_invitations(actor_id=owner_id)
+                    if row["id"] == conflict["id"])["state"] == "expired"
+
         version = next(row["version"] for row in list_staff(actor_id=owner_id)
                        if row["telegram_id"] == manager_id)
         app = storage.store.create_application(123)
