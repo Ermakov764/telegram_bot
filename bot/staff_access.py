@@ -240,6 +240,19 @@ def list_staff(*, actor_id: int) -> list[dict]:
         return rows
 
 
+def list_access_audit(*, actor_id: int, limit: int = 100) -> list[dict]:
+    if not is_owner(actor_id):
+        raise StaffAccessError("FORBIDDEN", "Доступ только владельцу")
+    _db_ready()
+    with crm_db.session() as db:
+        rows = db.scalars(select(crm_db.StaffAuditRow)
+                          .order_by(crm_db.StaffAuditRow.occurred_at.desc())
+                          .limit(min(max(limit, 1), 200))).all()
+        return [{"actor_id": row.actor_id, "subject_id": row.subject_id,
+                 "role": row.role, "action": row.action, "reason": row.reason,
+                 "occurred_at": row.occurred_at.isoformat()} for row in rows]
+
+
 def change_staff_access(*, actor_id: int, telegram_id: int, role: str,
                         action: str, reason: str, expected_version: int) -> dict:
     if not is_owner(actor_id):

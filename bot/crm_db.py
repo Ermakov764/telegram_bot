@@ -134,6 +134,20 @@ if DeclarativeBase is not None:
         owner_id: Mapped[int] = mapped_column(BigInteger)
         created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
+    class ManagerShiftRow(Base):
+        __tablename__ = "crm_manager_shifts"
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        manager_id: Mapped[int] = mapped_column(BigInteger, index=True)
+        starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+        ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+        timezone: Mapped[str] = mapped_column(String(64))
+        state: Mapped[str] = mapped_column(String(16), index=True)
+        version: Mapped[int] = mapped_column(Integer, default=1)
+        created_by: Mapped[int] = mapped_column(BigInteger)
+        reason: Mapped[str] = mapped_column(Text)
+        updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
     class CommandJournalRow(Base):
         __tablename__ = "crm_command_journal"
 
@@ -154,6 +168,7 @@ else:  # pragma: no cover
 
     OutboxRow = CommandJournalRow = StoreSnapshotRow = StaffRoleRow = None  # type: ignore
     StaffGrantRow = StaffInvitationRow = StaffAuditRow = StaffBootstrapRow = None  # type: ignore
+    ManagerShiftRow = None  # type: ignore
     ApplicationEntity = OrderEntity = WorkTaskEntity = StoreAuxRow = None  # type: ignore
 
 
@@ -181,9 +196,14 @@ def init_crm_db() -> None:
         return
     if _engine is not None:
         return
-    _engine = create_engine(url, pool_pre_ping=True, future=True)
-    Base.metadata.create_all(_engine)
-    _Session = sessionmaker(_engine, expire_on_commit=False, future=True)
+    engine = create_engine(url, pool_pre_ping=True, future=True)
+    try:
+        Base.metadata.create_all(engine)
+    except Exception:
+        engine.dispose()
+        raise
+    _Session = sessionmaker(engine, expire_on_commit=False, future=True)
+    _engine = engine
     log.info("CRM PostgreSQL enabled")
 
 

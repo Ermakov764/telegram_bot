@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -7,6 +8,7 @@ class Settings(BaseSettings):
     bot_token: str = ""
     bot_username: str = ""
     manager_telegram_ids: str = ""
+    manager_shift_start_grace_minutes: int = Field(default=15, ge=1, le=1440)
     executor_telegram_ids: str = ""
     allow_self_assignment: bool = False
     webapp_host: str = "127.0.0.1"

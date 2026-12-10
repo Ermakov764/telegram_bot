@@ -50,6 +50,7 @@ def main_menu_kb(role: str, *, customer_unread: int = 0, customer_review_pending
         pub = (settings.webapp_public_url or "").strip().rstrip("/")
         if pub:
             rows.append([KeyboardButton(text="📱 Панель")])
+        rows.append([KeyboardButton(text="Моя смена")])
         if admin_panel and pub:
             rows.append([KeyboardButton(text="🛡 Админ-панель")])
         rows.append([KeyboardButton(text="Сменить роль")])

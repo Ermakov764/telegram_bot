@@ -1,3 +1,5 @@
+from html import escape
+
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
@@ -118,6 +120,10 @@ async def claim_staff_invitation(callback: CallbackQuery) -> None:
     except StaffAccessError as exc:
         await callback.answer(exc.message, show_alert=True)
         return
+    if invitation["state"] == "approved":
+        await callback.message.edit_text("Доступ уже подтверждён. Выберите роль в меню бота.")
+        await callback.answer()
+        return
     await callback.message.edit_text(  # type: ignore[union-attr]
         "Запрос передан владельцу. Доступ появится после подтверждения."
     )
@@ -127,7 +133,7 @@ async def claim_staff_invitation(callback: CallbackQuery) -> None:
             try:
                 await callback.bot.send_message(
                     owner_id,
-                    f"Приглашение принято: {invitation['name']}. "
+                    f"Приглашение принято: {escape(invitation['name'])}. "
                     f"Telegram ID {callback.from_user.id}. Откройте админ-панель для подтверждения.",
                 )
             except Exception:

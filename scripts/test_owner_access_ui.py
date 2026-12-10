@@ -14,6 +14,7 @@ def main() -> None:
             '<div id="boot"></div><section id="adRoot" hidden></section>'
             '<dialog id="adDialog"></dialog><div id="adToast" hidden></div>'
         )
+        page.add_style_tag(content=Path("webapp/admin_v1/admin.css").read_text())
         page.evaluate("""() => {
             window.invites = [];
             window.calls = [];
@@ -24,6 +25,7 @@ def main() -> None:
                 if (path.startsWith('/requests?')) return {rows: []};
                 if (path === '/issues') return {issues: []};
                 if (path === '/api/owner/staff') return {staff: []};
+                if (path === '/api/owner/staff/audit') return {events: []};
                 if (path === '/api/owner/invitations' && !options.method) return {invitations: window.invites};
                 if (path === '/api/owner/invitations' && options.method === 'POST') {
                     window.invites.push({id: 'invite-1', name: options.body.name, role: options.body.role,
@@ -38,7 +40,8 @@ def main() -> None:
             }};
         }""")
         page.add_script_tag(content=script)
-        page.locator('[data-ad="page"][data-av="access"]').click()
+        page.locator('.ad-bottom [data-ad="page"][data-av="more"]').click()
+        page.locator('#adContent [data-ad="page"][data-av="access"]').click()
         page.get_by_text("Приглашений пока нет").wait_for()
         page.locator('[data-ad="ownerInvite"]').click()
         page.locator("#ownerInviteName").fill("Иван")
@@ -49,7 +52,8 @@ def main() -> None:
         sent = page.evaluate("window.calls.find(c => c.options.method === 'POST' && c.path === '/api/owner/invitations')")
         assert sent["options"]["body"]["bound_id"] == "9000000000003"
         page.locator('[data-ad="closeDlg"]').first.click()
-        page.locator('[data-ad="page"][data-av="access"]').click()
+        page.locator('.ad-bottom [data-ad="page"][data-av="more"]').click()
+        page.locator('#adContent [data-ad="page"][data-av="access"]').click()
         page.locator('[data-ad="ownerApprove"]').click()
         page.wait_for_function("window.invites[0].state === 'approved'")
         assert page.locator('[data-ad="ownerApprove"]').count() == 0

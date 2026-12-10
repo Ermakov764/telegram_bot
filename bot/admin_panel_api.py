@@ -110,7 +110,7 @@ def admin_reassign(
     from_id: int | None,
 ) -> None:
     managers = _manager_ids()
-    if to_id not in managers and storage.store.get_role(to_id) != "manager":
+    if to_id not in managers:
         raise HTTPException(422, "Менеджер недоступен")
     order = storage.store.order_for_application(app.id)
     if from_id is None:

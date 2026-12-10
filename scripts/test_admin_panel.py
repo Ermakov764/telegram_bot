@@ -45,6 +45,12 @@ async def main():
             )
             assert assign.status_code == 200, assign.text
             assert storage.store.application_claimed_by(app.id) == 2
+            st.roles[6] = "manager"
+            denied_assignment = await client.post(
+                f"/api/admin/requests/{app.id}/assign", headers=headers,
+                json={"manager_id": 6, "reason": "Нет полномочия"},
+            )
+            assert denied_assignment.status_code == 422
             issue_mgr = await client.post(
                 "/api/manager/workspace/issues",
                 headers={"X-Dev-Manager-Id": "2"},

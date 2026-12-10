@@ -2531,11 +2531,13 @@ async def manager_index() -> HTMLResponse:
 
 from bot.admin_panel_api import router as admin_panel_router
 from bot.owner_access_api import router as owner_access_router
+from bot.manager_shifts_api import router as manager_shifts_router
 from bot.manager_panel_api import router as manager_panel_router
 from bot.ufs_admin_api import router as ufs_admin_router
 
 app.include_router(admin_panel_router)
 app.include_router(owner_access_router)
+app.include_router(manager_shifts_router)
 app.include_router(manager_panel_router)
 app.include_router(ufs_admin_router)
 from bot.manager_material_links import router as material_links_router

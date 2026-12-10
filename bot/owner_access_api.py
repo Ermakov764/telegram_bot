@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from bot.config import settings
 from bot.staff_access import (
     StaffAccessError, approve_invitation, change_staff_access, create_invitation,
-    is_owner, list_invitations, list_staff,
+    is_owner, list_access_audit, list_invitations, list_staff,
 )
 from bot import storage
 from bot.webapp_auth import WebAppUser
@@ -100,6 +100,14 @@ async def owner_approve_invitation(
 async def owner_staff(user: WebAppUser = Depends(owner_user)):
     try:
         return {"staff": list_staff(actor_id=user.telegram_id)}
+    except StaffAccessError as exc:
+        raise _error(exc)
+
+
+@router.get("/staff/audit")
+async def owner_staff_audit(user: WebAppUser = Depends(owner_user)):
+    try:
+        return {"events": list_access_audit(actor_id=user.telegram_id)}
     except StaffAccessError as exc:
         raise _error(exc)
 

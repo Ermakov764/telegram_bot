@@ -1229,6 +1229,12 @@ function p31Handle(a, v) {
     case "p31Recent":
       p31RecentOpen();
       break;
+    case "p31Shifts":
+      void managerShiftsOpen();
+      break;
+    case "p31ShiftAction":
+      void managerShiftAction(v);
+      break;
     case "p31Roles":
       p31Roles();
       break;
@@ -1417,7 +1423,7 @@ function p31Profile() {
     "profile",
     "Рабочий профиль",
     "Менеджер",
-    `<div class="v230-profile"><div class="v230-avatar">${esc(managerName(managerId).slice(0, 1))}</div><div><b>${esc(managerName(managerId))}</b><small>Доступ активен</small></div></div><div class="v230-kpis"><div><strong>${count.filter((r) => r.kind === "order").length}</strong><small>Заказы</small></div><div><strong>${count.filter(inApps).length}</strong><small>Заявки в работе</small></div><div><strong>${p31Metrics()}</strong><small>Задачи</small></div></div><div class="v230-section">${v230Menu("drafts", "Черновики", "Формы и сообщения", "file")}${v230Menu("p31Recent", "Недавно открытые", "", "history")}${v230Menu("p31Macros", "Макросы сообщений", "", "zap")}${v230Menu("transfers", "Передачи заказов", "История и массовая передача", "transfer")}${v230Menu("p31Reminders", "Напоминания", "", "clock")}${v230Menu("p31Admin", "Администрация", "Внутренняя переписка", "chat")}${v230Menu("assignments", "Новые назначения", "", "inbox")}</div><div class="v230-section">${v230Menu("notices", "Уведомления", "", "bell")}${v230Menu("theme", "Оформление", "", "settings")}${v230Menu("permissions", "Мои полномочия", "", "shield")}${v230Menu("p31Roles", "Сменить роль", "Через меню бота", "user")}${workspaceState.canReply ? v230Menu("staffInbox", "Обращения менеджеров", "", "chat") : ""}</div><small>Manager V2.30.2</small>`,
+    `<div class="v230-profile"><div class="v230-avatar">${esc(managerName(managerId).slice(0, 1))}</div><div><b>${esc(managerName(managerId))}</b><small>Доступ активен</small></div></div><div class="v230-kpis"><div><strong>${count.filter((r) => r.kind === "order").length}</strong><small>Заказы</small></div><div><strong>${count.filter(inApps).length}</strong><small>Заявки в работе</small></div><div><strong>${p31Metrics()}</strong><small>Задачи</small></div></div><div class="v230-section">${v230Menu("p31Shifts", "Мои смены", "График и рабочий статус", "clock")}${v230Menu("drafts", "Черновики", "Формы и сообщения", "file")}${v230Menu("p31Recent", "Недавно открытые", "", "history")}${v230Menu("p31Macros", "Макросы сообщений", "", "zap")}${v230Menu("transfers", "Передачи заказов", "История и массовая передача", "transfer")}${v230Menu("p31Reminders", "Напоминания", "", "clock")}${v230Menu("p31Admin", "Администрация", "Внутренняя переписка", "chat")}${v230Menu("assignments", "Новые назначения", "", "inbox")}</div><div class="v230-section">${v230Menu("notices", "Уведомления", "", "bell")}${v230Menu("theme", "Оформление", "", "settings")}${v230Menu("permissions", "Мои полномочия", "", "shield")}${v230Menu("p31Roles", "Сменить роль", "Через меню бота", "user")}${workspaceState.canReply ? v230Menu("staffInbox", "Обращения менеджеров", "", "chat") : ""}</div><small>Manager V2.30.2</small>`,
   );
 }
 function v230Permissions() {
@@ -1889,3 +1895,55 @@ v230Dialog.addEventListener("input", (event) => {
     v230Dialog.dataset.ux29Dirty = "1";
 });
 v230Dialog.addEventListener("close", p31AdminCapture);
+
+
+let managerShiftBusy = false;
+async function managerShiftsOpen() {
+  try {
+    const now = new Date();
+    const start = new Date(now.getTime() - 7 * 86400000).toISOString();
+    const end = new Date(now.getTime() + 21 * 86400000).toISOString();
+    const data = await serverApi.request("/api/manager/shifts?" + new URLSearchParams({ start, end }));
+    const labels = {
+      scheduled: "Запланирована", active: "В работе", break: "Перерыв",
+      ending: "Передача", closed: "Завершена", cancelled: "Отменена", missed: "Пропущена",
+    };
+    const actions = {
+      scheduled: [["start", "Начать смену"]],
+      active: [["break", "Перерыв"], ["end", "Закончить работу"]],
+      break: [["resume", "Вернуться к работе"]],
+      ending: [["close", "Завершить смену"]],
+    };
+    const when = (value) => new Date(value).toLocaleString("ru-RU", {
+      timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+    });
+    const cards = data.shifts.map((shift) => {
+      const available = shift.state === "scheduled" &&
+        (now < new Date(shift.starts_at) || now >= new Date(shift.start_deadline || shift.ends_at))
+        ? [] : actions[shift.state] || [];
+      return `<section class="v230-section"><strong>${esc(labels[shift.state] || shift.state)}</strong>
+        <p>${esc(when(shift.starts_at))} — ${esc(when(shift.ends_at))} МСК</p>
+        <p>${esc(shift.reason)}</p><div class="v230-actions">${available.map(([action, label]) =>
+          v230Btn("p31ShiftAction", label, "", `${shift.id}|${shift.version}|${action}`)).join("")}</div></section>`;
+    }).join("");
+    v230Open("p31Shifts", "Мои смены", "Прошлая неделя и ближайшие три недели", cards || v230Empty("Смен пока нет"),
+      v230Btn("p31Shifts", "Обновить", ""));
+  } catch (error) {
+    workspaceError(error);
+  }
+}
+async function managerShiftAction(value) {
+  if (managerShiftBusy) return;
+  managerShiftBusy = true;
+  try {
+    const [id, version, action] = value.split("|");
+    await serverApi.request(`/api/manager/shifts/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, {
+      method: "POST", body: { expected_version: Number(version) },
+    });
+    await managerShiftsOpen();
+  } catch (error) {
+    workspaceError(error);
+  } finally {
+    managerShiftBusy = false;
+  }
+}
