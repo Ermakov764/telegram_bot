@@ -345,14 +345,20 @@ def apply_confirmed_amount(
     *,
     manager_id: int | None = None,
     now: datetime | None = None,
+    stage_index: int | None = None,
 ) -> dict[str, Any]:
-    """Apply a verified bank amount to the current payment.
+    """Apply a verified bank amount to the requested (or current) payment.
 
     Returns ``{kind, due_before, remaining, overpayment, stage, next_stage}``.
     ``kind`` is ``paid``, ``partially_paid`` or ``overpaid``.
     """
 
-    stage = current_stage(app)
+    if stage_index is None:
+        stage = current_stage(app)
+    else:
+        schedule = getattr(app, "payment_schedule", None) or []
+        index = int(stage_index)
+        stage = schedule[index] if 0 <= index < len(schedule) else None
     if stage is None:
         price = _as_int(getattr(app, "price_rub", None))
         stage = _stage(1, price, "Полная оплата", _iso(_now(now)), False)

@@ -114,6 +114,39 @@ app.add_middleware(
 _API_IDEMPOTENCY: dict[str, tuple[int, bytes, str]] = {}
 
 
+def _idempotency_identity(request: Request) -> str:
+    """Partition idempotency cache by the credentials actually sent.
+
+    A response produced for an authenticated principal must never be replayed to
+    an anonymous request (or to a different account) that guesses the same
+    ``Idempotency-Key``.  We therefore hash every accepted auth source instead
+    of using only one preferred header.
+    """
+    from bot.config import settings
+
+    parts: list[str] = []
+    init_data = _init_data_from_request(request) or ""
+    if init_data:
+        parts.append(f"telegram={init_data}")
+    else:
+        authorization = (request.headers.get("Authorization") or "").strip()
+        if authorization:
+            parts.append(f"authorization={authorization}")
+    if settings.webapp_dev_bypass and not settings.webapp_production:
+        for header in (
+            "X-Dev-Customer-Id",
+            "X-Dev-Manager-Id",
+            "X-Dev-Admin-Id",
+            "X-Dev-User-Id",
+        ):
+            value = (request.headers.get(header) or "").strip()
+            if value:
+                parts.append(f"{header.lower()}={value}")
+    if not parts:
+        return "anonymous"
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
 @app.middleware("http")
 async def api_contract_idempotency(request: Request, call_next):
     """Repeat safe POST/PATCH/PUT/DELETE for /api/v1 by Idempotency-Key."""
@@ -124,16 +157,7 @@ async def api_contract_idempotency(request: Request, call_next):
         or request.method not in {"POST", "PUT", "PATCH", "DELETE"}
     ):
         return await call_next(request)
-    identity = (
-        request.headers.get("X-Dev-Customer-Id")
-        or request.headers.get("X-Dev-Manager-Id")
-        or request.headers.get("X-Dev-Admin-Id")
-        or request.headers.get("X-Dev-User-Id")
-        or ""
-    ).strip()
-    if not identity:
-        init_data = request.headers.get("X-Telegram-Init-Data") or ""
-        identity = hashlib.sha256(init_data.encode()).hexdigest()[:16] if init_data else "anonymous"
+    identity = _idempotency_identity(request)
     cache_key = f"{identity}:{request.method}:{request.url.path}:{key}"
     cached = _API_IDEMPOTENCY.get(cache_key)
     if cached:

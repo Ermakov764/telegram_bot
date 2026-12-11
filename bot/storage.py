@@ -1127,20 +1127,31 @@ class MemoryStore:
         return task
 
     def report_payment(
-        self, app_id: str, *, receipt: dict[str, Any]
+        self,
+        app_id: str,
+        *,
+        receipt: dict[str, Any],
+        payment_index: int | None = None,
     ) -> ApplicationDraft | None:
         app = self.applications.get(app_id)
         if not app or app.status != "awaiting_payment":
             return None
         if self.has_open_payment_verify(app_id):
             return None
-        if not receipt.get("file_id") or receipt.get("kind") not in ("file", "photo"):
+        if not receipt.get("file_id") or receipt.get("kind") not in ("file", "photo", "document"):
+            return None
+        schedule = app.payment_schedule or app.payment_stages
+        current = (
+            min(max(0, app.current_stage), len(schedule) - 1)
+            if schedule
+            else 0
+        )
+        if payment_index is not None and int(payment_index) != current:
             return None
         app.payment_receipt = dict(receipt)
         app.payment_receipt_version = uuid4().hex[:8]
-        schedule = app.payment_schedule or app.payment_stages
         if schedule:
-            stage = schedule[min(app.current_stage, len(schedule) - 1)]
+            stage = schedule[current]
             stage["receipt"] = dict(receipt)
             stage["customer_notice_pending"] = False
             receipts = stage.setdefault("receipts", [])
@@ -1188,6 +1199,7 @@ class MemoryStore:
         actual_amount: int | None = None,
         manager_id: int | None = None,
         manager_comment: str = "",
+        payment_index: int | None = None,
     ) -> tuple[ApplicationDraft | None, str | None]:
         """Confirm a bank receipt, supporting full, partial and overpayment."""
         from bot.audit import record_audit, record_status_change
@@ -1209,6 +1221,8 @@ class MemoryStore:
         order = self.order_for_application(app_id)
         if schedule:
             current = min(max(0, app.current_stage), len(schedule) - 1)
+            if payment_index is not None and int(payment_index) != current:
+                return None, "PAYMENT_NOT_DUE"
             stage = schedule[current]
             if stage.get("payment_status") == "confirmed" or is_confirmed(stage):
                 return None, "BAD_STATUS"
@@ -1220,7 +1234,9 @@ class MemoryStore:
                 return None, "BAD_STATUS"
             due_before = app.amount_due() or 0
             amount = due_before if actual_amount is None else max(0, int(actual_amount))
-            result = apply_confirmed_amount(app, amount, manager_id=manager_id)
+            result = apply_confirmed_amount(
+                app, amount, manager_id=manager_id, stage_index=current
+            )
             record_audit(
                 self, action="payment.confirmed", entity_type="payment",
                 entity_id=str(stage.get("payment_code") or stage.get("id")),
@@ -1322,6 +1338,7 @@ class MemoryStore:
         *,
         manager_id: int | None = None,
         note: str = "",
+        payment_index: int | None = None,
     ) -> tuple[ApplicationDraft | None, str | None]:
         """§6.6: отклонить оплату, заявка остаётся awaiting_payment."""
         app = self.applications.get(app_id)
@@ -1331,11 +1348,14 @@ class MemoryStore:
             return None, "BAD_STATUS"
         if not self.has_open_payment_verify(app_id):
             return None, "NO_TASK"
+        schedule = app.payment_schedule or app.payment_stages
+        current = min(max(0, app.current_stage), len(schedule) - 1) if schedule else 0
+        if payment_index is not None and int(payment_index) != current:
+            return None, "PAYMENT_NOT_DUE"
         self.complete_tasks(app_id, task_types={"payment_verify"})
         app.payment_receipt = None
-        schedule = app.payment_schedule or app.payment_stages
         if schedule:
-            stage = schedule[min(app.current_stage, len(schedule) - 1)]
+            stage = schedule[current]
             stage["receipt"] = None
             if stage.get("payment_status") in {"customer_reported_paid", "verification"}:
                 stage["payment_status"] = "rejected"

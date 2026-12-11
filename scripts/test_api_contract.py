@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -22,9 +24,21 @@ def main() -> None:
     settings.webapp_dev_bypass = True
     settings.manager_telegram_ids = "2"
     settings.executor_telegram_ids = "3"
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as patches:
         storage.DATA_DIR = Path(tmp)
         storage.DATA_FILE = Path(tmp) / "store.json"
+        patches.enter_context(patch("bot.file_service_client.ufs_enabled", return_value=False))
+        patches.enter_context(
+            patch(
+                "bot.payment_receipt_upload.store_receipt_in_telegram",
+                new=AsyncMock(return_value=("telegram-receipt", "file")),
+            )
+        )
+
+        async def with_bot(operation):
+            return await operation(object())
+
+        patches.enter_context(patch("bot.webapp_api._with_bot", with_bot))
         st = storage.MemoryStore()
         st.roles = {1: "customer", 2: "manager", 3: "executor"}
         storage.store = st
@@ -72,7 +86,24 @@ def main() -> None:
 
         sent = client.post(f"/api/v1/payments/{app_id}:П1/send-requisites", headers=manager)
         assert sent.status_code == 200, sent.text
-        reported = client.post(f"/api/v1/payments/{app_id}:П1/report-paid", headers=customer)
+        receipt_init = client.post(
+            f"/api/v1/payments/{app_id}:П1/receipts",
+            headers=customer,
+            json={"filename": "receipt.pdf", "content_type": "application/pdf", "size_bytes": 64},
+        )
+        assert receipt_init.status_code == 201, receipt_init.text
+        receipt_id = receipt_init.json()["data"]["receipt_file_id"]
+        receipt_upload = client.put(
+            f"/api/v1/payments/{app_id}:П1/receipts/{receipt_id}",
+            headers=customer,
+            files={"file": ("receipt.pdf", b"%PDF-1.4 receipt", "application/pdf")},
+        )
+        assert receipt_upload.status_code == 200, receipt_upload.text
+        reported = client.post(
+            f"/api/v1/payments/{app_id}:П1/report-paid",
+            headers=customer,
+            json={"receipt_file_id": receipt_id, "comment": "Оплата по СБП"},
+        )
         assert reported.status_code == 200, reported.text
         confirmed = client.post(
             f"/api/v1/payments/{app_id}:П1/confirm",
@@ -127,8 +158,23 @@ def main() -> None:
         assert revision.status_code == 201, revision.text
         assert revision.json()["data"]["revision"]["revision_type"] == "paid_edit"
 
-        st.orders[order_id].executor_telegram_id = 3
-        st.orders[order_id].executor_payout_kopecks = 420000
+        order = st.orders[order_id]
+        order.executor_telegram_id = 3
+        order.executor_payout_kopecks = 420000
+        order.customer_accepted_at = storage.utc_now_iso()
+        order.status = "delivered"
+        final_stage = st.applications[app_id].payment_schedule[1]
+        final_stage.update(
+            confirmed_amount_rub=final_stage["amount_rub"],
+            payment_status="confirmed",
+            status="in_progress",
+            paid_at=storage.utc_now_iso(),
+        )
+        finalized, finalize_error = st.terminalize_order(order_id, status="closed")
+        assert finalized and finalized.status == "payout_pending", finalize_error
+        payout_row = st.payout_for_order(order_id)
+        assert payout_row
+        payout_row.update(status="requisites_confirmed", requisites="СБП +79990000000")
         payout = client.post(
             "/api/v1/payouts",
             headers=manager,
@@ -136,6 +182,12 @@ def main() -> None:
         )
         assert payout.status_code == 201, payout.text
         payout_id = payout.json()["data"]["id"]
+        payout_receipt = client.post(
+            f"/api/v1/payouts/{payout_id}/receipts",
+            headers=manager,
+            files={"file": ("payout.pdf", b"%PDF-1.4 payout", "application/pdf")},
+        )
+        assert payout_receipt.status_code == 201, payout_receipt.text
         confirmed_payout = client.post(
             f"/api/v1/payouts/{payout_id}/confirm",
             headers=manager,

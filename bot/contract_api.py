@@ -20,6 +20,9 @@ from bot.webapp_auth import WebAppUser
 router = APIRouter(prefix="/api/v1")
 
 _PENDING_UPLOADS: dict[str, dict[str, Any]] = {}
+_PENDING_PAYMENT_RECEIPTS: dict[str, dict[str, Any]] = {}
+_PAYMENT_RECEIPTS: dict[str, dict[str, Any]] = {}
+_MAX_RECEIPT_BYTES = 20 * 1024 * 1024
 
 
 def envelope(data: Any = None, error: Any = None) -> dict[str, Any]:
@@ -124,6 +127,85 @@ def find_payment(identifier: str):
     return app, order, min(max(0, app.current_stage), len(schedule) - 1), schedule[
         min(max(0, app.current_stage), len(schedule) - 1)
     ]
+
+
+def require_application_manager(app, user: WebAppUser) -> None:
+    """A manager may change only the application they are responsible for."""
+    ok, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
+    if not ok:
+        raise HTTPException(403, tip)
+
+
+def require_order_manager(order, user: WebAppUser) -> None:
+    """A manager may change only the order they are responsible for."""
+    ok, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
+    if not ok:
+        raise HTTPException(403, tip)
+
+
+def require_current_payment(app, index: int) -> None:
+    schedule = app.payment_schedule or app.payment_stages
+    current = min(max(0, app.current_stage), len(schedule) - 1) if schedule else 0
+    if int(index) != current:
+        stage = schedule[index] if schedule and 0 <= int(index) < len(schedule) else {}
+        code = stage.get("payment_code") or f"П{int(index) + 1}"
+        raise HTTPException(
+            409,
+            f"Платёж {code} ещё не ожидает подтверждения: сначала завершите текущий этап",
+        )
+
+
+async def store_uploaded_receipt(
+    *,
+    raw: bytes,
+    filename: str,
+    mime: str,
+    scope_id: str,
+    actor_id: int,
+    idempotency_key: str,
+    source: str,
+) -> dict[str, Any]:
+    """Persist an uploaded receipt and return a real Telegram/UFS file reference."""
+    from bot.file_service_client import ufs_enabled
+
+    if ufs_enabled():
+        from bot.ufs_file_ref import ufs_file_id
+        from bot.ufs_upload import mirror_to_ufs_or_fail
+
+        version_id = await mirror_to_ufs_or_fail(
+            scope_id=scope_id,
+            actor_id=actor_id,
+            name=filename,
+            raw=raw,
+            idempotency_key=idempotency_key,
+            source=source,
+        )
+        return {
+            "file_id": ufs_file_id(version_id),
+            "kind": "document",
+            "name": filename,
+            "size": len(raw),
+            "mime": mime,
+            "at": utc_now_iso(),
+            "ufs_version_id": version_id,
+        }
+    from bot.payment_receipt_upload import store_receipt_in_telegram
+    from bot.webapp_api import _with_bot
+
+    async def upload(bot):
+        return await store_receipt_in_telegram(
+            bot, actor_id, raw, filename, as_photo=False
+        )
+
+    file_id, kind = await _with_bot(upload)
+    return {
+        "file_id": file_id,
+        "kind": kind,
+        "name": filename,
+        "size": len(raw),
+        "mime": mime,
+        "at": utc_now_iso(),
+    }
 
 
 def app_payload(app) -> dict[str, Any]:
@@ -248,6 +330,12 @@ class ApplicationFileIn(BaseModel):
     filename: str = Field(min_length=1, max_length=200)
     content_type: str = Field(default="application/octet-stream", max_length=200)
     size_bytes: int = Field(ge=1, le=50_000_000)
+
+
+class ReportPaidIn(BaseModel):
+    receipt_file_id: str = Field(min_length=1, max_length=200)
+    comment: str = Field(default="", max_length=1000)
+    payment_stage: int | None = Field(default=None, ge=0, le=30)
 
 
 class RevisionIn(BaseModel):
@@ -566,7 +654,9 @@ async def create_payment_schedule(
 @router.post("/payments/{payment_id}/send-requisites")
 async def send_requisites(payment_id: str, user: WebAppUser = Depends(api_actor)) -> dict[str, Any]:
     require_role(user, "manager", "administrator", "superuser")
-    app, _order, _index, stage = find_payment(payment_id)
+    app, _order, index, stage = find_payment(payment_id)
+    require_application_manager(app, user)
+    require_current_payment(app, index)
     updated, error = store.send_requisites(app.id, user.telegram_id)
     if not updated:
         raise HTTPException(409, error or "Реквизиты недоступны")
@@ -574,20 +664,130 @@ async def send_requisites(payment_id: str, user: WebAppUser = Depends(api_actor)
                      "amount": (app.amount_due() or 0) * 100})
 
 
-@router.post("/payments/{payment_id}/report-paid")
-async def report_paid(payment_id: str, user: WebAppUser = Depends(api_actor)) -> dict[str, Any]:
+@router.post("/payments/{payment_id}/receipts", status_code=201)
+async def create_payment_receipt_upload(
+    payment_id: str,
+    body: ApplicationFileIn,
+    user: WebAppUser = Depends(api_actor),
+) -> dict[str, Any]:
+    """Start a real receipt upload; ``report-paid`` accepts only uploaded files."""
     require_role(user, "customer")
-    app, _order, _index, stage = find_payment(payment_id)
+    app, _order, index, _stage = find_payment(payment_id)
     if app.customer_telegram_id != user.telegram_id:
         raise HTTPException(403, "Платёж недоступен")
-    receipt = {
-        "file_id": f"api:{stage.get('payment_code')}:{utc_now_iso()}",
-        "kind": "file",
-        "name": f"Подтверждение оплаты {stage.get('payment_code')}",
+    if app.status != "awaiting_payment":
+        raise HTTPException(409, "Оплата сейчас не ожидается")
+    if store.has_open_payment_verify(app.id):
+        raise HTTPException(409, "Оплата уже на проверке")
+    require_current_payment(app, index)
+    receipt_id = uuid4().hex
+    expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+    _PENDING_PAYMENT_RECEIPTS[receipt_id] = {
+        "application_id": app.id,
+        "payment_index": index,
+        "customer_id": int(user.telegram_id),
+        "filename": body.filename.strip()[:200] or "receipt",
+        "content_type": body.content_type,
+        "size_bytes": int(body.size_bytes),
+        "expires_at": expires_at,
     }
-    updated = store.report_payment(app.id, receipt=receipt)
+    return envelope(
+        {
+            "receipt_file_id": receipt_id,
+            "upload_url": f"/api/v1/payments/{payment_id}/receipts/{receipt_id}",
+            "expires_at": expires_at,
+        }
+    )
+
+
+@router.put("/payments/{payment_id}/receipts/{receipt_id}")
+async def upload_payment_receipt(
+    payment_id: str,
+    receipt_id: str,
+    file: UploadFile = File(...),
+    user: WebAppUser = Depends(api_actor),
+) -> dict[str, Any]:
+    require_role(user, "customer")
+    app, _order, index, _stage = find_payment(payment_id)
+    pending = _PENDING_PAYMENT_RECEIPTS.pop(receipt_id, None)
+    if not pending or app.customer_telegram_id != user.telegram_id:
+        raise HTTPException(404, "Загрузка чека не найдена")
+    if (
+        pending.get("application_id") != app.id
+        or int(pending.get("customer_id") or 0) != int(user.telegram_id)
+        or int(pending.get("payment_index") or 0) != int(index)
+    ):
+        raise HTTPException(403, "Загрузка чека недоступна")
+    try:
+        if datetime.fromisoformat(str(pending.get("expires_at"))) < datetime.now(timezone.utc):
+            raise HTTPException(410, "Срок загрузки чека истёк")
+    except (TypeError, ValueError):
+        raise HTTPException(410, "Срок загрузки чека истёк")
+    raw = await file.read(_MAX_RECEIPT_BYTES + 1)
+    if not raw:
+        raise HTTPException(422, "Пустой файл чека")
+    if len(raw) > _MAX_RECEIPT_BYTES or len(raw) > int(pending.get("size_bytes") or 0):
+        raise HTTPException(413, "Размер чека превышает заявленный")
+    filename = str(pending.get("filename") or file.filename or "receipt")[:200]
+    record = await store_uploaded_receipt(
+        raw=raw,
+        filename=filename,
+        mime=str(pending.get("content_type") or ""),
+        scope_id=app.id,
+        actor_id=user.telegram_id,
+        idempotency_key=f"payment-receipt:{app.id}:{receipt_id}",
+        source="customer_payment_api",
+    )
+    _PAYMENT_RECEIPTS[receipt_id] = {
+        "application_id": app.id,
+        "payment_index": index,
+        "customer_id": int(user.telegram_id),
+        "receipt": record,
+        "at": utc_now_iso(),
+    }
+    if len(_PAYMENT_RECEIPTS) > 512:
+        for stale in list(_PAYMENT_RECEIPTS)[:128]:
+            _PAYMENT_RECEIPTS.pop(stale, None)
+    return envelope(
+        {
+            "receipt_file_id": receipt_id,
+            "application_id": app.id,
+            "name": filename,
+            "size": len(raw),
+        }
+    )
+
+
+@router.post("/payments/{payment_id}/report-paid")
+async def report_paid(
+    payment_id: str,
+    body: ReportPaidIn,
+    user: WebAppUser = Depends(api_actor),
+) -> dict[str, Any]:
+    require_role(user, "customer")
+    app, _order, index, stage = find_payment(payment_id)
+    if app.customer_telegram_id != user.telegram_id:
+        raise HTTPException(403, "Платёж недоступен")
+    require_current_payment(app, index)
+    if body.payment_stage is not None and int(body.payment_stage) != int(index):
+        raise HTTPException(409, "Платёж изменился. Откройте актуальную карточку оплаты")
+    uploaded = _PAYMENT_RECEIPTS.pop(body.receipt_file_id, None)
+    if not uploaded:
+        raise HTTPException(422, "Приложите чек: сначала загрузите файл через /receipts")
+    if (
+        uploaded.get("application_id") != app.id
+        or int(uploaded.get("customer_id") or 0) != int(user.telegram_id)
+        or int(uploaded.get("payment_index") or 0) != int(index)
+    ):
+        raise HTTPException(403, "Чек относится к другому платежу")
+    receipt = dict(uploaded.get("receipt") or {})
+    if not receipt.get("file_id"):
+        raise HTTPException(422, "Чек не сохранён в хранилище")
+    if body.comment.strip():
+        receipt["comment"] = body.comment.strip()[:1000]
+    updated = store.report_payment(app.id, receipt=receipt, payment_index=index)
     if not updated:
-        raise HTTPException(409, "Платёж уже на проверке")
+        raise HTTPException(409, "Платёж уже на проверке или изменился")
     return envelope({"application_id": app.id, "payment_code": stage.get("payment_code"),
                      "status": "customer_reported_paid"})
 
@@ -599,7 +799,9 @@ async def confirm_paid(
     user: WebAppUser = Depends(api_actor),
 ) -> dict[str, Any]:
     require_role(user, "manager", "administrator", "superuser")
-    app, order, _index, stage = find_payment(payment_id)
+    app, _order, index, _stage = find_payment(payment_id)
+    require_application_manager(app, user)
+    require_current_payment(app, index)
     if app.status != "awaiting_payment":
         raise HTTPException(409, "Платёж не ожидает подтверждения")
     if not app.payment_receipt:
@@ -609,19 +811,26 @@ async def confirm_paid(
         actual_amount=int(round(body.confirmed_amount / 100)),
         manager_id=user.telegram_id,
         manager_comment=body.manager_comment,
+        payment_index=index,
     )
     if not updated:
+        if error == "PAYMENT_NOT_DUE":
+            raise HTTPException(409, "Сначала подтвердите предыдущий этап оплаты")
         raise HTTPException(409, error or "Подтверждение недоступно")
+    fresh = store.applications.get(app.id) or updated
+    schedule = fresh.payment_schedule or fresh.payment_stages
+    fresh_stage = schedule[index] if schedule and 0 <= index < len(schedule) else {}
+    order = store.order_for_application(fresh.id)
     return envelope(
         {
-            "application_id": app.id,
-            "payment_code": stage.get("payment_code"),
-            "payment_status": stage.get("payment_status"),
-            "confirmed_amount": int(stage.get("confirmed_amount_rub") or 0) * 100,
-            "remaining": (app.amount_due() or 0) * 100,
-            "overpayment": int(stage.get("overpayment_rub") or 0) * 100,
-            "application_status": app.status,
-            "order_id": (store.order_for_application(app.id).id if store.order_for_application(app.id) else None),
+            "application_id": fresh.id,
+            "payment_code": fresh_stage.get("payment_code"),
+            "payment_status": fresh_stage.get("payment_status"),
+            "confirmed_amount": int(fresh_stage.get("confirmed_amount_rub") or 0) * 100,
+            "remaining": (fresh.amount_due() or 0) * 100,
+            "overpayment": int(fresh_stage.get("overpayment_rub") or 0) * 100,
+            "application_status": fresh.status,
+            "order_id": order.id if order else None,
         }
     )
 
@@ -633,12 +842,17 @@ async def reject_paid(
     user: WebAppUser = Depends(api_actor),
 ) -> dict[str, Any]:
     require_role(user, "manager", "administrator", "superuser")
-    app, _order, _index, stage = find_payment(payment_id)
+    app, _order, index, stage = find_payment(payment_id)
+    require_application_manager(app, user)
+    require_current_payment(app, index)
     updated, error = store.reject_payment(
         app.id, manager_id=user.telegram_id,
         note=body.comment or body.reason_code,
+        payment_index=index,
     )
     if not updated:
+        if error == "PAYMENT_NOT_DUE":
+            raise HTTPException(409, "Сначала завершите предыдущий этап оплаты")
         raise HTTPException(409, error or "Отклонение недоступно")
     return envelope({"application_id": app.id, "payment_code": stage.get("payment_code"),
                      "status": "rejected"})
@@ -883,6 +1097,8 @@ async def get_payout(order_id: str, user: WebAppUser = Depends(api_actor)) -> di
         raise HTTPException(404, "Заказ не найден")
     if role == "executor" and order.executor_telegram_id != user.telegram_id:
         raise HTTPException(403, "Ведомость недоступна")
+    if role != "executor":
+        require_order_manager(order, user)
     statement = store.payout_statement(order.id)
     if not statement:
         raise HTTPException(404, "Ведомость не найдена")
@@ -896,6 +1112,10 @@ async def payout_adjustment(
     user: WebAppUser = Depends(api_actor),
 ) -> dict[str, Any]:
     role = require_role(user, "manager", "administrator", "superuser")
+    order = find_order(order_id)
+    if not order:
+        raise HTTPException(404, "Заказ не найден")
+    require_order_manager(order, user)
     statement, error = store.add_payout_adjustment(
         order_id,
         body.kind,
@@ -968,12 +1188,17 @@ async def create_payout(body: PayoutCreateIn, user: WebAppUser = Depends(api_act
     order = find_order(body.order_id)
     if not order:
         raise HTTPException(404, "Заказ не найден")
+    require_order_manager(order, user)
     if int(order.executor_telegram_id or 0) != int(body.executor_id):
         raise HTTPException(422, "Исполнитель не назначен на заказ")
     if body.currency.upper() != "RUB":
         raise HTTPException(422, "Поддерживается только RUB")
+    if order.status != "payout_pending":
+        raise HTTPException(409, "Выплата доступна только после приёмки выполненной работы")
     existing = store.payout_for_order(order.id)
     if existing:
+        if existing.get("status") == "paid":
+            raise HTTPException(409, "Выплата уже проведена")
         return envelope(existing)
     server_amount = order.executor_payout_kopecks
     if server_amount is not None and int(server_amount) != int(body.amount):
@@ -1010,6 +1235,54 @@ async def create_payout(body: PayoutCreateIn, user: WebAppUser = Depends(api_act
     return envelope(payout)
 
 
+@router.post("/payouts/{payout_id}/receipts", status_code=201)
+async def upload_payout_receipt(
+    payout_id: str,
+    file: UploadFile = File(...),
+    user: WebAppUser = Depends(api_actor),
+) -> dict[str, Any]:
+    role = require_role(user, "manager", "administrator", "superuser")
+    payout = next((row for row in store.executor_payouts if str(row.get("id")) == payout_id), None)
+    if not payout:
+        raise HTTPException(404, "Выплата не найдена")
+    order = find_order(str(payout.get("order_id") or ""))
+    if not order:
+        raise HTTPException(404, "Заказ не найден")
+    require_order_manager(order, user)
+    if order.status != "payout_pending" and "stage" not in payout:
+        raise HTTPException(409, "Выплата доступна только после приёмки работы")
+    if payout.get("status") != "requisites_confirmed" or not payout.get("requisites"):
+        raise HTTPException(409, "Сначала исполнитель должен подтвердить реквизиты")
+    if payout.get("receipt"):
+        raise HTTPException(409, "Чек перевода уже приложен")
+    raw = await file.read(_MAX_RECEIPT_BYTES + 1)
+    if not raw:
+        raise HTTPException(422, "Пустой файл чека")
+    if len(raw) > _MAX_RECEIPT_BYTES:
+        raise HTTPException(413, "Чек больше 20 МБ")
+    filename = (file.filename or "payout-receipt").strip()[:200] or "payout-receipt"
+    record = await store_uploaded_receipt(
+        raw=raw,
+        filename=filename,
+        mime=file.content_type or "",
+        scope_id=order.id,
+        actor_id=user.telegram_id,
+        idempotency_key=f"payout-receipt:{payout_id}:{uuid4().hex}",
+        source="manager_payout_api",
+    )
+    payout["receipt"] = record
+    from bot.audit import record_audit
+
+    record_audit(
+        store, action="payout.receipt_uploaded", entity_type="payout", entity_id=payout_id,
+        actor_id=user.telegram_id, actor_role=role,
+        new_value={"order_id": order.id, "name": filename, "size": len(raw)},
+        reason="Чек перевода приложен через API", source="api",
+    )
+    store.save()
+    return envelope({"id": payout_id, "order_id": order.id, "receipt": record})
+
+
 @router.post("/payouts/{payout_id}/confirm")
 async def confirm_payout(
     payout_id: str,
@@ -1023,40 +1296,49 @@ async def confirm_payout(
     if payout.get("status") == "paid":
         raise HTTPException(409, "Выплата уже проведена")
     order_id = str(payout.get("order_id") or "")
-    statement, error = store.set_payout_statement_status(
-        order_id,
-        "paid",
-        payout_id=payout_id,
-        actor_id=user.telegram_id,
-        actor_role=role,
-        reason=body.comment or "Ручная выплата по реестру",
+    order = find_order(order_id)
+    if not order:
+        raise HTTPException(404, "Заказ не найден")
+    require_order_manager(order, user)
+    if order.status != "payout_pending" and "stage" not in payout:
+        raise HTTPException(409, "Выплата доступна только после приёмки выполненной работы")
+    if any(item.get("status") == "open" for item in order.disputes):
+        raise HTTPException(409, "По заказу открыт спор: выплата приостановлена")
+    if payout.get("status") != "requisites_confirmed" or not payout.get("requisites"):
+        raise HTTPException(409, "Нужны подтверждённые исполнителем реквизиты")
+    if not payout.get("receipt") or not payout["receipt"].get("file_id"):
+        raise HTTPException(409, "Приложите чек перевода перед подтверждением выплаты")
+    if not body.payment_reference.strip():
+        raise HTTPException(422, "Укажите номер или ссылку банковского перевода")
+    updated, error = store.complete_executor_payout(
+        order.id, user.telegram_id, payout_id=payout_id
     )
-    if not statement:
+    if not updated:
         raise HTTPException(409, error or "Подтверждение выплаты недоступно")
     payout.update(
-        status="paid",
-        paid_at=utc_now_iso(),
-        paid_by=user.telegram_id,
         payment_reference=body.payment_reference.strip()[:200],
-        statement_payload=statement,
+        payment_comment=body.comment.strip()[:2000],
     )
+    statement = store.payout_statement(order.id, payout_id)
+    if statement:
+        payout["statement_payload"] = statement
     from bot.audit import record_audit
 
     record_audit(
         store, action="payout.confirmed", entity_type="payout", entity_id=payout_id,
         actor_id=user.telegram_id, actor_role=role,
-        new_value={"payment_reference": payout["payment_reference"]},
+        new_value={"payment_reference": payout["payment_reference"], "order_id": order.id},
         reason=body.comment, source="api",
     )
     store.save()
     return envelope(
         {
             "id": payout_id,
-            "order_id": order_id,
-            "status": "paid",
-            "paid_at": payout["paid_at"],
+            "order_id": order.id,
+            "status": payout.get("status"),
+            "paid_at": payout.get("paid_at"),
             "payment_reference": payout["payment_reference"],
-            "statement": statement,
+            "statement": payout.get("statement_payload") or {},
         }
     )
 
