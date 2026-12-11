@@ -19,9 +19,10 @@ def mock_api() -> str:
     numerator:null,denominator:null,sample_size:null,as_of:new Date().toISOString(),
   });
   window.ownerCalls=[];
-  const report={id:'report-1',name:'Проверка',format:'xlsx',state:'ready',progress:100,bytes:1024,sha256:'a',
+  const report={id:'report-1',name:'Проверка',format:'pdf',state:'ready',progress:100,bytes:1024,sha256:'a',
     requested_at:new Date().toISOString(),expires_at:new Date(Date.now()+86400000).toISOString(),
-    params:{from:'2026-12-01',to:'2027-01-01',timezone:'Europe/Moscow',sections:['summary'],format:'xlsx'}};
+    params:{from:'2026-12-01',to:'2027-01-01',timezone:'Europe/Moscow',sections:['summary'],format:'pdf'}};
+  const reportBlob=new Blob(['%PDF-1.4\\n%%EOF'],{type:'application/pdf'});
   const campaign={id:'campaign-1',code:'abc',name:'VK',platform:'VK',channel:'story',state:'active',version:1,
     starts_on:'2026-12-01',ends_on:'',budget_kopecks:100000,description:'',direct_url:'https://t.me/TestBot?start=abc',
     links:[{id:'link-1',label:'story',mode:'redirect',state:'active',valid_until:null,url:'https://example/r/abc'}]};
@@ -53,10 +54,11 @@ def mock_api() -> str:
     if(path==='/api/owner/staff') return {staff:[{telegram_id:777,role:'manager',state:'active',version:1,active_work:1,issued_by:500}]};
     if(path==='/api/owner/staff/audit') return {events:[{action:'grant',role:'manager',subject_id:777,occurred_at:new Date().toISOString(),actor_id:500,reason:'test'}]};
     if(path==='/messages') return {messages:[{id:'m1',sender:'administrator',text:'Проверьте',time:new Date().toISOString(),row:'',read:false}],unread:1,managers:[{id:777,name:'Менеджер'}]};
+    if(path.startsWith('/api/superuser/reports/') && options.blob) return reportBlob;
     if(path==='/reports') return {reports:[report]};
     if(path==='/report-templates') return {templates:[]};
     if(path==='/audit') return {events:[{event_id:'e1',kind:'owner',occurred_at:new Date().toISOString(),action:'test',entity_type:'system',entity_id:'x',actor_id:500,result:'success'}]};
-    if(path==='/system/health') return {items:[{name:'Backend',status:'healthy',detail:'ok',measured_at:new Date().toISOString()}],overall:'healthy',as_of:new Date().toISOString()};
+    if(path==='/system/health') return {items:[{name:'Backend',status:'healthy',detail:'ok',measured_at:new Date().toISOString()},{name:'File Service',status:'unknown',detail:'Файловый сервис отключён в настройках (UFS_ENABLED=0)',measured_at:new Date().toISOString()}],overall:'healthy',as_of:new Date().toISOString()};
     if(path==='/system/backups') return {backups:[{id:'b1',created_at:new Date().toISOString(),bytes:1024,verify_state:'passed'}]};
     if(path.startsWith('/system/ufs/')) throw Object.assign(new Error('UFS недоступен'),{status:503});
     if(path==='/settings') return {values:{timezone:'Europe/Moscow',observation_days:30,notifications_enabled:false},labels:{timezone:'Часовой пояс',observation_days:'Окно наблюдения',notifications_enabled:'Сигналы'},version:0,audit:[]};
@@ -67,7 +69,8 @@ def mock_api() -> str:
     if(path==='/reports' && method==='POST') return {report};
     if(path.startsWith('/settings/') && method==='PATCH') return {version:1};
     throw Object.assign(new Error('unmocked '+path),{status:404});
-  },download:async()=>{window.ownerCalls.push({path:'download'});}};
+  },download:async(path,name)=>{window.ownerCalls.push({path:'download',name});return {blob:reportBlob,filename:name,size:reportBlob.size};},
+    saveBlob:(blob,name)=>{window.ownerCalls.push({path:'saveBlob',name,size:blob.size});}};
 }
 """
 
@@ -127,6 +130,29 @@ def main() -> None:
                 "window.ownerCalls.some(c => c.path === '/campaigns' && c.options.method === 'POST')"
             )
 
+            page.locator('[data-ow="analyticsTab"][data-v="product"]').click()
+            page.get_by_text("Ошибки действий").wait_for()
+            page.locator('[data-ow="productTab"][data-v="errors"]').click()
+            page.get_by_text("Ошибок не зафиксировано").wait_for()
+            analytics = page.evaluate(
+                """() => {
+                  const grid = document.querySelector('#owContent .ow-grid');
+                  const tabs = document.querySelector('#owContent .ow-subtabs');
+                  const notes = [...document.querySelectorAll('#owContent > p.ow-muted')]
+                    .map((node) => node.textContent.trim());
+                  return {
+                    gap: tabs.getBoundingClientRect().top - grid.getBoundingClientRect().bottom,
+                    tabsFit: tabs.scrollWidth <= tabs.clientWidth + 1,
+                    tabs: tabs.querySelectorAll('.ow-tab').length,
+                    notes,
+                  };
+                }"""
+            )
+            assert analytics["gap"] >= 12, analytics
+            assert analytics["tabsFit"], analytics
+            assert analytics["tabs"] == 8, analytics
+            assert analytics["notes"] == ["ok"], analytics
+
             navigate("finance")
             page.get_by_text("Расчётные листы менеджеров").wait_for()
             page.locator('[data-ow="accrualNew"]').click()
@@ -165,11 +191,22 @@ def main() -> None:
             page.wait_for_function(
                 "window.ownerCalls.some(c => c.path === '/reports' && c.options.method === 'POST')"
             )
+            page.get_by_text("История отчётов").wait_for()
+            page.locator('[data-ow="reportDownload"][data-v="report-1"]').click()
+            page.get_by_role("heading", name="Отчёт скачан").wait_for()
+            assert page.get_by_text("Проверка.pdf").count() >= 1
+            assert page.locator(".ow-report-frame").count() == 1
+            page.locator('[data-ow="reportSaveAgain"]').click()
+            page.wait_for_function(
+                "window.ownerCalls.some(c => c.path === 'saveBlob' && c.name === 'Проверка.pdf')"
+            )
+            page.locator('#ownerDialog [data-ow="closeDlg"]').last.click()
 
             navigate("audit")
             page.get_by_text("Журнал действий").wait_for()
             navigate("system")
             page.get_by_role("heading", name="Health").wait_for()
+            page.get_by_text("Файловый сервис отключён").first.wait_for()
             navigate("settings")
             page.get_by_role("heading", name="История настроек").wait_for()
             page.locator('[data-ow="settingEdit"]').first.click()

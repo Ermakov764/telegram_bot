@@ -50,8 +50,7 @@
     return payload;
   }
 
-  async function download(path, name) {
-    const blob = await request(path, { blob: true });
+  function saveBlob(blob, name) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -59,10 +58,17 @@
     document.body.append(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
-  window.OwnerAPI = { request, download, initData };
+  async function download(path, name) {
+    const blob = await request(path, { blob: true });
+    const filename = name || "report";
+    saveBlob(blob, filename);
+    return { blob, filename, size: blob.size };
+  }
+
+  window.OwnerAPI = { request, download, saveBlob, initData };
   if (tg) {
     try {
       tg.ready();

@@ -68,11 +68,22 @@ def check_layout(page) -> dict:
           }
           const label = document.querySelector('.ad-header-controls .ad-iconbtn .ad-btn-label');
           const badge = document.querySelector('.ad-header-controls [data-ad="notices"] .ad-badge');
+          const navs = [...document.querySelectorAll('.ad-rail button, .ad-bottom button')]
+            .filter((button) => rect(button).width > 0);
+          const iconSizes = navs.map((button) => button.querySelector('.ad-icon'))
+            .filter(Boolean)
+            .map((icon) => rect(icon));
+          const ownerIcon = document.querySelector('.ad-owner-link .ad-icon');
           return {
             docFits: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
             headerFits: controls.scrollWidth <= controls.clientWidth + 1,
             labelHidden: !!label && getComputedStyle(label).display === 'none',
             badgeVisible: !!badge && getComputedStyle(badge).display !== 'none' && !!badge.textContent.trim(),
+            navBorderless: navs.every((button) => ['borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth']
+              .every((key) => parseFloat(getComputedStyle(button)[key]) === 0)),
+            navFits: navs.every((button) => button.scrollWidth <= button.clientWidth + 1),
+            navIconsSized: iconSizes.length === navs.length && iconSizes.every((box) => box.width >= 15 && box.height >= 15),
+            ownerIconSized: !!ownerIcon && rect(ownerIcon).width >= 15,
             cardsFit: cards.every((card) => card.scrollWidth <= card.clientWidth + 1),
             opensFit: opens.every((open) => open.scrollHeight <= open.clientHeight + 1),
             childrenBlock: children.flat().every((node) => getComputedStyle(node).display === 'block'),
@@ -112,6 +123,10 @@ def main() -> None:
             assert result["headerFits"], (width, result)
             assert result["labelHidden"], (width, result)
             assert result["badgeVisible"], (width, result)
+            assert result["navBorderless"], (width, result)
+            assert result["navFits"], (width, result)
+            assert result["navIconsSized"], (width, result)
+            assert result["ownerIconSized"], (width, result)
             assert result["cardsFit"], (width, result)
             assert result["opensFit"], (width, result)
             assert result["childrenBlock"], (width, result)

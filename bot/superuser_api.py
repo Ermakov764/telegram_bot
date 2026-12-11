@@ -1185,7 +1185,10 @@ async def system_health(user: WebAppUser = Depends(owner_user)):
         except Exception as exc:
             items.append(_health_item("File Service", "unavailable", str(exc)[:200]))
     else:
-        items.append(_health_item("File Service", "unknown", "UFS выключен"))
+        items.append(_health_item(
+            "File Service", "unknown",
+            "Файловый сервис отключён в настройках (UFS_ENABLED=0)",
+        ))
     items.append(_health_item(
         "Analytics worker", "unknown",
         "отдельный worker не настроен; проекции считаются запросом",
@@ -1215,7 +1218,7 @@ async def system_health(user: WebAppUser = Depends(owner_user)):
 
 
 def _ufs_unavailable() -> None:
-    _fail(503, "UFS_UNAVAILABLE", "Файловый сервис недоступен")
+    _fail(503, "UFS_UNAVAILABLE", "Файловый сервис отключён или не настроен")
 
 
 @router.get("/system/ufs/jobs")

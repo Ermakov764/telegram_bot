@@ -112,6 +112,22 @@
     settings: null,
     messages: null,
   };
+  let reportPreviewUrl = "";
+  let reportPreviewBlob = null;
+  let reportPreviewName = "";
+
+  const fileSize = (bytes) => {
+    const size = Number(bytes);
+    if (!Number.isFinite(size) || size <= 0) return "размер неизвестен";
+    if (size < 1024) return `${num(size)} Б`;
+    if (size < 1024 * 1024) return `${num(Math.round(size / 1024))} КБ`;
+    return `${num((size / (1024 * 1024)).toFixed(1))} МБ`;
+  };
+  const reportFileName = (row) => {
+    const suffix = row?.format === "csv" ? "csv.zip" : (row?.format || "xlsx");
+    const base = String(row?.name || "owner-report").replace(/[\\/:*?"<>|]+/g, " ").trim();
+    return `${base || "owner-report"}.${suffix}`;
+  };
 
   const zoneDate = (value, timezone) => {
     try {
@@ -486,8 +502,7 @@
         { label: "Отправлено из попытки", value: data.funnel?.find((row) => row.id === "submitted")?.value || 0, unit: "count", quality: "partial" },
         { label: "Ошибки действий", value: (data.errors || []).reduce((sum, row) => sum + row.count, 0), unit: "count", quality: "partial" },
       ])}
-      <div class="ow-tabs">${sub}</div>${pane}
-      <p class="ow-muted">${esc(data.quality?.note || "")} ${data.quality?.data_from ? `Сбор с ${dateText(data.quality.data_from)}.` : ""}</p>`;
+      <div class="ow-tabs ow-subtabs">${sub}</div>${pane}`;
     } else if (state.tab === "categories") {
       body = `${metricCards(data.metrics)}${table(data.rows, [
         { label: "Категория", key: "category" },
@@ -510,7 +525,7 @@
         { label: "Передачи ↗/↙", render: (row) => `${num(row.transfers_in)}/${num(row.transfers_out)}` },
       ], "Нет менеджеров с работой")}`;
     } else if (state.tab === "repeat") {
-      body = `${metricCards(data.metrics)}<p class="ow-muted">${esc(data.quality?.note || "")}</p>`;
+      body = `${metricCards(data.metrics)}`;
     } else if (state.tab === "seasonality") {
       body = `${metricCards(data.metrics)}<div class="ow-card">${chart(data.rows)}</div>
         ${table(data.rows, [
@@ -521,8 +536,11 @@
           { label: "Поступления", render: (row) => money(row.receipts_rub), num: true },
         ])}`;
     }
-    content(`${periodToolbar()}${tabs}${body}
-      <p class="ow-muted" style="margin-top:18px">${esc(data.quality?.note || data.quality?.definition || "")}</p>`);
+    const note = String(data.quality?.note || data.quality?.definition || "").trim();
+    const dataFrom = data.quality?.data_from ? `Сбор с ${dateText(data.quality.data_from)}.` : "";
+    content(`${periodToolbar()}${tabs}${body}${note || dataFrom
+      ? `<p class="ow-muted" style="margin-top:18px">${esc(note)}${note && dataFrom ? " " : ""}${esc(dataFrom)}</p>`
+      : ""}`);
   }
 
   async function renderFinance(seq) {
@@ -716,6 +734,7 @@
     const actions = (row) => {
       if (row.state === "ready") {
         return `<button class="ow-btn small primary" data-ow="reportDownload" data-v="${row.id}">Скачать</button>
+          <button class="ow-btn small" data-ow="reportPreview" data-v="${row.id}">Открыть</button>
           <button class="ow-btn small" data-ow="reportRetry" data-v="${row.id}">Повторить</button>`;
       }
       if (row.state === "failed" || row.state === "expired" || row.state === "cancelled") {
@@ -795,6 +814,9 @@
       const cls = status === "healthy" || status === "ok" ? "ok" : status === "degraded" ? "warn" : status === "unavailable" ? "bad" : "";
       return `<span class="ow-pill ${cls}">${esc(status)}</span>`;
     };
+    const ufsHealth = (healthData.items || []).find((row) => row.name === "File Service");
+    const ufsUsesHealth = ufsHealth?.status === "healthy";
+    const ufsDisabled = jobs.status !== "fulfilled" && ufsHealth?.status === "unknown";
     const ufsJobs = jobs.status === "fulfilled" ? jobs.value : null;
     const rows = ufsJobs?.jobs || ufsJobs?.items || (Array.isArray(ufsJobs) ? ufsJobs : []);
     const quarantineRows = quarantine.status === "fulfilled"
@@ -813,7 +835,7 @@
         { label: "Детали", render: (row) => esc(row.detail || "—") },
         { label: "Измерено", render: (row) => dateText(row.measured_at) },
       ], "Нет health-данных")}
-      <div class="ow-sect-head"><h2>File Service</h2><small>${jobs.status === "fulfilled" ? "доступен" : "недоступен или выключен"}</small></div>
+      <div class="ow-sect-head"><h2>File Service</h2><small>${jobs.status === "fulfilled" || ufsUsesHealth ? "доступен" : ufsDisabled ? "выключен в настройках" : "недоступен"}</small></div>
       ${jobs.status === "fulfilled"
         ? table(rows, [
             { label: "Job", render: (row) => `<code class="ow-code">${esc(row.id || row.job_id || row)}</code>` },
@@ -821,7 +843,9 @@
             { label: "Объект", render: (row) => esc(row.file_id || row.object_id || "—") },
             { label: "", render: (row) => `<button class="ow-btn small" data-ow="ufsRetry" data-v="${esc(row.id || row.job_id || row)}">Повторить</button>` },
           ], "Очередь UFS пуста")
-        : `<div class="ow-error">${esc(jobs.reason?.message || "UFS недоступен")}</div>`}
+        : ufsDisabled
+          ? `<div class="ow-info"><b>Файловый сервис отключён</b><small>${esc(ufsHealth.detail || "UFS выключен в настройках")}. Новые файлы не отправляются в UFS, но CRM, переписка и отчёты продолжают работать. Для включения администратор запускает UFS и задаёт UFS_ENABLED=1, UFS_BASE_URL и UFS_INTERNAL_AUTH_KEY.</small></div>`
+          : `<div class="ow-error">${esc(jobs.reason?.message || "Файловый сервис недоступен")}</div>`}
       ${quarantineRows.length
         ? table(quarantineRows, [
             { label: "Файл", render: (row) => esc(row.file_id || row.id || "—") },
@@ -887,7 +911,69 @@
     const dialog = dialogNode();
     if (dialog.open) dialog.close();
     dialog.innerHTML = "";
+    if (reportPreviewUrl) {
+      const url = reportPreviewUrl;
+      reportPreviewUrl = "";
+      setTimeout(() => URL.revokeObjectURL(url), 300000);
+    }
+    reportPreviewBlob = null;
+    reportPreviewName = "";
   }
+
+  function openReportPreview(row, blob, saved, filename) {
+    if (!row || !blob) throw new Error("Файл отчёта недоступен");
+    if (reportPreviewUrl) URL.revokeObjectURL(reportPreviewUrl);
+    reportPreviewUrl = URL.createObjectURL(blob);
+    reportPreviewBlob = blob;
+    reportPreviewName = filename || reportFileName(row);
+    const format = String(row.format || "").toLowerCase();
+    const canPreviewText = format === "json";
+    const canPreviewPdf = format === "pdf";
+    const canOpen = canPreviewText || canPreviewPdf;
+    let preview = "";
+    if (canPreviewPdf) {
+      preview = `<iframe class="ow-report-frame" src="${reportPreviewUrl}" title="PDF отчёта ${esc(row.name || "")}"></iframe>`;
+    } else if (canPreviewText) {
+      preview = '<pre class="ow-report-text" id="owReportPreviewText">Загрузка содержимого…</pre>';
+      blob.text()
+        .then((text) => {
+          const node = $("#owReportPreviewText");
+          if (node) node.textContent = text.slice(0, 250000);
+        })
+        .catch(() => {
+          const node = $("#owReportPreviewText");
+          if (node) node.textContent = "Не удалось показать текстовое содержимое.";
+        });
+    } else if (format === "csv") {
+      preview = `<div class="ow-info"><b>CSV поставляется архивом</b><small>Внутри ZIP находятся CSV, manifest.json, dictionary.json и README.txt. Распакуйте архив и откройте CSV в таблице.</small></div>`;
+    } else {
+      preview = `<div class="ow-info"><b>Встроенного просмотра XLSX нет</b><small>Откройте скачанный файл в Excel, LibreOffice или другом табличном редакторе. Скачивание уже запущено.</small></div>`;
+    }
+    const savedNote = saved
+      ? `<div class="ow-info"><b>Скачивание запущено</b><small>Файл ${esc(reportPreviewName)} (${fileSize(blob.size)}) передан браузеру. В Telegram на компьютере он обычно появляется в «Загрузках», на телефоне — в списке файлов Telegram или браузера. Если файл не появился, нажмите «Скачать ещё раз».</small></div>`
+      : "";
+    openDialog(
+      saved ? "Отчёт скачан" : "Просмотр отчёта",
+      `<div class="ow-report-preview">
+        ${savedNote}
+        <div class="ow-report-meta">
+          <span class="ow-pill ok">${esc(reportPreviewName)}</span>
+          <span class="ow-pill">${esc(String(row.format || "файл").toUpperCase())}</span>
+          <span class="ow-pill">${fileSize(blob.size)}</span>
+        </div>
+        ${preview}
+        <p class="ow-report-note">${
+          canPreviewPdf
+            ? "PDF открыт ниже. Его можно проверить перед повторным скачиванием."
+            : "Ссылка на скачивание проверяет роль владельца и срок хранения отчёта."
+        }</p>
+      </div>`,
+      `${canOpen ? `<a class="ow-btn" href="${reportPreviewUrl}" target="_blank" rel="noopener">Открыть в браузере</a>` : ""}
+       <button class="ow-btn" data-ow="reportSaveAgain">Скачать ещё раз</button>
+       <button class="ow-btn primary" data-ow="closeDlg">Закрыть</button>`,
+    );
+  }
+
   const val = (id) => ($("#" + id)?.value || "").trim();
   const numVal = (id) => {
     const raw = val(id);
@@ -1361,12 +1447,27 @@
       setHeader();
       return load();
     }
-    if (action === "reportDownload") {
+    if (action === "reportDownload" || action === "reportPreview") {
       const row = (state.reports?.data?.reports || []).find((item) => item.id === value);
-      const suffix = row?.format === "csv" ? "csv.zip" : (row?.format || "xlsx");
-      await api.download(`/api/superuser/reports/${encodeURIComponent(value)}/download`,
-        `${row?.name || "owner-report"}.${suffix}`);
-      toast("Скачивание начато");
+      if (!row) return toast("Отчёт не найден", true);
+      const filename = reportFileName(row);
+      if (action === "reportDownload") {
+        const result = await api.download(
+          `/api/superuser/reports/${encodeURIComponent(value)}/download`, filename,
+        );
+        if (result?.blob) return openReportPreview(row, result.blob, true, result.filename || filename);
+        toast(`Файл ${filename} передан браузеру`);
+        return;
+      }
+      const blob = await api.request(
+        `/api/superuser/reports/${encodeURIComponent(value)}/download`, { blob: true },
+      );
+      return openReportPreview(row, blob, false, filename);
+    }
+    if (action === "reportSaveAgain") {
+      if (!reportPreviewBlob) return toast("Файл уже закрыт, скачайте отчёт заново", true);
+      api.saveBlob(reportPreviewBlob, reportPreviewName);
+      toast(`Файл ${reportPreviewName} передан браузеру`);
       return;
     }
     if (action === "reportCancel") {

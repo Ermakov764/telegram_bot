@@ -22,43 +22,56 @@
   const extrasNav = [
     ["attention", "Центр внимания", "activity"],
     ["handoffs", "Передачи смен", "transfer"],
-    ["executors", "Исполнители", "users"],
+    ["executors", "Исполнители", "usercheck"],
     ["notices", "Уведомления", "bell"],
     ["disputes", "Жалобы и споры", "flag"],
-    ["shifts", "Смены", "history"],
+    ["shifts", "Смены", "calendar"],
     ["analytics", "Операционная аналитика", "chart"],
-    ["audit", "Журнал действий", "history"],
+    ["audit", "Журнал действий", "audit"],
     ["macros", "Общие макросы", "file"],
     ["announcements", "Объявления", "announce"],
     ["settings", "Рабочие настройки", "settings"],
-    ["health", "Состояние системы", "activity"],
+    ["health", "Состояние системы", "server"],
   ];
   const ownerNav = [
-    ["access", "Сотрудники и доступ", "users"],
+    ["access", "Сотрудники и доступ", "usercheck"],
     ["ownerChat", "Сообщения владельца", "chat"],
   ];
   const nav = [...mainNav, ...extrasNav, ...ownerNav];
-  const mobileNav = [mainNav[0], mainNav[1], mainNav[3], mainNav[4], ["more", "Ещё", "settings"]];
+  const mobileNav = [mainNav[0], mainNav[1], mainNav[3], mainNav[4], ["more", "Ещё", "more"]];
   const icons = {
     overview: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
     users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2"/>',
-    inbox: '<path d="M4 5h16l2 10v5H2v-5z"/>',
-    orders: '<rect x="4" y="6" width="16" height="15" rx="2"/>',
-    wallet: '<rect x="3" y="5" width="18" height="15" rx="2"/>',
-    flag: '<path d="M5 22V3m0 1c5-5 9 5 15 0v10"/>',
+    inbox: '<path d="M4 5h16l2 10v5H2v-5z"/><path d="M2 15h6l2 2h4l2-2h6"/>',
+    orders:
+      '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/>',
+    wallet:
+      '<path d="M4 7V5a2 2 0 0 1 2-2h11v4"/><rect x="4" y="7" width="16" height="13" rx="2"/><path d="M16 12h4v4h-4a2 2 0 0 1 0-4z"/>',
+    flag: '<path d="M5 22V3"/><path d="M5 4c5-4 9 4 14 0v10c-5 4-9-4-14 0"/>',
     activity: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
-    chat: '<path d="M4 4h16v13H9l-5 4z"/>',
-    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18"/>',
+    chat: '<path d="M4 4h16v13H9l-5 4z"/><path d="M8 9h8M8 13h5"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18"/><path d="M10 21h4"/>',
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
-    transfer: '<path d="M3 7h17m-4-4 4 4-4 4"/>',
+    transfer: '<path d="M3 7h17m-4-4 4 4-4 4"/><path d="M21 17H4m4-4-4 4 4 4"/>',
     close: '<path d="m6 6 12 12M18 6 6 18"/>',
     check: '<path d="m5 12 5 5L19 7"/>',
-    file: '<path d="M6 3h8l4 4v14H6z"/>',
+    file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
     chart:
       '<path d="M4 19V5m0 14h16"/><path d="m8 17 3-6 3 4 4-8"/>',
-    history: '<path d="M3 12a9 9 0 1 0 3 6"/><path d="M3 12h4m0 0V8"/>',
+    history:
+      '<path d="M3 3v5h5"/><path d="M3.1 13a9 9 0 1 0 3-7.4L3 8"/><path d="M12 7v5l4 2"/>',
+    calendar:
+      '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/>',
+    audit:
+      '<path d="M6 3h12v18H6z"/><path d="M9 8h6M9 12h6M9 16h4"/>',
+    server:
+      '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/>',
+    usercheck:
+      '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 11-3"/><path d="m16 17 2 2 4-4"/>',
+    crown:
+      '<path d="m3 7 4 4 5-7 5 7 4-4-2 12H5z"/><path d="M5 22h14"/>',
     announce:
-      '<path d="m4 10 5 0 10-5v14l-10-5H4zm5 4 2 7h3m8-13v8"/>',
+      '<path d="m3 11 18-7v16l-18-7z"/><path d="M7 14v5h4l2-4"/>',
     settings:
       '<circle cx="12" cy="12" r="3"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
     more:
@@ -643,7 +656,7 @@
     const unread = boot?.adminUnread ? ` · ${boot.adminUnread}` : "";
     const noticeUnread = Number(boot?.noticesUnread || 0);
     const noticeBtn = `<button type="button" class="ad-btn secondary ad-iconbtn" data-ad="notices" aria-label="Уведомления" title="Уведомления">${ico("bell")}${noticeUnread ? `<span class="ad-badge">${esc(String(noticeUnread))}</span>` : ""}</button>`;
-    root.innerHTML = `<aside class="ad-rail"><div class="ad-brand"><span class="ad-logo">Б</span><div><b>Биржа</b><small>Панель администратора<br>V1.1+</small></div></div>${mainNav.map(navBtn).join("")}<div class="ad-rail-label">ИНСТРУМЕНТЫ</div>${extrasNav.map(navBtn).join("")}${boot?.owner ? ownerNav.map(navBtn).join("") : ""}</aside><main class="ad-main"><div class="ad-wrap"><header class="ad-header"><div><div class="ad-eyebrow">Управление биржей</div><h1>${esc(title)}</h1></div><div class="ad-header-controls">${boot?.owner ? '<a class="ad-btn secondary" href="/owner">👑 Владелец</a>' : ""}${noticeBtn}${btn("search", "Поиск по CRM", "search", "", "secondary ad-iconbtn")}<span class="ad-label">${btn("page", "Чат" + unread, "chat", "chat")}</span>${btn("refresh", "Обновить", "check", "", "secondary ad-iconbtn")}</div></header><div id="adContent"></div></div></main><nav class="ad-bottom">${mobileNav.map(navBtn).join("")}</nav>`;
+    root.innerHTML = `<aside class="ad-rail"><div class="ad-brand"><span class="ad-logo">Б</span><div><b>Биржа</b><small>Панель администратора<br>V1.1+</small></div></div>${mainNav.map(navBtn).join("")}<div class="ad-rail-label">ИНСТРУМЕНТЫ</div>${extrasNav.map(navBtn).join("")}${boot?.owner ? ownerNav.map(navBtn).join("") : ""}</aside><main class="ad-main"><div class="ad-wrap"><header class="ad-header"><div><div class="ad-eyebrow">Управление биржей</div><h1>${esc(title)}</h1></div><div class="ad-header-controls">${boot?.owner ? `<a class="ad-btn secondary ad-owner-link" href="/owner" aria-label="Кабинет владельца" title="Кабинет владельца">${ico("crown")}<span>Владелец</span></a>` : ""}${noticeBtn}${btn("search", "Поиск по CRM", "search", "", "secondary ad-iconbtn")}<span class="ad-label">${btn("page", "Чат" + unread, "chat", "chat")}</span>${btn("refresh", "Обновить", "check", "", "secondary ad-iconbtn")}</div></header><div id="adContent"></div></div></main><nav class="ad-bottom">${mobileNav.map(navBtn).join("")}</nav>`;
     await draw();
   }
 
