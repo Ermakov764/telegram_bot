@@ -7,11 +7,9 @@ from aiogram.types import Document, Message, PhotoSize
 
 from bot.config import settings
 from bot.customer_limits import attachment_too_large, consume_customer_send_quota
-from bot.telegram_pace import pace_telegram_api
 from bot.customer_dialogue import CLIENT_MESSAGE_SOFT_LIMIT
 from bot.formatting import escape_html
-from bot.keyboards import manager_open_kb
-from bot.manager_delivery import manager_recipients_for_application
+from bot.manager_delivery import flush_manager_events, queue_manager_event
 from bot.storage import new_conversation_msg_id, store, utc_now_iso
 
 
@@ -28,38 +26,6 @@ def _photo_caption(photo: PhotoSize, *, user_caption: str | None) -> str:
     size = photo.file_size or 0
     kb = f" · {size // 1024} КБ" if size else ""
     return f"📎 фото{kb}"
-
-
-async def _forward_attachment(
-    bot: Bot,
-    *,
-    app,
-    application_id: str,
-    app_line: str,
-    body: str,
-    file_id: str,
-    content_kind: str,
-) -> None:
-    cap = f"💬 <b>Клиент</b>{app_line}\n{escape_html(body[:500])}"
-    for mid in manager_recipients_for_application(app):
-        try:
-            await pace_telegram_api()
-            if content_kind == "photo":
-                await bot.send_photo(
-                    mid,
-                    file_id,
-                    caption=cap,
-                    reply_markup=manager_open_kb(application_id),
-                )
-            else:
-                await bot.send_document(
-                    mid,
-                    file_id,
-                    caption=cap,
-                    reply_markup=manager_open_kb(application_id),
-                )
-        except Exception:
-            pass
 
 
 async def deliver_customer_message(
@@ -148,27 +114,14 @@ async def deliver_customer_message(
     touch_manager_panel_feed()
 
     app_line = f"\nЗаявка {application_id[:8]}: {app.work_type_name} — {app.topic[:50]}"
-    if file_id:
-        await _forward_attachment(
-            bot,
-            app=app,
-            application_id=application_id,
-            app_line=app_line,
-            body=body,
-            file_id=file_id,
-            content_kind=kind,
-        )
-    else:
-        for mid in manager_recipients_for_application(app, exclude={user_id}):
-            try:
-                await pace_telegram_api()
-                await bot.send_message(
-                    mid,
-                    f"💬 <b>Клиент</b>{app_line}\n{escape_html(body[:500])}",
-                    reply_markup=manager_open_kb(application_id),
-                )
-            except Exception:
-                pass
+    queue_manager_event(
+        app,
+        key=f"customer:{application_id}:{entry['msg_id']}",
+        text=f"💬 <b>Клиент</b>{app_line}\n{escape_html(body[:500])}",
+        file_id=file_id,
+        content_kind=kind,
+    )
+    await flush_manager_events(bot, application_id=application_id)
 
     consume_customer_send_quota(user_id, 1)
 

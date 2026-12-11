@@ -83,7 +83,6 @@ async def main():
             "bot.webapp_manager_actions.notify_customer_manager_reply",
             "bot.payment_reject_followup.after_payment_rejected",
             "bot.executor_offers.notify_pending_offers",
-            "bot.payment_receipt_delivery.pace_telegram_api",
             "bot.handlers.customer.refresh_customer_main_menu_keyboard",
             "bot.customer_acceptance.notify_close",
         ):

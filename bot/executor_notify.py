@@ -224,6 +224,8 @@ async def notification_retry_loop(bot: Bot) -> None:
                 if application.manager_panel.get("outbox"):
                     await flush_outbox(store, application, bot)
             await retry_manager_notifications(bot)
+            from bot.manager_delivery import flush_manager_events
+            await flush_manager_events(bot)
             await retry_work_notifications(bot)
             await retry_revision_notifications(bot)
             from bot.executor_offers import notify_pending_offers

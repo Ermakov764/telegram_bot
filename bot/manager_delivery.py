@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Iterable
+from uuid import uuid4
 
 from bot.config import settings
+
+log = logging.getLogger("manager_delivery")
+_notification_lock: asyncio.Lock | None = None
 
 
 def _clean_recipients(
@@ -33,10 +39,128 @@ def manager_recipients_for_application(app, *, exclude: Iterable[int] = ()) -> l
 
 def manager_recipients_for_order(order, *, exclude: Iterable[int] = ()) -> list[int]:
     """Ответственный менеджер заказа; если его нет — все действующие менеджеры."""
-    from bot.storage import store
-
-    owner = store.order_claimed_by(order.id)
-    manager_ids = {owner} if owner else set(settings.manager_ids())
+    manager_ids = (
+        {order.manager_telegram_id}
+        if order.manager_telegram_id
+        else set(settings.manager_ids())
+    )
     return _clean_recipients(
         manager_ids, exclude={order.customer_telegram_id, *exclude}
     )
+
+
+def queue_manager_event(
+    app,
+    *,
+    key: str,
+    text: str,
+    file_id: str | None = None,
+    content_kind: str = "text",
+    keyboard: str = "open",
+) -> dict:
+    """Сохранить событие до успешной доставки всем актуальным получателям."""
+    from bot.storage import store, utc_now_iso
+
+    existing = next(
+        (row for row in store.manager_notifications if row.get("key") == key),
+        None,
+    )
+    if existing:
+        return existing
+    row = {
+        "id": uuid4().hex,
+        "key": key,
+        "application_id": app.id,
+        "text": text,
+        "file_id": file_id,
+        "content_kind": content_kind,
+        "keyboard": keyboard,
+        "sent_to": [],
+        "created_at": utc_now_iso(),
+    }
+    store.manager_notifications.append(row)
+    store.save()
+    return row
+
+
+def _event_keyboard(event: dict, app):
+    if event.get("keyboard") == "payment_review":
+        from bot.keyboards import manager_payment_review_kb
+
+        return manager_payment_review_kb(
+            app.id, app.payment_receipt_version if app.payment_stages else ""
+        )
+    from bot.keyboards import manager_open_kb
+
+    return manager_open_kb(app.id)
+
+
+async def flush_manager_events(
+    bot, *, application_id: str | None = None
+) -> None:
+    """Дослать сохранённые события; получатели пересчитываются по текущей заявке."""
+    global _notification_lock
+    from bot.storage import store
+
+    if _notification_lock is None:
+        _notification_lock = asyncio.Lock()
+    async with _notification_lock:
+        changed = False
+        from bot.telegram_pace import pace_telegram_api
+
+        for event in list(store.manager_notifications):
+            if application_id and event.get("application_id") != application_id:
+                continue
+            app = store.applications.get(event.get("application_id") or "")
+            if not app or app.status in store._TERMINAL_APP_STATUSES:
+                store.manager_notifications.remove(event)
+                changed = True
+                continue
+            recipients = manager_recipients_for_application(app)
+            if not recipients:
+                continue
+            sent_to = set(event.get("sent_to") or [])
+            pending = [mid for mid in recipients if mid not in sent_to]
+            for manager_id in pending:
+                try:
+                    await pace_telegram_api()
+                    event_keyboard = _event_keyboard(event, app)
+                    file_id = event.get("file_id")
+                    if file_id:
+                        caption = (event.get("text") or "").strip()[:1024] or None
+                        if event.get("content_kind") == "photo":
+                            await bot.send_photo(
+                                manager_id,
+                                file_id,
+                                caption=caption,
+                                reply_markup=event_keyboard,
+                            )
+                        else:
+                            await bot.send_document(
+                                manager_id,
+                                file_id,
+                                caption=caption,
+                                reply_markup=event_keyboard,
+                            )
+                    else:
+                        await bot.send_message(
+                            manager_id,
+                            event.get("text") or "",
+                            reply_markup=event_keyboard,
+                        )
+                except Exception:
+                    log.exception(
+                        "manager event delivery failed key=%s manager=%s",
+                        event.get("key"),
+                        manager_id,
+                    )
+                    continue
+                sent_to.add(manager_id)
+                event["sent_to"] = sorted(sent_to)
+                changed = True
+                store.save()
+            if all(mid in sent_to for mid in recipients):
+                store.manager_notifications.remove(event)
+                changed = True
+        if changed:
+            store.save()

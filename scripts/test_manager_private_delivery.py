@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 import tempfile
 from pathlib import Path
@@ -16,26 +17,36 @@ import bot.application_attachments as application_attachments  # noqa: E402
 import bot.customer_messaging as customer_messaging  # noqa: E402
 import bot.storage as storage  # noqa: E402
 from bot.config import settings  # noqa: E402
-from bot.manager_delivery import manager_recipients_for_application  # noqa: E402
+from bot.manager_delivery import (  # noqa: E402
+    flush_manager_events,
+    manager_recipients_for_application,
+)
 from bot.payment_receipt_delivery import send_payment_receipt_to_managers  # noqa: E402
 from bot.storage import ApplicationDraft  # noqa: E402
 
 
 class FakeBot:
-    def __init__(self) -> None:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
         self.messages: list[tuple[int, str, dict]] = []
         self.documents: list[tuple[int, str, dict]] = []
         self.photos: list[tuple[int, str, dict]] = []
 
     async def send_message(self, chat_id: int, text: str, **kwargs):
+        if self.fail:
+            raise RuntimeError("temporary failure")
         self.messages.append((chat_id, text, kwargs))
         return SimpleNamespace(message_id=len(self.messages))
 
     async def send_document(self, chat_id: int, document: str, **kwargs):
+        if self.fail:
+            raise RuntimeError("temporary failure")
         self.documents.append((chat_id, document, kwargs))
         return SimpleNamespace(message_id=len(self.documents))
 
     async def send_photo(self, chat_id: int, photo: str, **kwargs):
+        if self.fail:
+            raise RuntimeError("temporary failure")
         self.photos.append((chat_id, photo, kwargs))
         return SimpleNamespace(message_id=len(self.photos))
 
@@ -51,6 +62,7 @@ def submitted_app(st, customer_id: int, topic: str):
 
 
 async def main() -> None:
+    logging.disable(logging.CRITICAL)
     old_manager_ids = settings.manager_telegram_ids
     old_developer_ids = settings.developer_telegram_ids
     old_bot_token = settings.bot_token
@@ -125,6 +137,26 @@ async def main() -> None:
                 },
             )
             assert [row[0] for row in receptions.documents] == [2]
+
+            # Временная ошибка: событие остаётся в очереди, а после назначения
+            # менеджера повторяется только ответственному.
+            retry_app = submitted_app(st, 1, "Очередь уведомлений")
+            failed_bot = FakeBot(fail=True)
+            ok, _ = await customer_messaging.deliver_customer_message(
+                failed_bot,
+                user_id=1,
+                role="customer",
+                application_id=retry_app.id,
+                text="Повторить доставку",
+            )
+            assert ok
+            assert len(st.manager_notifications) == 1
+            assert not failed_bot.messages
+            assert st.claim_application(retry_app.id, 2)[0]
+            retry_bot = FakeBot()
+            await flush_manager_events(retry_bot, application_id=retry_app.id)
+            assert [row[0] for row in retry_bot.messages] == [2]
+            assert not st.manager_notifications
 
             assert not hasattr(st, "find_by_forum_thread")
             assert not hasattr(st, "forum_should_close")

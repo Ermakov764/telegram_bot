@@ -66,6 +66,7 @@ def apply_payload_to_store(st: object, raw: dict, *, source: str = "postgresql")
             clean = {k: v for k, v in t.items() if k in fields}
             st.work_tasks[t["id"]] = WorkTask(**clean)
         st.manager_inbox = raw.get("manager_inbox", [])
+        st.manager_notifications = list(raw.get("manager_notifications") or [])
         st.customer_inbox = {int(k): v for k, v in raw.get("customer_inbox", {}).items()}
         st.customer_active_dialog = {int(k): v for k, v in (raw.get("customer_active_dialog") or {}).items()}
         st.customer_chat_panel = {k: int(v) for k, v in (raw.get("customer_chat_panel") or {}).items()}

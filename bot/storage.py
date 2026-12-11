@@ -157,6 +157,7 @@ class MemoryStore:
         self.orders: dict[str, OrderDraft] = {}
         self.work_tasks: dict[str, WorkTask] = {}
         self.manager_inbox: list[dict[str, Any]] = []
+        self.manager_notifications: list[dict[str, Any]] = []
         self.customer_inbox: dict[int, list[dict[str, Any]]] = {}
         self.customer_active_dialog: dict[int, str] = {}
         self.customer_chat_panel: dict[str, int] = {}
@@ -251,6 +252,7 @@ class MemoryStore:
                 clean = {k: v for k, v in t.items() if k in fields}
                 self.work_tasks[t["id"]] = WorkTask(**clean)
             self.manager_inbox = raw.get("manager_inbox", [])
+            self.manager_notifications = list(raw.get("manager_notifications") or [])
             self.customer_inbox = {
                 int(k): v for k, v in raw.get("customer_inbox", {}).items()
             }
@@ -500,6 +502,7 @@ class MemoryStore:
             "orders": [asdict(o) for o in self.orders.values()],
             "work_tasks": [asdict(t) for t in self.work_tasks.values()],
             "manager_inbox": self.manager_inbox,
+            "manager_notifications": self.manager_notifications,
             "customer_inbox": {str(k): v for k, v in self.customer_inbox.items()},
             "customer_active_dialog": {
                 str(k): v for k, v in self.customer_active_dialog.items()

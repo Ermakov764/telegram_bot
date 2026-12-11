@@ -9,9 +9,7 @@ from bot.config import settings
 from bot.customer_limits import attachment_too_large
 from bot.customer_messaging import telegram_message_payload
 from bot.formatting import escape_html
-from bot.keyboards import manager_open_kb
 from bot.storage import ApplicationDraft, store, utc_now_iso
-from bot.telegram_pace import pace_telegram_api
 
 def draft_attachments_limit() -> int:
     return max(1, settings.application_max_draft_attachments)
@@ -173,32 +171,21 @@ async def commit_and_forward_draft_files(bot: Bot, app: ApplicationDraft) -> Non
             }
         )
     store.save()
-    from bot.manager_delivery import manager_recipients_for_application
+    from bot.manager_delivery import flush_manager_events, queue_manager_event
 
-    for att in app.draft_attachments:
+    for index, att in enumerate(app.draft_attachments, start=1):
         fid = att.get("file_id")
         if not fid:
             continue
         name = att.get("name", "файл")
         cap = f"📎 <b>К заявке</b>{app_line}\n{escape_html(name)}"
         kind = att.get("kind", "file")
-        for mid in manager_recipients_for_application(app):
-            try:
-                await pace_telegram_api()
-                if kind == "photo":
-                    await bot.send_photo(
-                        mid,
-                        fid,
-                        caption=cap,
-                        reply_markup=manager_open_kb(app.id),
-                    )
-                else:
-                    await bot.send_document(
-                        mid,
-                        fid,
-                        caption=cap,
-                        reply_markup=manager_open_kb(app.id),
-                    )
-            except Exception:
-                pass
+        queue_manager_event(
+            app,
+            key=f"draft:{app.id}:{index}:{fid}",
+            text=cap,
+            file_id=fid,
+            content_kind=kind,
+        )
+    await flush_manager_events(bot, application_id=app.id)
 
