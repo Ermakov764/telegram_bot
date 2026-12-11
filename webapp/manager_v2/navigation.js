@@ -196,42 +196,9 @@
   }
 
   let ux29DesktopBoardReq = 0;
-  let ux29PaintedBoardKey = "";
-  let ux29BoardInFlightKey = "";
-
-  function ux29BoardQueryKey() {
-    return JSON.stringify([
-      page,
-      filter,
-      search,
-      boardSort || "priority",
-      boardPageSize(),
-      compactBoard,
-      boardStages().map((x) => [x.id, laneOffsets[page + "|" + x.id] || 0]),
-    ]);
-  }
-
-  function ux29PaintBoardFromRows() {
-    const scroll = $("boardScroll");
-    const left = scroll?.scrollLeft || 0;
-    const top = scroll?.scrollTop || 0;
-    ux29OldBoard();
-    ux29PaintedBoardKey = ux29BoardQueryKey();
-    const next = $("boardScroll");
-    if (!next) return;
-    next.scrollLeft = left;
-    next.scrollTop = top;
-  }
-
   async function ux29DesktopBoard() {
     if (!ux29ServerReady()) return ux29OldBoard();
-    const queryKey = ux29BoardQueryKey();
-    // Selection and server snapshots update cards in place. Re-fetching every
-    // lane here made each click look like a full board reload.
-    if (queryKey === ux29PaintedBoardKey) return ux29PaintBoardFromRows();
-    if (queryKey === ux29BoardInFlightKey) return;
     const reqId = ++ux29DesktopBoardReq;
-    ux29BoardInFlightKey = queryKey;
     if (page === "tasks") {
       $("filters").innerHTML = [
         ["all", "Все"],
@@ -317,7 +284,6 @@
         .join("")}</div><p class="board-help">Карточка открывает детали. Перетаскивание на следующий этап открывает подтверждение действия.</p>${boardControls(
         lanes.reduce((n, l) => n + (l.data.total || 0), 0),
       )}<div class="board-scroll ${compactBoard ? "compact-board" : ""}" id="boardScroll">${laneHtml}</div>`;
-      ux29PaintedBoardKey = ux29BoardQueryKey();
       const scroll = $("boardScroll");
       const lane = $("lane-" + f);
       if (scroll && lane)
@@ -370,8 +336,6 @@
     } catch {
       if (reqId !== ux29DesktopBoardReq) return;
       ux29OldBoard();
-    } finally {
-      if (ux29BoardInFlightKey === queryKey) ux29BoardInFlightKey = "";
     }
   }
 
