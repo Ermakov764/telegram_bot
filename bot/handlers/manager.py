@@ -15,16 +15,7 @@ from bot.keyboards import (
     manager_chat_room_kb,
     manager_payment_decided_kb,
 )
-from bot.forum_topics import (
-    delete_forum_topic,
-    forum_topic_linked,
-    notify_inbox_application_claimed,
-    on_application_terminal,
-    open_forum_topic,
-    post_application_opened,
-    send_to_forum,
-    topic_is_open,
-)
+from bot.customer_notify import notify_customer_application_terminal
 from bot.manager_chat import deliver_to_customer, send_full_history
 from bot.states import ManagerAdminMessage, ManagerChatRoom, ManagerQuote, ManagerReply
 from bot.storage import store, utc_now_iso
@@ -398,12 +389,6 @@ async def claim_application_cb(callback: CallbackQuery) -> None:
         else:
             await callback.answer("Не удалось взять", show_alert=True)
         return
-    try:
-        await notify_inbox_application_claimed(
-            callback.bot, app, callback.from_user.id
-        )
-    except Exception:
-        log.exception("notify inbox claimed app=%s", app.id[:8])
     await callback.answer("Взято в работу")
     await callback.message.answer(  # type: ignore[union-attr]
         application_screen(app.id, mode="view"),
@@ -443,57 +428,6 @@ async def enter_chat(callback: CallbackQuery, state: FSMContext) -> None:
     )  # type: ignore[arg-type]
 
 
-@router.callback_query(F.data.startswith("mgr:topic:"))
-async def open_forum_topic_cb(callback: CallbackQuery) -> None:
-    if not _is_manager(callback.from_user.id):
-        await callback.answer("Только менеджер", show_alert=True)
-        return
-    prefix = callback.data.split(":", 2)[2]
-    app = store.find_by_id_prefix(prefix)
-    if not app:
-        await callback.answer("Не найдено", show_alert=True)
-        return
-    ok, tip = store.manager_may_act_on_application(
-        app.id, callback.from_user.id
-    )
-    if not ok:
-        await callback.answer(tip, show_alert=True)
-        return
-    if forum_topic_linked(app) and app.forum_topic_closed:
-        await callback.answer(
-            "Тема закрыта. Удалить — «🗑 Удалить тему»; "
-            "в группе можно «Возобновить» вручную.",
-            show_alert=True,
-        )
-        return
-    had_topic = topic_is_open(app)
-    ok = await open_forum_topic(callback.bot, app)
-    if not ok or not topic_is_open(app):
-        await callback.answer(
-            "Не удалось создать тему. Проверьте MANAGER_FORUM_CHAT_ID и права бота.",
-            show_alert=True,
-        )
-        return
-    if not had_topic:
-        await post_application_opened(callback.bot, app)
-        for row in store.conversation_for_application(app.id, limit=8):
-            who = "Клиент" if row.get("who") == "client" else "Менеджер"
-            await send_to_forum(
-                callback.bot,
-                app,
-                f"<i>↩ {who}</i>: {escape_html((row.get('text') or '')[:500])}",
-            )
-        await callback.answer("Тема создана")
-    else:
-        await callback.answer("Тема уже открыта")
-    await callback.message.answer(  # type: ignore[union-attr]
-        application_screen(app.id),
-        reply_markup=manager_app_kb(
-            app.id, in_chat=False, manager_id=callback.from_user.id
-        ),
-    )
-
-
 async def _terminalize_from_callback(
     callback: CallbackQuery,
     state: FSMContext,
@@ -516,25 +450,21 @@ async def _terminalize_from_callback(
     if not updated:
         await callback.answer(err or "Ошибка", show_alert=True)
         return
-    try:
-        await on_application_terminal(
-            callback.bot, updated, manager_id=callback.from_user.id
-        )
-    except Exception:
-        log.exception("terminal app forum/inbox app=%s", app.id[:8])
+    await notify_customer_application_terminal(
+        callback.bot, updated, manager_id=callback.from_user.id
+    )
     await state.clear()
     if terminal_status == "closed":
         answer = "Заявка завершена"
         body = (
             f"✅ Заявка <code>{updated.id[:8]}</code> выполнена и закрыта.\n"
-            f"<i>Тема в группе: префикс «закрыта ·». "
-            f"Удалить из списка — «🗑 Удалить тему» в карточке.</i>"
+            f"<i>У заказчика — в списке «Закрытые».</i>"
         )
     else:
         answer = "Отказ оформлен"
         body = (
             f"🚫 Заявка <code>{updated.id[:8]}</code> отменена (отказ).\n"
-            f"<i>Тема в группе закрыта; у заказчика — в «Закрытые».</i>"
+            f"<i>У заказчика — в списке «Закрытые».</i>"
         )
     await callback.answer(answer)
     await callback.message.answer(  # type: ignore[union-attr]
@@ -581,65 +511,6 @@ async def close_application_legacy_cb(callback: CallbackQuery, state: FSMContext
             "«Завершить» — в работе; «Отказ» — ждёт цену или оплату.",
             show_alert=True,
         )
-
-
-@router.callback_query(F.data.startswith("mgr:delforum:"))
-async def delete_forum_topic_confirm(callback: CallbackQuery) -> None:
-    if not _is_manager(callback.from_user.id):
-        await callback.answer("Только менеджер", show_alert=True)
-        return
-    data = callback.data or ""
-    if data.startswith("mgr:delforum:ok:"):
-        prefix = data.split(":", 3)[3]
-        app = store.find_by_id_prefix(prefix)
-        if not app or not forum_topic_linked(app):
-            await callback.answer("Тема не найдена", show_alert=True)
-            return
-        ok, err = await delete_forum_topic(callback.bot, app)
-        if not ok:
-            await callback.answer(err or "Не удалось удалить", show_alert=True)
-            return
-        await callback.answer("Тема удалена из группы")
-        await callback.message.edit_text(  # type: ignore[union-attr]
-            f"🗑 Тема заявки <code>{app.id[:8]}</code> удалена в Telegram.\n"
-            f"<i>Переписка в боте: «📜 История» / журнал в store.</i>",
-            reply_markup=manager_app_kb(
-                app.id,
-                in_chat=False,
-                manager_id=callback.from_user.id,
-            ),
-        )
-        return
-    if data.startswith("mgr:delforum:no:"):
-        await callback.answer("Отменено")
-        return
-    prefix = data.removeprefix("mgr:delforum:")
-    app = store.find_by_id_prefix(prefix)
-    if not app or not forum_topic_linked(app):
-        await callback.answer("Нет привязанной темы", show_alert=True)
-        return
-    await callback.answer()
-    p = app.id[:8]
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="Да, удалить тему",
-                    callback_data=f"mgr:delforum:ok:{p}",
-                ),
-                InlineKeyboardButton(
-                    text="Отмена",
-                    callback_data=f"mgr:delforum:no:{p}",
-                ),
-            ]
-        ]
-    )
-    await callback.message.answer(  # type: ignore[union-attr]
-        f"🗑 <b>Удалить тему</b> <code>{p}</code> в супергруппе?\n\n"
-        f"В Telegram <b>история темы станет недоступна</b> (сообщения в списке тем пропадут).\n"
-        f"В боте останется журнал: кнопка <b>«📜 История»</b> и <code>store.json</code>.",
-        reply_markup=kb,
-    )
 
 
 @router.callback_query(F.data.startswith("mgr:history:"))
@@ -1056,11 +927,6 @@ async def quote_requisites(message: Message, state: FSMContext) -> None:
         kind="quote",
         hint=(f"Платёж 1 из 3: {app.amount_due()} ₽ · всего {price} ₽" if app.payment_stages else text.split("\n", 1)[-1].strip()[:120]),
         manager_id=message.from_user.id,  # type: ignore[union-attr]
-    )
-    await send_to_forum(
-        message.bot,
-        app,
-        f"💰 <b>Цена {price} ₽</b> · статус: {status_label(app.status)}",
     )
     return_to_chat = data.get("return_to_chat")
     await state.clear()

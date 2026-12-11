@@ -110,10 +110,10 @@
 | Целевые данные | **PostgreSQL 15+**, SQLAlchemy 2, Alembic | Деньги — integer копейки |
 | Очереди (целевой) | Redis, Celery | Таймеры, outbox уведомлений |
 | Файлы (целевой) | S3/MinIO, presigned URL | Хранение 90 суток от upload |
-| Конфиг бота | `.env` | `BOT_TOKEN`, `MANAGER_TELEGRAM_IDS`, `MANAGER_FORUM_CHAT_ID` (опционально) |
+| Конфиг бота | `.env` | `BOT_TOKEN`, `MANAGER_TELEGRAM_IDS`, `WEBAPP_PUBLIC_URL` |
 | Прототип | JSON-файл `data/store.json` | Атомарное сохранение при изменениях |
 
-**Опционально:** Mini App менеджера (HTTPS) — не обязателен, если есть Forum Topics.
+**Mini App менеджера** — основное рабочее место; бот доставляет личные уведомления и сообщения заказчику.
 
 ---
 
@@ -124,7 +124,7 @@
 - **`handlers/`** — тонкие: проверка роли, разбор callback, вызов домена, ответ Telegram.
 - **`storage` / сервисы** — статусы, `work_tasks`, переписка, claim; в прототипе — `MemoryStore`, в проде — HTTP-клиент к API.
 - **`ui_compact` / `keyboards` / `customer_dialogue`** — тексты экранов и inline-кнопки, без бизнес-логики.
-- **`forum_topics`** — зеркалирование в супергруппу с Topics.
+- **`manager_delivery`** — выбор получателей личных уведомлений: ответственный менеджер или все действующие менеджеры для свободной заявки.
 - **`customer_notify`** — одна плашка «📬» на заявку (edit, не спам).
 
 ### 3.2. Идентификация и роли
@@ -180,12 +180,13 @@
 - Reply-меню: «🔴 Мои заявки (N)» через `customer_unread_total`.
 - **Прочитано:** при открытии карточки, переписки, и при осмысленных действиях (см. нюансы ниже) — `mark_customer_read` + обновление badge.
 
-### 3.8. Forum Topics (рекомендуемый режим менеджеров)
+### 3.8. Уведомления менеджерам
 
-- Супергруппа с темами: **«Общее»** — краткая карточка новой заявки; **тема на заявку** — файлы и переписка.
-- Ответ менеджера в теме → доставка в ЛС заказчика + запись в `manager_inbox` / `conversation_for_application`.
-- У бота в группе: Group Privacy **off**, права на темы.
-- Fallback: если форума нет — DM менеджерам из `MANAGER_TELEGRAM_IDS`, чат «в боте».
+- Новая заявка без ответственного → личное сообщение всем действующим менеджерам.
+- Сообщение, файл, чек, результат работы или запрос действия по заявке → ответственному менеджеру.
+- Если ответственного нет → всем действующим менеджерам.
+- Ответ менеджера из панели → доставка заказчику + запись в `manager_inbox` / `conversation_for_application`.
+- Уведомление содержит номер заявки, краткое событие и кнопку открытия нужного экрана.
 
 ### 3.9. Журнал переписки
 
@@ -256,7 +257,7 @@
 | В работе | заявки не terminal, `application_claimed_by == этот менеджер`, бейджи задач |
 | Все активные | все не terminal + черновики (для обзора) |
 
-**Карточка:** claim / «вы ведёте» / «занято»; при открытой `payment_verify` и ведущем менеджере — **「Оплата OK」 / 「Оплата нет」**; чат, история, тема форума, закрытие заявки.
+**Карточка:** claim / «вы ведёте» / «занято»; при открытой `payment_verify` и ведущем менеджере — **「Оплата OK」 / 「Оплата нет」**; чат, история, закрытие заявки.
 
 **Котировка:** FSM ввода суммы в рублях, лог в переписку, уведомление заказчику.
 
@@ -273,7 +274,7 @@
 ```env
 BOT_TOKEN=...
 MANAGER_TELEGRAM_IDS=111,222
-MANAGER_FORUM_CHAT_ID=-100...
+WEBAPP_PUBLIC_URL=https://...
 ```
 
 Запуск: `python -m bot` из venv. Не держать **два** polling на одном токене.
@@ -352,7 +353,7 @@ MANAGER_FORUM_CHAT_ID=-100...
 Минимальные сущности в `store.json` / будущей БД:
 
 - **users/roles** — telegram_id → role
-- **applications** — id, customer_telegram_id, work_type, topic, description, parts_count, status, timestamps, customer_unread_manager, notify message id, forum_thread_id
+- **applications** — id, customer_telegram_id, work_type, topic, description, parts_count, status, timestamps, customer_unread_manager, notify message id
 - **work_tasks** — id, task_type, entity_id, status, claimed_by, preview, timestamps
 - **manager_inbox** — переписка и события
 - **customer_inbox** — доставленные тексты клиенту

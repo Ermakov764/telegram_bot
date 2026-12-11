@@ -225,3 +225,28 @@ async def notify_customer_manager_reply(
     else:
         kb = customer_open_kb(app.id)
     return await _upsert_notify_plaque(bot, app, body, kb)
+
+
+async def notify_customer_application_terminal(
+    bot: Bot,
+    app: ApplicationDraft,
+    *,
+    manager_id: int | None = None,
+) -> None:
+    """Сообщить заказчику о завершении или отмене заявки."""
+    if app.status == "closed":
+        hint = "Заявка выполнена и закрыта. Новый заказ — «Новая заявка»."
+    elif app.status == "cancelled":
+        hint = "Заявка отменена менеджером. Можно оформить новую."
+    else:
+        return
+    try:
+        await notify_customer_manager_reply(
+            bot,
+            app,
+            kind="message",
+            hint=hint,
+            manager_id=manager_id,
+        )
+    except Exception:
+        log.exception("terminal notify customer app=%s", app.id[:8])

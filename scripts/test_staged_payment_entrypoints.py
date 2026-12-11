@@ -81,7 +81,6 @@ async def main():
             patches.enter_context(patch.object(settings, name, value))
         for name in (
             "bot.webapp_manager_actions.notify_customer_manager_reply",
-            "bot.webapp_manager_actions.send_to_forum",
             "bot.payment_reject_followup.after_payment_rejected",
             "bot.executor_offers.notify_pending_offers",
             "bot.payment_receipt_delivery.pace_telegram_api",
@@ -89,7 +88,6 @@ async def main():
             "bot.customer_acceptance.notify_close",
         ):
             patches.enter_context(patch(name, new=AsyncMock()))
-        patches.enter_context(patch("bot.payment_receipt_delivery.forum_enabled", return_value=False))
         bot = SimpleNamespace(send_message=AsyncMock(), send_photo=AsyncMock(), send_document=AsyncMock())
 
         async def with_bot(operation):

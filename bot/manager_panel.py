@@ -290,7 +290,6 @@ def chat_message_rows(st, app, order, catalog: dict[str, dict]) -> dict[str, lis
 
 
 def row_projection(st, app, manager_id, *, admin_view: bool = False):
-    from bot.forum_topics import forum_topic_deep_link
     order = st.order_for_application(app.id)
     assigned = owner(st, app)
     own = assigned == manager_id or admin_view
@@ -341,9 +340,6 @@ def row_projection(st, app, manager_id, *, admin_view: bool = False):
         "conversationId": f"{order.id}:{order.assignment_version}" if order else None,
         "orderStatus": order.status if order else None,
         "executorAcceptanceUnread": bool(order and order.executor_accepted_at and not order.executor_acceptance_seen),
-        "forumEnabled": bool(settings.manager_forum_chat_id),
-        "forumOpened": bool(app.forum_thread_id),
-        "forumLink": forum_topic_deep_link(app) if app.forum_thread_id else None,
         "executorDeadline": local_time(order.deadline_at if order else meta.get("executor_deadline")),
         "files": [catalog[item["id"]]["name"] for item in materials if item["status"] != "deleted"],
         "materialIds": [item["id"] for item in materials],

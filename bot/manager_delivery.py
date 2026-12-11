@@ -1,31 +1,42 @@
-"""Куда слать менеджерам: форум vs личка бота (без дублирования)."""
+"""Адресная доставка событий менеджерам в личные сообщения."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from bot.config import settings
-from bot.forum_topics import forum_enabled
 
 
-def manager_forum_workspace() -> bool:
-    """Основное рабочее место менеджера — супергруппа с темами."""
-    return forum_enabled()
+def _clean_recipients(
+    manager_ids: Iterable[int | None], *, exclude: Iterable[int] = ()
+) -> list[int]:
+    excluded = {int(value) for value in exclude if value is not None}
+    return sorted(
+        {
+            int(value)
+            for value in manager_ids
+            if value is not None and int(value) not in excluded
+        }
+    )
 
 
-def mirror_customer_text_to_manager_dm() -> bool:
-    """Текст клиента в ЛС менеджерам. При форуме — только тема заявки."""
-    return not manager_forum_workspace()
+def manager_recipients_for_application(app, *, exclude: Iterable[int] = ()) -> list[int]:
+    """Ответственный менеджер; для свободной заявки — все действующие менеджеры."""
+    from bot.storage import store
+
+    owner = store.application_claimed_by(app.id)
+    manager_ids = {owner} if owner else set(settings.manager_ids())
+    return _clean_recipients(
+        manager_ids, exclude={app.customer_telegram_id, *exclude}
+    )
 
 
-def mirror_customer_files_to_manager_dm() -> bool:
-    """Файлы клиента в ЛС: по умолчанию только форум; опция CUSTOMER_MIRROR_FILES_TO_MANAGER_DM."""
-    if settings.customer_mirror_files_to_manager_dm:
-        return True
-    return not manager_forum_workspace()
+def manager_recipients_for_order(order, *, exclude: Iterable[int] = ()) -> list[int]:
+    """Ответственный менеджер заказа; если его нет — все действующие менеджеры."""
+    from bot.storage import store
 
-
-def mirror_operational_event_to_manager_dm() -> bool:
-    """
-    События (новая заявка, правка, «я оплатил») в ЛС.
-    При форуме — топик «Общее», без дубля в личку.
-    """
-    return not manager_forum_workspace()
+    owner = store.order_claimed_by(order.id)
+    manager_ids = {owner} if owner else set(settings.manager_ids())
+    return _clean_recipients(
+        manager_ids, exclude={order.customer_telegram_id, *exclude}
+    )

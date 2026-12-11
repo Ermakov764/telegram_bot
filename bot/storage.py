@@ -39,6 +39,7 @@ class ApplicationDraft:
     status: str = "draft"
     customer_number: str = ""
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    # Legacy forum IDs: kept only so old store.json files still load; unused by the product.
     forum_chat_id: int | None = None
     forum_thread_id: int | None = None
     forum_topic_closed: bool = False
@@ -1585,10 +1586,11 @@ class MemoryStore:
         order = self.orders.get(order_id)
         row["assignment_version"] = order.assignment_version if order else 0
         if sender == "executor":
-            from bot.config import settings
             order = self.orders.get(order_id)
-            recipients = {order.manager_telegram_id} if order and order.manager_telegram_id else settings.manager_ids()
-            row["manager_notification_pending"] = list(recipients)
+            if order:
+                from bot.manager_delivery import manager_recipients_for_order
+
+                row["manager_notification_pending"] = manager_recipients_for_order(order)
         if sender == "manager":
             row["executor_read"] = False
             row["executor_notified"] = False
@@ -2413,11 +2415,7 @@ class MemoryStore:
             "claimed_by": self.order_claimed_by(order.id),
             "preview": client_msgs[-1]["text"][:100] if client_msgs else "",
             "sort_at": order.created_at,
-            "has_forum_topic": bool(app and app.forum_thread_id),
         }
-
-    def forum_should_close(self, status: str) -> bool:
-        return status in self._TERMINAL_APP_STATUSES
 
     def customer_orders(self, user_id: int) -> list[OrderDraft]:
         return sorted(
@@ -2534,14 +2532,6 @@ class MemoryStore:
     def find_by_id_prefix(self, prefix: str) -> ApplicationDraft | None:
         for app in self.applications.values():
             if app.id.startswith(prefix):
-                return app
-        return None
-
-    def find_by_forum_thread(self, thread_id: int | None) -> ApplicationDraft | None:
-        if not thread_id:
-            return None
-        for app in self.applications.values():
-            if app.forum_thread_id == thread_id:
                 return app
         return None
 
@@ -2839,7 +2829,6 @@ class MemoryStore:
                             client_msgs[-1]["text"][:100] if client_msgs else ""
                         ),
                         "sort_at": app.created_at,
-                        "has_forum_topic": bool(app.forum_thread_id),
                     }
                 )
         items.sort(key=lambda x: x.get("sort_at") or "", reverse=True)
@@ -2869,7 +2858,6 @@ class MemoryStore:
             "claimed_by": self.application_claimed_by(app.id),
             "preview": client_msgs[-1]["text"][:100] if client_msgs else "",
             "sort_at": app.created_at,
-            "has_forum_topic": bool(app.forum_thread_id),
         }
 
     def orphan_client_messages(self) -> list[dict[str, Any]]:
@@ -2930,7 +2918,6 @@ class MemoryStore:
                     "claimed_by": None,
                     "preview": "",
                     "sort_at": task.updated_at,
-                    "has_forum_topic": bool(app.forum_thread_id),
                 }
                 by_app[app.id] = entry
                 if client_msgs:

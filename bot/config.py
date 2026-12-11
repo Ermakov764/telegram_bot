@@ -24,7 +24,6 @@ class Settings(BaseSettings):
     """Прод: оставьте 0. Только локальная отладка в браузере без Telegram."""
     webapp_production: bool = False
     """1 = строгий режим: HTTPS WEBAPP_PUBLIC_URL, без dev-bypass, суженный CORS."""
-    manager_forum_chat_id: str = ""
 
     # Защита от флуда и Flood control Telegram (исходящие send_*)
     customer_max_attachments_per_album: int = 10
@@ -32,8 +31,6 @@ class Settings(BaseSettings):
     customer_max_sends_per_minute: int = 25
     customer_max_file_mb: int = 20
     customer_api_pace_ms: int = 50
-    # При форуме файлы только в тему; в личку менеджерам — если 1
-    customer_mirror_files_to_manager_dm: bool = False
     """Шаблон реквизитов в панели менеджера (форма оплаты)."""
     payment_requisites_template: str = ""
 
@@ -93,15 +90,5 @@ class Settings(BaseSettings):
         if not self.executor_telegram_ids.strip():
             return self.developer_ids()
         return {int(x.strip()) for x in self.executor_telegram_ids.split(",") if x.strip()} | self.developer_ids()
-
-    def forum_chat_id(self) -> int | None:
-        raw = (self.manager_forum_chat_id or "").strip()
-        if not raw:
-            return None
-        try:
-            return int(raw)
-        except ValueError:
-            return None
-
 
 settings = Settings()

@@ -188,11 +188,6 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
             "\n\nРабочая панель: кнопка <b>📱 Панель</b> (Mini App). "
             "Список заявок, переписка с клиентом, цена."
         )
-    elif role == "manager" and settings.forum_chat_id():
-        extra = (
-            "\n\nЧат с клиентами: <b>супергруппа с темами</b> "
-            "(одна заявка = одна тема). Лучше включить Mini App: WEBAPP_PUBLIC_URL в .env."
-        )
     msg = callback.message
     sent = await msg.answer(  # type: ignore[union-attr]
         "Главное меню." + extra,
@@ -309,7 +304,7 @@ async def cmd_help(message: Message) -> None:
         "/start — меню\n"
         "/help — эта справка\n\n"
         "Документация MVP: `project/Техническая документация/`.\n"
-        "Менеджер: «Новые заявки» / «Заявки в работе» или тема в супергруппе.\n"
+        "Менеджер: «Новые заявки» / «Заявки в работе» или Mini App «📱 Панель».\n"
         "/cancel — отмена ввода.\n"
         "Менеджер в чате: /exit — выйти из переписки по заявке.\n"
         "Заказчик в диалоге по заявке: /exit или «🏁 Выйти из диалога»."

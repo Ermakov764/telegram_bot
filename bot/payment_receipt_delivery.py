@@ -1,4 +1,4 @@
-"""Доставка чека оплаты менеджерам (форум / ЛС)."""
+"""Доставка чека оплаты ответственному менеджеру в личные сообщения."""
 
 from __future__ import annotations
 
@@ -6,10 +6,9 @@ import logging
 
 from aiogram import Bot
 
-from bot.config import settings
 from bot.telegram_pace import pace_telegram_api
 from bot.formatting import escape_html
-from bot.forum_topics import ensure_application_forum_topic, forum_enabled
+from bot.manager_delivery import manager_recipients_for_application
 from bot.keyboards import manager_payment_review_kb
 from bot.file_service_client import ufs_enabled
 from bot.payment_receipt_util import receipt_file_entries
@@ -25,12 +24,9 @@ async def _send_receipt_file(
     receipt: dict,
     caption: str | None,
     reply_markup,
-    thread_id: int | None = None,
 ) -> None:
     await pace_telegram_api()
     kwargs: dict = {}
-    if thread_id is not None:
-        kwargs["message_thread_id"] = thread_id
     if reply_markup is not None:
         kwargs["reply_markup"] = reply_markup
     if caption:
@@ -54,6 +50,9 @@ async def send_payment_receipt_to_managers(bot: Bot, app, receipt: dict) -> None
     files = receipt_file_entries(receipt)
     if not files:
         return
+    recipients = manager_recipients_for_application(app)
+    if not recipients:
+        return
     if _receipt_uses_ufs_only(files):
         text = (
             f"<b>Чек оплаты</b> · <code>{app.id[:8]}</code>\n"
@@ -62,21 +61,7 @@ async def send_payment_receipt_to_managers(bot: Bot, app, receipt: dict) -> None
             f"Откройте заявку — раздел оплаты."
         )
         kb = manager_payment_review_kb(app.id, app.payment_receipt_version if app.payment_stages else "")
-        if forum_enabled() and await ensure_application_forum_topic(bot, app):
-            try:
-                await pace_telegram_api()
-                await bot.send_message(
-                    app.forum_chat_id,
-                    text,
-                    message_thread_id=app.forum_thread_id,
-                    reply_markup=kb,
-                )
-                return
-            except Exception:
-                log.exception("payment receipt ufs notice forum app=%s", app.id[:8])
-        for manager_id in settings.manager_ids():
-            if manager_id == app.customer_telegram_id:
-                continue
+        for manager_id in recipients:
             try:
                 await pace_telegram_api()
                 await bot.send_message(manager_id, text, reply_markup=kb)
@@ -93,28 +78,7 @@ async def send_payment_receipt_to_managers(bot: Bot, app, receipt: dict) -> None
         stage = app.payment_stages[app.current_stage]
         caption += f"\nПлатёж {app.current_stage + 1} из {len(app.payment_stages)}: <b>{stage['amount_rub']} ₽</b>"
     kb = manager_payment_review_kb(app.id, app.payment_receipt_version if app.payment_stages else "")
-    delivered_to_forum = False
-    if forum_enabled() and await ensure_application_forum_topic(bot, app):
-        try:
-            for i, item in enumerate(files):
-                cap = caption if i == 0 else None
-                rm = kb if i == 0 else None
-                await _send_receipt_file(
-                    bot,
-                    chat_id=app.forum_chat_id,
-                    receipt=item,
-                    caption=cap,
-                    reply_markup=rm,
-                    thread_id=app.forum_thread_id,
-                )
-            delivered_to_forum = True
-        except Exception:
-            log.exception("payment receipt forum delivery app=%s", app.id[:8])
-    if delivered_to_forum:
-        return
-    for manager_id in settings.manager_ids():
-        if manager_id == app.customer_telegram_id:
-            continue
+    for manager_id in recipients:
         try:
             for i, item in enumerate(files):
                 cap = caption if i == 0 else None

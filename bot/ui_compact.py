@@ -5,7 +5,6 @@ from __future__ import annotations
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot.formatting import escape_html, short_time, status_label
-from bot.forum_topics import forum_enabled, forum_topic_linked, topic_is_open
 from bot.storage import ApplicationDraft, store
 
 _PREVIEW_LINES = 5
@@ -91,8 +90,6 @@ def _format_application_line(i: int, it: dict, *, show_owner: bool) -> str:
     tag = it["application_id"][:8]
     badges = it.get("badges") or []
     note = "".join(_BADGE_ICON.get(b, "·") for b in badges)
-    if it.get("has_forum_topic"):
-        note += "📂"
     exec_bit = ""
     if show_owner:
         owner = it.get("claimed_by")
@@ -298,35 +295,6 @@ def manager_app_kb(
                 ],
             ]
         )
-    if forum_enabled() and app:
-        if forum_topic_linked(app) and app.forum_topic_closed:
-            rows.append(
-                [
-                    InlineKeyboardButton(
-                        text="📂 Тема закрыта",
-                        callback_data=f"mgr:topic:{p}",
-                    )
-                ]
-            )
-            rows.append(
-                [
-                    InlineKeyboardButton(
-                        text="🗑 Удалить тему",
-                        callback_data=f"mgr:delforum:{p}",
-                    )
-                ]
-            )
-        else:
-            topic_btn = (
-                InlineKeyboardButton(
-                    text="📂 Тема в группе", callback_data=f"mgr:topic:{p}"
-                )
-                if not topic_is_open(app)
-                else InlineKeyboardButton(
-                    text="📂 Тема открыта", callback_data=f"mgr:topic:{p}"
-                )
-            )
-            rows.append([topic_btn])
     quote_btn = (
         [
             InlineKeyboardButton(text="💰 Цена", callback_data=f"mgr:quote:{p}"),

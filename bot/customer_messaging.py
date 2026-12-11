@@ -10,17 +10,8 @@ from bot.customer_limits import attachment_too_large, consume_customer_send_quot
 from bot.telegram_pace import pace_telegram_api
 from bot.customer_dialogue import CLIENT_MESSAGE_SOFT_LIMIT
 from bot.formatting import escape_html
-from bot.forum_topics import (
-    ensure_application_forum_topic,
-    forum_enabled,
-    route_client_message_to_forum,
-    topic_is_open,
-)
 from bot.keyboards import manager_open_kb
-from bot.manager_delivery import (
-    mirror_customer_files_to_manager_dm,
-    mirror_customer_text_to_manager_dm,
-)
+from bot.manager_delivery import manager_recipients_for_application
 from bot.storage import new_conversation_msg_id, store, utc_now_iso
 
 
@@ -39,10 +30,6 @@ def _photo_caption(photo: PhotoSize, *, user_caption: str | None) -> str:
     return f"📎 фото{kb}"
 
 
-def _mirror_files_to_managers() -> bool:
-    return mirror_customer_files_to_manager_dm()
-
-
 async def _forward_attachment(
     bot: Bot,
     *,
@@ -53,36 +40,8 @@ async def _forward_attachment(
     file_id: str,
     content_kind: str,
 ) -> None:
-    sent_to_forum = False
-    if forum_enabled() and topic_is_open(app) and app.forum_chat_id and app.forum_thread_id:
-        try:
-            await pace_telegram_api()
-            if content_kind == "photo":
-                await bot.send_photo(
-                    app.forum_chat_id,
-                    file_id,
-                    message_thread_id=app.forum_thread_id,
-                    caption=escape_html(body[:900]),
-                )
-            else:
-                await bot.send_document(
-                    app.forum_chat_id,
-                    file_id,
-                    message_thread_id=app.forum_thread_id,
-                    caption=escape_html(body[:900]),
-                )
-            sent_to_forum = True
-        except Exception:
-            pass
-
-    should_fallback_to_dm = forum_enabled() and not sent_to_forum
-    if not _mirror_files_to_managers() and not should_fallback_to_dm:
-        return
-
-    for mid in settings.manager_ids():
-        if mid == app.customer_telegram_id:
-            continue
-        cap = f"💬 <b>Клиент</b>{app_line}\n{escape_html(body[:500])}"
+    cap = f"💬 <b>Клиент</b>{app_line}\n{escape_html(body[:500])}"
+    for mid in manager_recipients_for_application(app):
         try:
             await pace_telegram_api()
             if content_kind == "photo":
@@ -189,15 +148,6 @@ async def deliver_customer_message(
     touch_manager_panel_feed()
 
     app_line = f"\nЗаявка {application_id[:8]}: {app.work_type_name} — {app.topic[:50]}"
-    forum_delivered = False
-    if forum_enabled():
-        if file_id:
-            forum_delivered = await ensure_application_forum_topic(bot, app)
-        else:
-            forum_delivered = await route_client_message_to_forum(
-                bot, app, user_id, body[:500]
-            )
-
     if file_id:
         await _forward_attachment(
             bot,
@@ -208,16 +158,8 @@ async def deliver_customer_message(
             file_id=file_id,
             content_kind=kind,
         )
-    elif mirror_customer_text_to_manager_dm() or not forum_delivered:
-        claimed = store.application_claimed_by(application_id)
-        mids = (
-            [claimed]
-            if claimed
-            else [m for m in settings.manager_ids() if m != user_id]
-        )
-        for mid in mids:
-            if mid == user_id:
-                continue
+    else:
+        for mid in manager_recipients_for_application(app, exclude={user_id}):
             try:
                 await pace_telegram_api()
                 await bot.send_message(

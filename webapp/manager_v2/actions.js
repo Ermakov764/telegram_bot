@@ -223,9 +223,6 @@ renderDetail = function () {
   if (row.orderStatus === "awaiting_executor") {
     actions.innerHTML += '<button class="secondary" data-manager-direct="offers.resend">Повторить поиск исполнителя</button>';
   }
-  if (row.forumEnabled) {
-    actions.innerHTML += row.forumLink ? `<a class="secondary" href="${esc(row.forumLink)}" target="_blank" rel="noopener">Открыть тему менеджеров</a>` : '<button class="secondary" data-manager-direct="forum.open">Создать тему менеджеров</button>';
-  }
   if (row.executorAcceptanceUnread) {
     actions.innerHTML += '<button class="secondary" data-manager-direct="acceptance.seen">Исполнитель принял заказ · прочитано</button>';
   }

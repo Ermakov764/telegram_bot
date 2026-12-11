@@ -173,15 +173,7 @@ async def commit_and_forward_draft_files(bot: Bot, app: ApplicationDraft) -> Non
             }
         )
     store.save()
-    from bot.forum_topics import (
-        ensure_application_forum_topic,
-        forum_enabled,
-        topic_is_open,
-    )
-    from bot.manager_delivery import mirror_customer_files_to_manager_dm
-
-    if forum_enabled() and not topic_is_open(app):
-        await ensure_application_forum_topic(bot, app)
+    from bot.manager_delivery import manager_recipients_for_application
 
     for att in app.draft_attachments:
         fid = att.get("file_id")
@@ -190,48 +182,23 @@ async def commit_and_forward_draft_files(bot: Bot, app: ApplicationDraft) -> Non
         name = att.get("name", "файл")
         cap = f"📎 <b>К заявке</b>{app_line}\n{escape_html(name)}"
         kind = att.get("kind", "file")
-        sent_to_forum = False
-        if forum_enabled() and topic_is_open(app):
+        for mid in manager_recipients_for_application(app):
             try:
                 await pace_telegram_api()
                 if kind == "photo":
                     await bot.send_photo(
-                        app.forum_chat_id,
+                        mid,
                         fid,
-                        message_thread_id=app.forum_thread_id,
-                        caption=cap[:900],
+                        caption=cap,
+                        reply_markup=manager_open_kb(app.id),
                     )
                 else:
                     await bot.send_document(
-                        app.forum_chat_id,
+                        mid,
                         fid,
-                        message_thread_id=app.forum_thread_id,
-                        caption=cap[:900],
+                        caption=cap,
+                        reply_markup=manager_open_kb(app.id),
                     )
-                sent_to_forum = True
             except Exception:
                 pass
-        should_fallback_to_dm = forum_enabled() and not sent_to_forum
-        if mirror_customer_files_to_manager_dm() or should_fallback_to_dm:
-            for mid in settings.manager_ids():
-                if mid == app.customer_telegram_id:
-                    continue
-                try:
-                    await pace_telegram_api()
-                    if kind == "photo":
-                        await bot.send_photo(
-                            mid,
-                            fid,
-                            caption=cap,
-                            reply_markup=manager_open_kb(app.id),
-                        )
-                    else:
-                        await bot.send_document(
-                            mid,
-                            fid,
-                            caption=cap,
-                            reply_markup=manager_open_kb(app.id),
-                        )
-                except Exception:
-                    pass
 

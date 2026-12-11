@@ -212,11 +212,6 @@ async def offers_resend(st, app, user, payload):
         pass
 
 
-async def forum_open(st, app, user, payload):
-    from bot.webapp_api import post_forum_open
-    await post_forum_open(app.id, user)
-
-
 async def acceptance_seen(st, app, user, payload):
     from bot.webapp_api import acknowledge_executor_acceptance
     order = order_for(st, app)
@@ -227,6 +222,5 @@ COMMANDS.update({
     "order.deadline": order_deadline,
     "order.resume": order_resume,
     "offers.resend": offers_resend,
-    "forum.open": forum_open,
     "acceptance.seen": acceptance_seen,
 })

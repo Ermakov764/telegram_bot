@@ -2598,11 +2598,6 @@ function renderAppDetails(app) {
     <div class="copy-row">
       <button type="button" class="link-btn" data-copy="${escapeHtml(fullId)}">ID</button>
       <button type="button" class="link-btn" data-copy="${app.customer_telegram_id ?? ""}">Клиент</button>
-      ${
-        app.forum_link
-          ? `<button type="button" class="link-btn" data-copy="${escapeHtml(app.forum_link)}">Тема</button>`
-          : ""
-      }
     </div>
   `;
   appDetailsBody.querySelectorAll("[data-copy]").forEach((b) => {

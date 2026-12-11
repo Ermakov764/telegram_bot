@@ -9,14 +9,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot.config import settings
 from bot.customer_edit import customer_edit_menu_kb, customer_edit_menu_text
 from bot.customer_notify import dismiss_customer_notify
-from bot.forum_topics import (
-    ensure_application_forum_topic,
-    forum_enabled,
-    forum_inbox_new_application,
-    post_application_edited,
-    post_inbox_notification,
-)
-from bot.manager_delivery import mirror_operational_event_to_manager_dm
+from bot.manager_delivery import manager_recipients_for_application
 from bot.customer_chat import customer_chat_screen
 from bot.application_attachments import (
     commit_and_forward_draft_files,
@@ -191,12 +184,7 @@ def _editable_app(prefix: str, user_id: int):
 
 async def _notify_managers_application_edited(bot, app, note: str) -> None:
     store.touch_application_after_customer_edit(app.id, note=note)
-    await post_application_edited(bot, app, note)
-    if not mirror_operational_event_to_manager_dm():
-        return
-    for mid in settings.manager_ids():
-        if mid == app.customer_telegram_id:
-            continue
+    for mid in manager_recipients_for_application(app):
         try:
             await bot.send_message(
                 mid,
@@ -801,8 +789,6 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
     await purge_draft_flow_messages(callback.bot, chat_id, state)
     await state.clear()
 
-    if forum_enabled():
-        await ensure_application_forum_topic(callback.bot, app)
     await commit_and_forward_draft_files(callback.bot, app)
     mats = draft_attachments_summary(app)
     n_att = len(app.draft_attachments)
@@ -831,23 +817,18 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
         success_text,
         reply_markup=submit_success_kb(app.id),
     )
-    if forum_enabled():
-        await forum_inbox_new_application(callback.bot, app)
-    elif mirror_operational_event_to_manager_dm():
-        for mid in settings.manager_ids():
-            if mid == app.customer_telegram_id:
-                continue
-            try:
-                await callback.bot.send_message(
-                    mid,
-                    f"<b>Новая заявка</b> <code>{app.id[:8]}</code>\n"
-                    f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:80])}\n"
-                    f"Заказчик tg:<code>{app.customer_telegram_id}</code>\n"
-                    f"Вложений: {len(app.draft_attachments)}",
-                    reply_markup=manager_open_kb(app.id),
-                )
-            except Exception:
-                pass
+    for mid in manager_recipients_for_application(app):
+        try:
+            await callback.bot.send_message(
+                mid,
+                f"<b>Новая заявка</b> <code>{app.id[:8]}</code>\n"
+                f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:80])}\n"
+                f"Заказчик tg:<code>{app.customer_telegram_id}</code>\n"
+                f"Вложений: {len(app.draft_attachments)}",
+                reply_markup=manager_open_kb(app.id),
+            )
+        except Exception:
+            pass
 
 
 @router.callback_query(F.data == "app:resume_draft")

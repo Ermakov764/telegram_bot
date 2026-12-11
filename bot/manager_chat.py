@@ -103,11 +103,8 @@ async def deliver_to_customer(
     customer_id: int,
     manager_id: int,
     text: str,
-    mirror_forum: bool = True,
     reply_to_msg_id: str | None = None,
 ) -> tuple[bool, bool]:
-    from bot.forum_topics import post_manager_mirror
-
     out_msg_id = store.log_manager_out(
         application_id,
         text,
@@ -127,8 +124,6 @@ async def deliver_to_customer(
     store.push_customer_message(customer_id, text, kind="manager", application_id=application_id)
     store.complete_tasks(application_id, task_types={"customer_message"})
     app = store.applications.get(application_id)
-    if mirror_forum and app:
-        await post_manager_mirror(bot, app, manager_id, text)
     if not app:
         return False, False
     from bot.customer_notify import notify_customer_manager_reply
@@ -197,12 +192,10 @@ async def deliver_attachment_to_customer(
     filename: str,
     mime: str,
     caption: str = "",
-    mirror_forum: bool = True,
     push_inbox: bool = True,
     notify_customer: bool = True,
     reply_to_msg_id: str | None = None,
 ) -> tuple[bool, bool]:
-    from bot.forum_topics import post_manager_mirror, topic_is_open
     from bot.customer_notify import notify_customer_manager_reply
 
     from bot.storage import store
@@ -276,37 +269,6 @@ async def deliver_attachment_to_customer(
         )
     store.complete_tasks(application_id, task_types={"customer_message"})
     app = store.applications.get(application_id)
-    if mirror_forum and app and topic_is_open(app):
-        if app.forum_chat_id and app.forum_thread_id:
-            try:
-                if is_photo:
-                    await bot.send_photo(
-                        app.forum_chat_id,
-                        file_id,
-                        message_thread_id=app.forum_thread_id,
-                        caption=escape_html(log_text[:900]),
-                    )
-                elif is_video:
-                    await bot.send_video(
-                        app.forum_chat_id,
-                        file_id,
-                        message_thread_id=app.forum_thread_id,
-                        caption=escape_html(log_text[:900]),
-                    )
-                else:
-                    await bot.send_document(
-                        app.forum_chat_id,
-                        file_id,
-                        message_thread_id=app.forum_thread_id,
-                        caption=escape_html(log_text[:900]),
-                    )
-            except Exception:
-                await post_manager_mirror(bot, app, manager_id, log_text)
-        else:
-            await post_manager_mirror(bot, app, manager_id, log_text)
-    elif mirror_forum and app:
-        await post_manager_mirror(bot, app, manager_id, log_text)
-
     if not app:
         return True, False
     if not notify_customer:
@@ -315,42 +277,6 @@ async def deliver_attachment_to_customer(
         bot, app, kind="message", manager_id=manager_id
     )
     return True, pushed
-
-
-async def _mirror_media_group_to_forum(
-    bot,
-    app,
-    manager_id: int,
-    sent_msgs: list[Message],
-    *,
-    caption_html: str | None,
-) -> None:
-    from bot.forum_topics import post_manager_mirror, topic_is_open
-
-    if not topic_is_open(app) or not app.forum_chat_id or not app.forum_thread_id:
-        if caption_html:
-            await post_manager_mirror(bot, app, manager_id, caption_html)
-        return
-    media: list[InputMediaPhoto | InputMediaDocument | InputMediaVideo] = []
-    for msg in sent_msgs:
-        if msg.photo:
-            media.append(InputMediaPhoto(media=msg.photo[-1].file_id))
-        elif msg.video:
-            media.append(InputMediaVideo(media=msg.video.file_id))
-        elif msg.document:
-            media.append(InputMediaDocument(media=msg.document.file_id))
-    if not media:
-        return
-    if caption_html:
-        media[0].caption = caption_html
-    try:
-        await bot.send_media_group(
-            app.forum_chat_id,
-            media=media,
-            message_thread_id=app.forum_thread_id,
-        )
-    except Exception:
-        await post_manager_mirror(bot, app, manager_id, caption_html or "📎 Файлы")
 
 
 def _file_id_from_message(msg: Message) -> tuple[str | None, str, str]:
@@ -375,10 +301,8 @@ async def deliver_attachments_batch(
     items: list[tuple[bytes, str, str]],
     caption: str = "",
     group: bool = True,
-    mirror_forum: bool = True,
     reply_to_msg_id: str | None = None,
 ) -> tuple[bool, bool]:
-    from bot.forum_topics import topic_is_open
     from bot.customer_notify import notify_customer_manager_reply
 
     from bot.storage import store
@@ -399,7 +323,6 @@ async def deliver_attachments_batch(
             filename=name,
             mime=mime,
             caption=cap,
-            mirror_forum=mirror_forum,
             reply_to_msg_id=reply_to_msg_id,
         )
 
@@ -416,7 +339,6 @@ async def deliver_attachments_batch(
                 filename=name,
                 mime=mime,
                 caption=cap if i == 0 else "",
-                mirror_forum=False,
                 push_inbox=False,
                 notify_customer=i == last,
                 reply_to_msg_id=reply_to_msg_id if i == 0 else None,
@@ -515,12 +437,6 @@ async def deliver_attachments_batch(
     )
     store.complete_tasks(application_id, task_types={"customer_message"})
     app = store.applications.get(application_id)
-
-    if mirror_forum and app and topic_is_open(app):
-        cap_html = escape_html(cap[:900]) if cap else None
-        await _mirror_media_group_to_forum(
-            bot, app, manager_id, sent_msgs, caption_html=cap_html
-        )
 
     if not app:
         return True, False

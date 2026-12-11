@@ -351,7 +351,6 @@ async def message_send(st, app, user, payload):
                 customer_id=app.customer_telegram_id,
                 manager_id=user.telegram_id,
                 text=text,
-                mirror_forum=bool(settings.forum_chat_id()),
                 reply_to_msg_id=reply_to,
             )
             require(ok, "Не удалось отправить сообщение заказчику", 502)

@@ -26,7 +26,6 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from bot.config import settings
 from bot.application_status import application_status_key, application_status_label
 from bot.formatting import order_status_label, status_label
-from bot.forum_topics import forum_enabled, forum_topic_deep_link, topic_is_open
 from bot.manager_chat import (
     deliver_attachment_to_customer,
     deliver_attachments_batch,
@@ -73,7 +72,6 @@ from bot.webapp_manager_actions import (
     complete_application as action_complete,
     complete_order as action_complete_order,
     confirm_payment as action_confirm_payment,
-    ensure_forum_topic as action_ensure_forum,
     refuse_application as action_refuse,
     refuse_order as action_refuse_order,
     reject_payment as action_reject_payment,
@@ -692,7 +690,6 @@ def _app_item(
         "can_claim": claimed is None and bool(open_tasks),
         "can_act": can_act,
         "act_tip": act_tip,
-        "has_forum_topic": bool(entry.get("has_forum_topic") or a.forum_thread_id),
         "created_at": a.created_at or "",
         "customer_telegram_id": a.customer_telegram_id,
         "payment_receipt_name": receipt_summary_name(receipt),
@@ -729,10 +726,6 @@ def _app_item(
         "current_stage": a.current_stage,
         "payment_requisites": (a.payment_requisites or "").strip() or None,
         "attachments_count": len(a.draft_attachments or []),
-        "forum_enabled": forum_enabled(),
-        "forum_topic_open": topic_is_open(a),
-        "forum_topic_closed": bool(a.forum_thread_id and a.forum_topic_closed),
-        "forum_link": forum_topic_deep_link(a) if topic_is_open(a) else None,
         "last_client_at": last_client_at,
         "action_hint": action_hint(a, manager_telegram_id=manager_telegram_id, can_act=can_act),
         "attention_kind": attention_kind,
@@ -822,7 +815,6 @@ def _order_item(
         "can_claim": False,
         "can_act": can_act,
         "act_tip": act_tip,
-        "has_forum_topic": bool(app and app.forum_thread_id),
         "created_at": o.created_at or "",
         "customer_telegram_id": o.customer_telegram_id,
         "manager_telegram_id": o.manager_telegram_id,
@@ -842,12 +834,6 @@ def _order_item(
         "payment_receipt_file_id": None,
         "payment_receipt_kind": None,
         "attachments_count": len(app.draft_attachments or []) if app else 0,
-        "forum_enabled": forum_enabled(),
-        "forum_topic_open": topic_is_open(app) if app else False,
-        "forum_topic_closed": bool(
-            app and app.forum_thread_id and app.forum_topic_closed
-        ),
-        "forum_link": forum_topic_deep_link(app) if app and topic_is_open(app) else None,
         "last_client_at": last_client_at,
         "action_hint": order_action_hint(
             o, manager_telegram_id=manager_telegram_id, can_act=can_act
@@ -973,7 +959,6 @@ async def webapp_config() -> dict:
     return {
         "dev_bypass": settings.webapp_dev_bypass,
         "dev_manager_id": mids[0] if settings.webapp_dev_bypass and mids else None,
-        "forum_enabled": forum_enabled(),
         "payment_requisites_template": (settings.payment_requisites_template or "").strip(),
     }
 
@@ -1856,7 +1841,6 @@ async def post_message(
             customer_id=app.customer_telegram_id,
             manager_id=user.telegram_id,
             text=body.text.strip(),
-            mirror_forum=bool(settings.forum_chat_id()),
             reply_to_msg_id=reply_id,
         )
     finally:
@@ -1909,7 +1893,6 @@ async def post_message_file(
             filename=filename,
             mime=mime,
             caption=caption.strip(),
-            mirror_forum=bool(settings.forum_chat_id()),
             reply_to_msg_id=reply_id,
         )
         if not ok:
@@ -1973,7 +1956,6 @@ async def post_message_files(
             items=items,
             caption=caption.strip(),
             group=group_album,
-            mirror_forum=bool(settings.forum_chat_id()),
             reply_to_msg_id=reply_id,
         )
         if not ok:
@@ -2504,31 +2486,6 @@ async def get_application_file_content(
     return await _with_bot(load)
 
 
-
-
-@app.post("/api/manager/applications/{app_id}/forum/open")
-async def post_forum_open(
-    app_id: str,
-    user: WebAppUser = Depends(get_webapp_user),
-) -> dict:
-    if not forum_enabled():
-        raise HTTPException(400, "Форум не настроен (MANAGER_FORUM_CHAT_ID).")
-    app = _resolve_app(app_id)
-    if not app:
-        raise HTTPException(404, "Заявка не найдена")
-    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
-    if not ok_act:
-        raise HTTPException(403, tip)
-
-    async def run(bot: Bot) -> dict:
-        err, status = await action_ensure_forum(bot, app, manager_id=user.telegram_id)
-        if err:
-            raise HTTPException(400, err)
-        fresh = store.applications.get(app.id) or app
-        item = _app_item(fresh, manager_telegram_id=user.telegram_id)
-        return {"status": status, "application": item, "forum_link": item.get("forum_link")}
-
-    return await _with_bot(run)
 
 
 @app.get("/api/customer/orders/{order_id}/deliveries")

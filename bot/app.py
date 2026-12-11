@@ -10,7 +10,6 @@ from aiogram.fsm.storage.memory import MemoryStorage
 
 from bot.config import settings
 from bot.ngrok_url import fetch_ngrok_https_url
-from bot.forum_topics import verify_forum_chat
 from bot.handlers import routers
 
 logging.basicConfig(level=logging.INFO)
@@ -100,11 +99,9 @@ async def main() -> None:
                 settings.webapp_port,
             )
 
-    if settings.forum_chat_id():
-        log.info("Forum Topics: chat_id=%s", settings.forum_chat_id())
-    elif not (settings.webapp_public_url or "").strip():
+    if not (settings.webapp_public_url or "").strip():
         log.info(
-            "Панель менеджера: Forum не задан — используйте Mini App (WEBAPP_PUBLIC_URL) или MANAGER_FORUM_CHAT_ID"
+            "Панель менеджера: задайте WEBAPP_PUBLIC_URL — Mini App будет доступен из Telegram"
         )
 
     try:
