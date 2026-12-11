@@ -37,7 +37,7 @@ html.tg-use-vh .shell {
   max-width: none;
   width: 100%;
 }
-@media (min-width: 851px) {
+@media (min-width: 1280px) {
   html.tg-use-vh .rail {
     height: 100vh;
     max-height: 100vh;

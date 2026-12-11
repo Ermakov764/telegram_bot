@@ -10,6 +10,11 @@
     "overflow_px": 0
   },
   {
+    "case": "960x900 production shell",
+    "result": "PASS",
+    "overflow_px": 0
+  },
+  {
     "case": "1280x720 production shell",
     "result": "PASS",
     "overflow_px": 0

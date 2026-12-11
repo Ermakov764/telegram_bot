@@ -4,7 +4,7 @@
   const prefix = "/api/admin";
 
   function initData() {
-    return tg?.initData || "";
+    return window.TelegramAuth?.initData() || window.Telegram?.WebApp?.initData || "";
   }
 
   const productionMode =
@@ -16,12 +16,13 @@
   function headers(extra = {}) {
     const h = { ...extra };
     const data = initData();
-    if (data) h.Authorization = "Bearer " + data;
+    if (data) h.Authorization = "tma " + data;
     else if (devAdminId) h["X-Dev-Admin-Id"] = devAdminId;
     return h;
   }
 
   async function request(path = "", options = {}) {
+    if (!initData() && !devAdminId) await window.TelegramAuth?.ready();
     const url = path.startsWith("/api/") ? path : prefix + path;
     const init = {
       method: options.method || "GET",

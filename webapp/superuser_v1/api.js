@@ -7,14 +7,19 @@
     ? ""
     : document.querySelector('meta[name="dev-admin-id"]')?.content || "";
 
+  function initData() {
+    return window.TelegramAuth?.initData() || window.Telegram?.WebApp?.initData || "";
+  }
+
   function headers(extra = {}) {
     const value = { ...extra };
-    if (tg?.initData) value.Authorization = "Bearer " + tg.initData;
+    if (initData()) value.Authorization = "tma " + initData();
     else if (devAdminId) value["X-Dev-Admin-Id"] = devAdminId;
     return value;
   }
 
   async function request(path, options = {}) {
+    if (!initData() && !devAdminId) await window.TelegramAuth?.ready();
     const url = path.startsWith("/api/") ? path : "/api/superuser" + path;
     const method = options.method || "GET";
     const init = { method, headers: headers() };
@@ -57,7 +62,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
-  window.OwnerAPI = { request, download, initData: () => tg?.initData || "" };
+  window.OwnerAPI = { request, download, initData };
   if (tg) {
     try {
       tg.ready();

@@ -54,7 +54,7 @@ def run_playwright(port: int) -> list:
             headless=True,
             args=["--no-sandbox", "--disable-dev-shm-usage"],
         )
-        for w, h in [(390, 844), (768, 1024), (1280, 720)]:
+        for w, h in [(390, 844), (768, 1024), (960, 900), (1280, 720)]:
             page = browser.new_page(
                 viewport={"width": w, "height": h},
                 color_scheme="dark",
@@ -67,6 +67,12 @@ def run_playwright(port: int) -> list:
             try:
                 page.goto(base, wait_until="networkidle")
                 page.wait_for_selector('[data-nav="tasks"]', timeout=20000)
+                # Telegram Desktop keeps this class after leaving fullscreen.
+                page.evaluate("document.documentElement.classList.add('tg-use-vh')")
+                if w < 1280:
+                    rail = page.locator(".rail").bounding_box()
+                    assert rail and rail["height"] < 120, rail
+                    assert rail["y"] > h - 120, rail
                 widths = []
                 for section in ("tasks", "apps", "orders", "finance"):
                     page.locator(f'[data-nav="{section}"]').click(timeout=8000)
