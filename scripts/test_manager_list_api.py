@@ -109,6 +109,28 @@ async def main() -> None:
             )
             assert stale.status_code == 409
 
+            closed_app = st.create_application(1)
+            closed_app.topic = "Закрытая заявка"
+            st.submit_application(closed_app.id)
+            st.claim_application(closed_app.id, mgr)
+            closed_app.status = "closed"
+            st.save()
+            closed = await client.get(
+                "/api/manager/requests",
+                params={
+                    "panel": "apps",
+                    "ui_filter": "mine",
+                    "statuses": "closed",
+                    "board": "true",
+                    "limit": 50,
+                },
+            )
+            assert closed.status_code == 200, closed.text
+            closed_data = closed.json()
+            assert closed_data["total"] == 1, closed_data
+            assert closed_data["rows"][0]["id"] == closed_app.id
+            assert closed_data["rows"][0]["status"] == "closed"
+
         print("OK: manager list API pagination and quote draft endpoint")
 
 

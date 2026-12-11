@@ -98,6 +98,8 @@ def _apply_ui_filter(row: dict, panel: str, ui_filter: str, *, board: bool) -> b
     if ui_filter == "continuation":
         return _is_continuation(row)
     if ui_filter == "mine":
+        if panel == "apps":
+            return bool(row.get("owner"))
         return bool(row.get("owner")) and status != "closed"
     if ui_filter == "others":
         return bool(row.get("owner")) is False and row.get("managerId")

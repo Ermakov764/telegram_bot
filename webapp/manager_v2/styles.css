@@ -270,12 +270,15 @@ main {
 .chips button {
   font-size: 13px;
   white-space: nowrap;
-  background: var(--bg);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--sub);
   padding: 8px 11px;
 }
 .chips button.active {
   color: var(--blue);
   background: var(--soft);
+  border-color: var(--blue);
 }
 .list {
   padding: 6px;
@@ -1191,7 +1194,7 @@ main:not(.task-home) .header {
   padding: 0 0 12px;
   border: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   align-items: center;
 }
@@ -1203,6 +1206,11 @@ main:not(.task-home) .header {
 }
 .board-mode .chips {
   padding: 0;
+  flex-wrap: wrap;
+  overflow: visible;
+}
+.board-mode .chips button {
+  flex: 0 0 auto;
 }
 .board-mode .list {
   padding: 0;

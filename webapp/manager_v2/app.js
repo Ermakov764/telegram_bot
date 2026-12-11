@@ -946,7 +946,7 @@ function boardStages() {
   return currentStages()
     .filter((x) =>
       page === "apps"
-        ? ["new", "quote", "pay"].includes(x.id)
+        ? ["new", "quote", "pay", "closed"].includes(x.id)
         : page === "orders"
           ? [
               "pay",
