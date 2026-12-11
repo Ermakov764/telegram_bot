@@ -1212,6 +1212,14 @@ main:not(.task-home) .header {
 .board-mode .chips button {
   flex: 0 0 auto;
 }
+.board-mode.task-home .panelHead #filters {
+  justify-content: flex-end;
+}
+@media (min-width: 851px) {
+  .board-mode.task-home .panelHead {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
 .board-mode .list {
   padding: 0;
 }
