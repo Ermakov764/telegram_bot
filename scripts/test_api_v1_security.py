@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import bot.contract_api as contract_api
@@ -31,6 +32,7 @@ def main() -> None:
     settings.webapp_dev_bypass = True
     settings.manager_telegram_ids = "2,4"
     settings.executor_telegram_ids = "3"
+    settings.admin_telegram_ids = "5"
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as patches:
         storage.DATA_DIR = Path(tmp)
         storage.DATA_FILE = Path(tmp) / "store.json"
@@ -47,7 +49,13 @@ def main() -> None:
 
         patches.enter_context(patch("bot.webapp_api._with_bot", with_bot))
         st = storage.MemoryStore()
-        st.roles = {1: "customer", 2: "manager", 3: "executor", 4: "manager"}
+        st.roles = {
+            1: "customer",
+            2: "manager",
+            3: "executor",
+            4: "manager",
+            5: "administrator",
+        }
         storage.store = st
         webapp_api.store = st
         contract_api.store = st
@@ -55,6 +63,7 @@ def main() -> None:
         customer = {"X-Dev-Customer-Id": "1"}
         owner_manager = {"X-Dev-Manager-Id": "2"}
         foreign_manager = {"X-Dev-Manager-Id": "4"}
+        administrator = {"X-Dev-Admin-Id": "5"}
 
         # 1. Idempotency cache must be partitioned by credentials.
         def parse_signed_init_data(raw: str | None):
@@ -123,8 +132,18 @@ def main() -> None:
             200,
             "quote accepted",
         )
+        send_requisites_headers = {
+            **owner_manager,
+            # Present from the start so the same credential identity can be
+            # replayed after the manager loses the role.
+            "X-Dev-Customer-Id": "2",
+            "Idempotency-Key": "idem-manager-role-revoked",
+        }
         expect(
-            client.post(f"/api/v1/payments/{app_id}:П1/send-requisites", headers=owner_manager),
+            client.post(
+                f"/api/v1/payments/{app_id}:П1/send-requisites",
+                headers=send_requisites_headers,
+            ),
             200,
             "requisites sent",
         )
@@ -148,12 +167,38 @@ def main() -> None:
             json={"filename": "receipt.pdf", "content_type": "application/pdf", "size_bytes": 64},
         )
         receipt_id = expect(receipt_init, 201, "receipt upload init")["data"]["receipt_file_id"]
-        receipt_put = client.put(
+        with patch(
+            "bot.contract_api.store_uploaded_receipt",
+            new=AsyncMock(side_effect=HTTPException(503, "temporary storage failure")),
+        ):
+            failed_upload = client.put(
+                f"/api/v1/payments/{app_id}:П1/receipts/{receipt_id}",
+                headers=customer,
+                files={"file": ("receipt.pdf", b"%PDF-1.4 receipt", "application/pdf")},
+            )
+        expect(failed_upload, 503, "receipt upload temporary failure")
+        application = st.applications[app_id]
+        assert receipt_id in application.payment_receipt_uploads
+        assert not application.payment_receipt_uploads[receipt_id].get("receipt")
+
+        retry_upload = client.put(
             f"/api/v1/payments/{app_id}:П1/receipts/{receipt_id}",
             headers=customer,
             files={"file": ("receipt.pdf", b"%PDF-1.4 receipt", "application/pdf")},
         )
-        expect(receipt_put, 200, "receipt upload")
+        expect(retry_upload, 200, "receipt upload retry")
+        assert application.payment_receipt_uploads[receipt_id]["receipt"]["file_id"] == "telegram-receipt-file"
+
+        # A fresh store simulates a process restart: the upload registry must
+        # survive because it is persisted on the application, not in a module dict.
+        st = storage.MemoryStore()
+        storage.store = st
+        webapp_api.store = st
+        contract_api.store = st
+        application = st.applications[app_id]
+        assert receipt_id in application.payment_receipt_uploads
+        assert application.payment_receipt_uploads[receipt_id]["receipt"]["file_id"] == "telegram-receipt-file"
+
         expect(
             client.post(
                 f"/api/v1/payments/{app_id}:П1/report-paid",
@@ -161,11 +206,12 @@ def main() -> None:
                 json={"receipt_file_id": receipt_id, "comment": "СБП"},
             ),
             200,
-            "report-paid with uploaded receipt",
+            "report-paid after restart",
         )
         application = st.applications[app_id]
         assert application.payment_receipt["file_id"] == "telegram-receipt-file"
         assert not application.payment_receipt["file_id"].startswith("api:")
+        assert receipt_id not in application.payment_receipt_uploads
 
         # 5. URL payment stage must select the confirmed stage.
         premature_stage = client.post(
@@ -291,6 +337,133 @@ def main() -> None:
         assert paid_data["payment_reference"] == "BANK-OK"
         assert premature_payout["status"] == "paid"
         assert st.orders[order_id].status == "closed"
+
+        # 4. Administration may operate on any application/order, preserving
+        # the real actor in audit instead of impersonating its manager.
+        admin_app_resp = client.post(
+            "/api/v1/applications",
+            headers=customer,
+            json={
+                "work_type_code": "coursework",
+                "work_type_name": "Курсовая",
+                "topic": "Административная операция",
+                "description": "ТЗ",
+            },
+        )
+        admin_app_id = expect(admin_app_resp, 201, "admin test application")["data"]["application_id"]
+        expect(
+            client.post(
+                f"/api/v1/applications/{admin_app_id}/quote",
+                headers=owner_manager,
+                json={
+                    "price_rub": 6000,
+                    "service_fee_rub": 1800,
+                    "executor_payout_rub": 4200,
+                    "payment_requisites": "СБП",
+                    "schedule_mode": "fifty_fifty",
+                    "require_acceptance": True,
+                },
+            ),
+            200,
+            "admin test quote",
+        )
+        expect(
+            client.post(
+                f"/api/v1/applications/{admin_app_id}/quote/accept",
+                headers=customer,
+                json={"accepted": True},
+            ),
+            200,
+            "admin test quote accepted",
+        )
+        expect(
+            client.post(
+                f"/api/v1/payments/{admin_app_id}:П1/send-requisites",
+                headers=administrator,
+            ),
+            200,
+            "administrator sends requisites",
+        )
+        status_rows = [
+            row for row in st.status_history
+            if row.get("entity_id") == admin_app_id and row.get("reason") == "Реквизиты отправлены"
+        ]
+        assert status_rows and status_rows[-1]["actor_id"] == "5"
+        assert status_rows[-1]["actor_role"] == "administrator"
+        assert status_rows[-1]["source"] == "api"
+
+        admin_receipt_init = client.post(
+            f"/api/v1/payments/{admin_app_id}:П1/receipts",
+            headers=customer,
+            json={"filename": "admin-receipt.pdf", "content_type": "application/pdf", "size_bytes": 64},
+        )
+        admin_receipt_id = expect(admin_receipt_init, 201, "admin test receipt init")["data"]["receipt_file_id"]
+        expect(
+            client.put(
+                f"/api/v1/payments/{admin_app_id}:П1/receipts/{admin_receipt_id}",
+                headers=customer,
+                files={"file": ("admin-receipt.pdf", b"%PDF-1.4 admin", "application/pdf")},
+            ),
+            200,
+            "admin test receipt upload",
+        )
+        expect(
+            client.post(
+                f"/api/v1/payments/{admin_app_id}:П1/report-paid",
+                headers=customer,
+                json={"receipt_file_id": admin_receipt_id},
+            ),
+            200,
+            "admin test report-paid",
+        )
+        admin_confirm = client.post(
+            f"/api/v1/payments/{admin_app_id}:П1/confirm",
+            headers=administrator,
+            json={"confirmed_amount": 300000, "manager_comment": "Проверено администратором"},
+        )
+        expect(admin_confirm, 200, "administrator confirms payment")
+        admin_audit = [
+            row for row in st.audit_log
+            if row.get("action") == "payment.confirmed"
+            and row.get("actor_id") == "5"
+        ]
+        assert admin_audit
+        assert admin_audit[-1]["actor_role"] == "administrator"
+        assert admin_audit[-1]["source"] == "api"
+        expect(
+            client.get(f"/api/v1/orders/{order_id}/payout", headers=administrator),
+            200,
+            "administrator reads order payout",
+        )
+
+        # Replaying an idempotent response must revalidate resource ownership.
+        st.applications[app_id].manager_panel["owner_id"] = 4
+        reassigned_replay = client.post(
+            f"/api/v1/payments/{app_id}:П1/send-requisites",
+            headers=send_requisites_headers,
+        )
+        expect(reassigned_replay, 403, "reassigned manager cached replay")
+        assert "x-idempotent-replay" not in reassigned_replay.headers
+        st.applications[app_id].manager_panel["owner_id"] = 2
+
+        # Replaying an idempotent response must revalidate the actor's role.
+        st.roles[2] = "customer"
+        revoked_headers = {**owner_manager, "X-Dev-Customer-Id": "2"}
+        expect(
+            client.post(
+                f"/api/v1/payments/{app_id}:П1/send-requisites",
+                headers=revoked_headers,
+            ),
+            403,
+            "revoked manager direct request",
+        )
+        revoked_replay = client.post(
+            f"/api/v1/payments/{app_id}:П1/send-requisites",
+            headers=send_requisites_headers,
+        )
+        expect(revoked_replay, 403, "revoked manager cached replay")
+        assert "x-idempotent-replay" not in revoked_replay.headers
+        st.roles[2] = "manager"
 
         spec = client.get("/api/v1/openapi.json")
         assert spec.status_code == 200

@@ -7,6 +7,7 @@ and the manager Mini App.
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -20,9 +21,11 @@ from bot.webapp_auth import WebAppUser
 router = APIRouter(prefix="/api/v1")
 
 _PENDING_UPLOADS: dict[str, dict[str, Any]] = {}
-_PENDING_PAYMENT_RECEIPTS: dict[str, dict[str, Any]] = {}
-_PAYMENT_RECEIPTS: dict[str, dict[str, Any]] = {}
 _MAX_RECEIPT_BYTES = 20 * 1024 * 1024
+_ADMINISTRATION_ROLES = frozenset({"administrator", "superuser"})
+_ACTIVE_API_REQUEST: ContextVar[Request | None] = ContextVar(
+    "contract_api_request", default=None
+)
 
 
 def envelope(data: Any = None, error: Any = None) -> dict[str, Any]:
@@ -30,6 +33,7 @@ def envelope(data: Any = None, error: Any = None) -> dict[str, Any]:
 
 
 async def api_actor(request: Request) -> WebAppUser:
+    _ACTIVE_API_REQUEST.set(request)
     from bot.webapp_api import _init_data_from_request
     from bot.webapp_auth import (
         dev_admin_from_headers,
@@ -129,18 +133,82 @@ def find_payment(identifier: str):
     ]
 
 
+def _remember_idempotency_guard(kind: str, entity_id: str) -> None:
+    request = _ACTIVE_API_REQUEST.get()
+    if request is None:
+        return
+    guards = getattr(request.state, "idempotency_guards", None)
+    if guards is None:
+        guards = []
+        request.state.idempotency_guards = guards
+    marker = (kind, str(entity_id))
+    if marker not in guards:
+        guards.append(marker)
+
+
+def revalidate_idempotency_guards(
+    user: WebAppUser, role: str, guards: object
+) -> str | None:
+    """Repeat manager responsibility checks before replaying a cached response."""
+    if role in _ADMINISTRATION_ROLES:
+        return None
+    rows = guards if isinstance(guards, (list, tuple, set)) else ()
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) != 2:
+            continue
+        kind, entity_id = str(row[0]), str(row[1])
+        if kind == "application":
+            ok, tip = store.manager_may_act_on_application(entity_id, user.telegram_id)
+        elif kind == "order":
+            ok, tip = store.manager_may_act_on_order(entity_id, user.telegram_id)
+        else:
+            continue
+        if not ok:
+            return tip or "Доступ к объекту операции изменился"
+    return None
+
+
 def require_application_manager(app, user: WebAppUser) -> None:
-    """A manager may change only the application they are responsible for."""
+    """Managers change only their applications; administration may intervene."""
+    if _role(user) in _ADMINISTRATION_ROLES:
+        return
     ok, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
     if not ok:
         raise HTTPException(403, tip)
+    _remember_idempotency_guard("application", app.id)
 
 
 def require_order_manager(order, user: WebAppUser) -> None:
-    """A manager may change only the order they are responsible for."""
+    """Managers change only their orders; administration may intervene."""
+    if _role(user) in _ADMINISTRATION_ROLES:
+        return
     ok, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
     if not ok:
         raise HTTPException(403, tip)
+    _remember_idempotency_guard("order", order.id)
+
+
+def payment_receipt_uploads(app) -> dict[str, dict[str, Any]]:
+    """Persisted uploads survive restarts and are shared through store.json."""
+    uploads = getattr(app, "payment_receipt_uploads", None)
+    if not isinstance(uploads, dict):
+        uploads = {}
+        app.payment_receipt_uploads = uploads
+    return uploads
+
+
+def prune_payment_receipt_uploads(app) -> None:
+    uploads = payment_receipt_uploads(app)
+    now = datetime.now(timezone.utc)
+    for receipt_id, row in list(uploads.items()):
+        if row.get("receipt"):
+            continue
+        try:
+            expired = datetime.fromisoformat(str(row.get("expires_at"))) < now
+        except (TypeError, ValueError):
+            expired = True
+        if expired:
+            uploads.pop(receipt_id, None)
 
 
 def require_current_payment(app, index: int) -> None:
@@ -653,11 +721,13 @@ async def create_payment_schedule(
 
 @router.post("/payments/{payment_id}/send-requisites")
 async def send_requisites(payment_id: str, user: WebAppUser = Depends(api_actor)) -> dict[str, Any]:
-    require_role(user, "manager", "administrator", "superuser")
+    role = require_role(user, "manager", "administrator", "superuser")
     app, _order, index, stage = find_payment(payment_id)
     require_application_manager(app, user)
     require_current_payment(app, index)
-    updated, error = store.send_requisites(app.id, user.telegram_id)
+    updated, error = store.send_requisites(
+        app.id, user.telegram_id, actor_role=role, source="api"
+    )
     if not updated:
         raise HTTPException(409, error or "Реквизиты недоступны")
     return envelope({"application_id": app.id, "payment_code": stage.get("payment_code"),
@@ -682,7 +752,8 @@ async def create_payment_receipt_upload(
     require_current_payment(app, index)
     receipt_id = uuid4().hex
     expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
-    _PENDING_PAYMENT_RECEIPTS[receipt_id] = {
+    prune_payment_receipt_uploads(app)
+    payment_receipt_uploads(app)[receipt_id] = {
         "application_id": app.id,
         "payment_index": index,
         "customer_id": int(user.telegram_id),
@@ -690,7 +761,9 @@ async def create_payment_receipt_upload(
         "content_type": body.content_type,
         "size_bytes": int(body.size_bytes),
         "expires_at": expires_at,
+        "created_at": utc_now_iso(),
     }
+    store.save()
     return envelope(
         {
             "receipt_file_id": receipt_id,
@@ -709,7 +782,8 @@ async def upload_payment_receipt(
 ) -> dict[str, Any]:
     require_role(user, "customer")
     app, _order, index, _stage = find_payment(payment_id)
-    pending = _PENDING_PAYMENT_RECEIPTS.pop(receipt_id, None)
+    uploads = payment_receipt_uploads(app)
+    pending = uploads.get(receipt_id)
     if not pending or app.customer_telegram_id != user.telegram_id:
         raise HTTPException(404, "Загрузка чека не найдена")
     if (
@@ -718,6 +792,17 @@ async def upload_payment_receipt(
         or int(pending.get("payment_index") or 0) != int(index)
     ):
         raise HTTPException(403, "Загрузка чека недоступна")
+    filename = str(pending.get("filename") or file.filename or "receipt")[:200]
+    existing = pending.get("receipt")
+    if existing and existing.get("file_id"):
+        return envelope(
+            {
+                "receipt_file_id": receipt_id,
+                "application_id": app.id,
+                "name": existing.get("name") or filename,
+                "size": int(existing.get("size") or 0),
+            }
+        )
     try:
         if datetime.fromisoformat(str(pending.get("expires_at"))) < datetime.now(timezone.utc):
             raise HTTPException(410, "Срок загрузки чека истёк")
@@ -728,7 +813,6 @@ async def upload_payment_receipt(
         raise HTTPException(422, "Пустой файл чека")
     if len(raw) > _MAX_RECEIPT_BYTES or len(raw) > int(pending.get("size_bytes") or 0):
         raise HTTPException(413, "Размер чека превышает заявленный")
-    filename = str(pending.get("filename") or file.filename or "receipt")[:200]
     record = await store_uploaded_receipt(
         raw=raw,
         filename=filename,
@@ -738,16 +822,9 @@ async def upload_payment_receipt(
         idempotency_key=f"payment-receipt:{app.id}:{receipt_id}",
         source="customer_payment_api",
     )
-    _PAYMENT_RECEIPTS[receipt_id] = {
-        "application_id": app.id,
-        "payment_index": index,
-        "customer_id": int(user.telegram_id),
-        "receipt": record,
-        "at": utc_now_iso(),
-    }
-    if len(_PAYMENT_RECEIPTS) > 512:
-        for stale in list(_PAYMENT_RECEIPTS)[:128]:
-            _PAYMENT_RECEIPTS.pop(stale, None)
+    pending["receipt"] = record
+    pending["uploaded_at"] = utc_now_iso()
+    store.save()
     return envelope(
         {
             "receipt_file_id": receipt_id,
@@ -771,7 +848,8 @@ async def report_paid(
     require_current_payment(app, index)
     if body.payment_stage is not None and int(body.payment_stage) != int(index):
         raise HTTPException(409, "Платёж изменился. Откройте актуальную карточку оплаты")
-    uploaded = _PAYMENT_RECEIPTS.pop(body.receipt_file_id, None)
+    uploads = payment_receipt_uploads(app)
+    uploaded = uploads.get(body.receipt_file_id)
     if not uploaded:
         raise HTTPException(422, "Приложите чек: сначала загрузите файл через /receipts")
     if (
@@ -788,6 +866,8 @@ async def report_paid(
     updated = store.report_payment(app.id, receipt=receipt, payment_index=index)
     if not updated:
         raise HTTPException(409, "Платёж уже на проверке или изменился")
+    uploads.pop(body.receipt_file_id, None)
+    store.save()
     return envelope({"application_id": app.id, "payment_code": stage.get("payment_code"),
                      "status": "customer_reported_paid"})
 
@@ -798,7 +878,7 @@ async def confirm_paid(
     body: PaymentConfirmIn,
     user: WebAppUser = Depends(api_actor),
 ) -> dict[str, Any]:
-    require_role(user, "manager", "administrator", "superuser")
+    role = require_role(user, "manager", "administrator", "superuser")
     app, _order, index, _stage = find_payment(payment_id)
     require_application_manager(app, user)
     require_current_payment(app, index)
@@ -812,6 +892,8 @@ async def confirm_paid(
         manager_id=user.telegram_id,
         manager_comment=body.manager_comment,
         payment_index=index,
+        actor_role=role,
+        source="api",
     )
     if not updated:
         if error == "PAYMENT_NOT_DUE":
@@ -841,7 +923,7 @@ async def reject_paid(
     body: PaymentRejectIn,
     user: WebAppUser = Depends(api_actor),
 ) -> dict[str, Any]:
-    require_role(user, "manager", "administrator", "superuser")
+    role = require_role(user, "manager", "administrator", "superuser")
     app, _order, index, stage = find_payment(payment_id)
     require_application_manager(app, user)
     require_current_payment(app, index)
@@ -849,6 +931,8 @@ async def reject_paid(
         app.id, manager_id=user.telegram_id,
         note=body.comment or body.reason_code,
         payment_index=index,
+        actor_role=role,
+        source="api",
     )
     if not updated:
         if error == "PAYMENT_NOT_DUE":

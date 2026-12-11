@@ -111,7 +111,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-_API_IDEMPOTENCY: dict[str, tuple[int, bytes, str]] = {}
+_API_IDEMPOTENCY: dict[str, tuple[int, bytes, str, dict[str, object]]] = {}
 
 
 def _idempotency_identity(request: Request) -> str:
@@ -125,13 +125,15 @@ def _idempotency_identity(request: Request) -> str:
     from bot.config import settings
 
     parts: list[str] = []
-    init_data = _init_data_from_request(request) or ""
+    authorization = (request.headers.get("Authorization") or "").strip()
+    if authorization:
+        parts.append(f"authorization={authorization}")
+    init_data = (request.headers.get("X-Telegram-Init-Data") or "").strip()
     if init_data:
-        parts.append(f"telegram={init_data}")
-    else:
-        authorization = (request.headers.get("Authorization") or "").strip()
-        if authorization:
-            parts.append(f"authorization={authorization}")
+        parts.append(f"init-data={init_data}")
+    query_init_data = (request.query_params.get("tgWebAppData") or "").strip()
+    if query_init_data:
+        parts.append(f"query-init-data={query_init_data}")
     if settings.webapp_dev_bypass and not settings.webapp_production:
         for header in (
             "X-Dev-Customer-Id",
@@ -161,7 +163,30 @@ async def api_contract_idempotency(request: Request, call_next):
     cache_key = f"{identity}:{request.method}:{request.url.path}:{key}"
     cached = _API_IDEMPOTENCY.get(cache_key)
     if cached:
-        status, body, media_type = cached
+        status, body, media_type, actor_meta = cached
+        from bot.contract_api import _role, api_actor, revalidate_idempotency_guards
+
+        try:
+            actor = await api_actor(request)
+        except HTTPException as exc:
+            return await api_contract_http_error(request, exc)
+        role = _role(actor)
+        if (
+            int(actor_meta.get("actor_id") or 0) != int(actor.telegram_id)
+            or str(actor_meta.get("actor_role") or "") != role
+        ):
+            return await api_contract_http_error(
+                request,
+                HTTPException(
+                    403,
+                    "Полномочия изменились. Повторите операцию после обновления доступа.",
+                ),
+            )
+        guard_error = revalidate_idempotency_guards(
+            actor, role, actor_meta.get("guards") or ()
+        )
+        if guard_error:
+            return await api_contract_http_error(request, HTTPException(403, guard_error))
         return Response(
             content=body,
             status_code=status,
@@ -172,13 +197,27 @@ async def api_contract_idempotency(request: Request, call_next):
     media_type = response.headers.get("content-type", "")
     if response.status_code >= 400 or not media_type.startswith("application/json"):
         return response
+    from bot.contract_api import _role, api_actor
+
+    try:
+        actor = await api_actor(request)
+    except HTTPException:
+        return response
+    role = _role(actor)
+    if not role:
+        return response
+    actor_meta = {
+        "actor_id": int(actor.telegram_id),
+        "actor_role": role,
+        "guards": list(getattr(request.state, "idempotency_guards", None) or ()),
+    }
     body = b""
     async for chunk in response.body_iterator:
         body += chunk if isinstance(chunk, bytes) else str(chunk).encode()
     if len(_API_IDEMPOTENCY) >= 512:
         for stale_key in list(_API_IDEMPOTENCY)[:128]:
             _API_IDEMPOTENCY.pop(stale_key, None)
-    _API_IDEMPOTENCY[cache_key] = (response.status_code, body, media_type)
+    _API_IDEMPOTENCY[cache_key] = (response.status_code, body, media_type, actor_meta)
     headers = {
         name: value
         for name, value in response.headers.items()

@@ -47,6 +47,7 @@ class ApplicationDraft:
     draft_attachments: list[dict[str, Any]] = field(default_factory=list)
     payment_receipt: dict[str, Any] | None = None
     payment_receipt_version: str = ""
+    payment_receipt_uploads: dict[str, dict[str, Any]] = field(default_factory=dict)
     price_rub: int | None = None
     payment_requisites: str = ""
     quoted_at: str | None = None
@@ -1200,6 +1201,8 @@ class MemoryStore:
         manager_id: int | None = None,
         manager_comment: str = "",
         payment_index: int | None = None,
+        actor_role: str = "manager",
+        source: str = "manager_panel",
     ) -> tuple[ApplicationDraft | None, str | None]:
         """Confirm a bank receipt, supporting full, partial and overpayment."""
         from bot.audit import record_audit, record_status_change
@@ -1240,7 +1243,7 @@ class MemoryStore:
             record_audit(
                 self, action="payment.confirmed", entity_type="payment",
                 entity_id=str(stage.get("payment_code") or stage.get("id")),
-                actor_id=manager_id, actor_role="manager",
+                actor_id=manager_id, actor_role=actor_role,
                 old_value={"payment_status": "customer_reported_paid",
                            "confirmed_amount_rub": max(0, int(stage.get("confirmed_amount_rub") or 0) - min(due_before, amount))},
                 new_value={"payment_status": stage.get("payment_status"),
@@ -1249,7 +1252,7 @@ class MemoryStore:
                            "remaining_rub": result.get("remaining"),
                            "overpayment_rub": result.get("overpayment")},
                 reason=manager_comment or "Поступление подтверждено по банковской выписке",
-                source="manager_panel",
+                source=source,
             )
             app.payment_receipt = None
             stage["receipt"] = None
@@ -1277,8 +1280,8 @@ class MemoryStore:
                 record_status_change(
                     self, entity_type="order", entity_id=order.id,
                     old_status=old_order_status, new_status=order.status,
-                    actor_id=manager_id, actor_role="manager",
-                    reason="Финальный платёж подтверждён", source="manager_panel",
+                    actor_id=manager_id, actor_role=actor_role,
+                    reason="Финальный платёж подтверждён", source=source,
                 )
                 self.push_customer_message(
                     app.customer_telegram_id,
@@ -1322,8 +1325,8 @@ class MemoryStore:
             record_status_change(
                 self, entity_type="application", entity_id=app.id,
                 old_status=old_status, new_status=app.status,
-                actor_id=manager_id, actor_role="manager",
-                reason="Первый/очередной платёж подтверждён", source="manager_panel",
+                actor_id=manager_id, actor_role=actor_role,
+                reason="Первый/очередной платёж подтверждён", source=source,
             )
         self._create_order_from_application(app, manager_id=manager_id, save=False)
         self.save()
@@ -1339,6 +1342,8 @@ class MemoryStore:
         manager_id: int | None = None,
         note: str = "",
         payment_index: int | None = None,
+        actor_role: str = "manager",
+        source: str = "manager_panel",
     ) -> tuple[ApplicationDraft | None, str | None]:
         """§6.6: отклонить оплату, заявка остаётся awaiting_payment."""
         app = self.applications.get(app_id)
@@ -1395,8 +1400,8 @@ class MemoryStore:
         record_audit(
             self, action="payment.rejected", entity_type="payment",
             entity_id=app.payment_receipt_version or app.id, actor_id=manager_id,
-            actor_role="manager", new_value={"reason": body[:500]},
-            reason=body[:500], source="manager_panel",
+            actor_role=actor_role, new_value={"reason": body[:500]},
+            reason=body[:500], source=source,
         )
         self.save()
         return app, None
@@ -3098,7 +3103,15 @@ class MemoryStore:
         touch_manager_panel_feed()
         return app, None
 
-    def send_requisites(self, app_id: str, manager_id: int, requisites: str | None = None) -> tuple[ApplicationDraft | None, str | None]:
+    def send_requisites(
+        self,
+        app_id: str,
+        manager_id: int,
+        requisites: str | None = None,
+        *,
+        actor_role: str = "manager",
+        source: str = "manager_panel",
+    ) -> tuple[ApplicationDraft | None, str | None]:
         from bot.audit import record_status_change
         from bot.payment_schedule import activate_stage
 
@@ -3114,8 +3127,8 @@ class MemoryStore:
         app.status = "awaiting_payment"
         record_status_change(
             self, entity_type="application", entity_id=app.id, old_status=old_status,
-            new_status=app.status, actor_id=manager_id, actor_role="manager",
-            reason="Реквизиты отправлены", source="manager_panel",
+            new_status=app.status, actor_id=manager_id, actor_role=actor_role,
+            reason="Реквизиты отправлены", source=source,
         )
         self.complete_tasks(app_id, task_types={"send_requisites"})
         self.save()
