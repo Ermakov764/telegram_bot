@@ -160,14 +160,16 @@
     </div>`;
   }
 
+  function navButton([id, label, icon]) {
+    return `<button class="ow-navbtn ${state.route === id ? "active" : ""}" data-ow="nav" data-v="${id}">
+      <span class="ow-ico">${esc(icon)}</span><span>${esc(label)}</span>
+    </button>`;
+  }
+
   function shell() {
     const app = $("#ownerApp");
-    const nav = NAV.map(
-      ([id, label, icon]) =>
-        `<button class="ow-navbtn ${state.route === id ? "active" : ""}" data-ow="nav" data-v="${id}">
-          <span class="ow-ico">${icon}</span><span>${label}</span>
-        </button>`,
-    ).join("");
+    const navPrimary = NAV.slice(0, 6).map(navButton).join("");
+    const navSecondary = NAV.slice(6).map(navButton).join("");
     const mobile = NAV.slice(0, 4)
       .concat([["more", "Ещё", "•••"]])
       .map(([id, label, icon]) => {
@@ -182,8 +184,8 @@
       <aside class="ow-side">
         <div class="ow-brand"><span class="ow-logo">Б</span><div><b>Биржа</b><small>Кабинет владельца<br>Superuser V1.1</small></div></div>
         <nav class="ow-nav">
-          <div class="ow-nav-label">Бизнес</div>${nav.slice(0, 6)}
-          <div class="ow-nav-label">Контроль</div>${nav.slice(6)}
+          <div class="ow-nav-label">Бизнес</div>${navPrimary}
+          <div class="ow-nav-label">Контроль</div>${navSecondary}
         </nav>
         <div class="ow-side-foot">${esc(state.boot?.owner?.name || "Владелец")}<br>${esc(state.boot?.botUsername ? "@" + state.boot.botUsername : "Telegram")}<br><span class="ow-pill gold">superuser</span></div>
       </aside>

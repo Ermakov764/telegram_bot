@@ -91,6 +91,10 @@ def main() -> None:
             page.add_script_tag(content=script)
             page.get_by_text("Обзор бизнеса").wait_for()
             assert page.locator("[data-ow='nav']").count() >= 9
+            assert page.locator(".ow-side [data-ow='nav']").count() == 10
+            sidebar = page.locator(".ow-side").text_content() or ""
+            assert "class=" not in sidebar and "data-ow=" not in sidebar, sidebar
+            assert ".ow-navbtn" not in sidebar
             assert page.locator('.ow-signal a[href="/admin"]').count() == 1
             page.wait_for_function(
                 "document.documentElement.scrollWidth <= document.documentElement.clientWidth"

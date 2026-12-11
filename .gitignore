@@ -10,3 +10,5 @@ data/.bot.lock
 bin/cloudflared
 bin/ngrok
 data/staff-files/
+data/*.sqlite3
+data/*.sqlite3-*
