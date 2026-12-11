@@ -7,6 +7,8 @@ class Settings(BaseSettings):
 
     bot_token: str = ""
     bot_username: str = ""
+    developer_telegram_ids: str = ""
+    """Explicit all-role access for development, ignored in production."""
     manager_telegram_ids: str = ""
     manager_shift_start_grace_minutes: int = Field(default=15, ge=1, le=1440)
     executor_telegram_ids: str = ""
@@ -56,36 +58,41 @@ class Settings(BaseSettings):
     crm_staff_from_db: bool = False
     forbid_insecure_defaults: bool = False
 
+    def developer_ids(self) -> set[int]:
+        if self.webapp_production:
+            return set()
+        return {int(value.strip()) for value in self.developer_telegram_ids.split(",") if value.strip()}
+
     def ufs_admin_ids(self) -> set[int]:
         from bot.staff_registry import staff_ids_for_role
 
         db_ids = staff_ids_for_role("ufs_admin")
         if self.crm_staff_from_db:
-            return db_ids
+            return db_ids | self.developer_ids()
         raw = (self.ufs_admin_telegram_ids or "").strip()
         if not raw:
-            return set()
-        return {int(x.strip()) for x in raw.split(",") if x.strip()}
+            return self.developer_ids()
+        return {int(x.strip()) for x in raw.split(",") if x.strip()} | self.developer_ids()
 
     def manager_ids(self) -> set[int]:
         from bot.staff_registry import staff_ids_for_role
 
         db_ids = staff_ids_for_role("manager")
         if self.crm_staff_from_db:
-            return db_ids
+            return db_ids | self.developer_ids()
         if not self.manager_telegram_ids.strip():
-            return set()
-        return {int(x.strip()) for x in self.manager_telegram_ids.split(",") if x.strip()}
+            return self.developer_ids()
+        return {int(x.strip()) for x in self.manager_telegram_ids.split(",") if x.strip()} | self.developer_ids()
 
     def executor_ids(self) -> set[int]:
         from bot.staff_registry import staff_ids_for_role
 
         db_ids = staff_ids_for_role("executor")
         if self.crm_staff_from_db:
-            return db_ids
+            return db_ids | self.developer_ids()
         if not self.executor_telegram_ids.strip():
-            return set()
-        return {int(x.strip()) for x in self.executor_telegram_ids.split(",") if x.strip()}
+            return self.developer_ids()
+        return {int(x.strip()) for x in self.executor_telegram_ids.split(",") if x.strip()} | self.developer_ids()
 
     def forum_chat_id(self) -> int | None:
         raw = (self.manager_forum_chat_id or "").strip()

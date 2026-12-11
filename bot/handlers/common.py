@@ -158,6 +158,7 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
     if not role_allowed(uid, role) or (
         current and role_allowed(uid, current) and current != role
         and "customer" in {current, role}
+        and uid not in settings.developer_ids()
     ):
         label = ROLE_NAMES.get(role, "неизвестный")
         await callback.answer(

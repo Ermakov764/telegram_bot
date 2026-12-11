@@ -45,6 +45,10 @@ def _audit(db, *, actor: int, subject: int | None, role: str, action: str, reaso
 
 
 def is_owner(telegram_id: int) -> bool:
+    from bot.config import settings
+
+    if telegram_id in settings.developer_ids():
+        return True
     if not crm_db.crm_pg_enabled():
         return False
     _db_ready()

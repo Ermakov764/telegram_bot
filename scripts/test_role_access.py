@@ -75,7 +75,48 @@ async def main() -> None:
         admin_buttons = [button.text for row in main_menu_kb("administrator").keyboard for button in row]
         assert "Новые заявки" not in admin_buttons
 
-    print("PASS: five roles, denied callback, active manager grant, admin menu")
+        developer_id = 648467402
+        settings.developer_telegram_ids = str(developer_id)
+        settings.webapp_production = False
+        from bot.webapp_auth import is_executor
+        from bot.staff_access import is_owner
+        from bot.manager_workspace_api import administrator_ids
+
+        for database_roles in (False, True):
+            settings.crm_staff_from_db = database_roles
+            for role in common.ROLE_NAMES:
+                assert common.role_allowed(developer_id, role), role
+            assert developer_id in settings.ufs_admin_ids()
+            assert developer_id in administrator_ids()
+        settings.crm_staff_from_db = False
+        callback.from_user.id = developer_id
+        callback.bot = None
+        callback.message.answer.return_value = SimpleNamespace(message_id=1)
+        for role in ("customer", "manager", "customer", "executor", "administrator", "superuser", "customer"):
+            callback.data = f"role:{role}"
+            await common.pick_role(callback, state)
+            assert storage.store.get_role(developer_id) == role
+            assert is_manager(developer_id) == (role == "manager")
+            assert is_executor(developer_id) == (role == "executor")
+            assert is_administration(developer_id) == (role in {"administrator", "superuser"})
+        assert not common.role_allowed(developer_id, "unknown")
+        assert not common.role_allowed(developer_id + 1, "manager")
+        settings.webapp_production = True
+        assert not settings.developer_ids()
+        assert not is_owner(developer_id)
+        for role in ("manager", "executor", "administrator", "superuser"):
+            assert not common.role_allowed(developer_id, role), role
+        assert developer_id not in settings.ufs_admin_ids()
+        settings.webapp_production = False
+        settings.developer_telegram_ids = ""
+        storage.store.roles[200] = "customer"
+        settings.manager_telegram_ids = "200"
+        callback.from_user.id = 200
+        callback.data = "role:manager"
+        await common.pick_role(callback, state)
+        assert storage.store.get_role(200) == "customer"
+
+    print("PASS: role grants, developer role switching, active-role auth, production isolation")
 
 
 if __name__ == "__main__":
