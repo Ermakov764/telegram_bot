@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import asdict
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -69,6 +70,20 @@ def revision(st: MemoryStore, app: ApplicationDraft) -> int:
     return int(hashlib.sha256(encoded).hexdigest()[:12], 16)
 
 
+def _catalog_display_name(item: dict) -> str:
+    """Return a filename, not a repeated chat caption.
+
+    Older inbox rows stored the caption ("Чек оплаты: file.pdf") as the only
+    available file name. The chat bubble already renders that caption, so the
+    attachment card should show just the filename.
+    """
+    raw = str(item.get("name") or item.get("file_name") or "Файл").strip() or "Файл"
+    cleaned = re.sub(
+        r"^(?:Чек оплаты|Файл|Вложение):\s*", "", raw, flags=re.IGNORECASE
+    ).strip()
+    return cleaned or raw
+
+
 def file_catalog(st: MemoryStore, app: ApplicationDraft) -> dict[str, dict]:
     """Stable opaque IDs for both existing Telegram files and new uploads."""
     catalog = {}
@@ -78,9 +93,16 @@ def file_catalog(st: MemoryStore, app: ApplicationDraft) -> dict[str, dict]:
             return None
         digest = hashlib.sha256(f"{key}:{item['file_id']}".encode()).hexdigest()[:20]
         file_id = f"{app.id}_{digest}"
+        # The same Telegram file may be referenced by a message row and by a
+        # receipt snapshot. The opaque content key lets the Mini App collapse
+        # those references without exposing the Telegram file_id.
+        content_key = hashlib.sha256(
+            f"{app.id}:{item['file_id']}".encode()
+        ).hexdigest()[:20]
         catalog[file_id] = {
             **item, "id": file_id, "category": category,
-            "name": item.get("name") or item.get("file_name") or "Файл",
+            "contentKey": content_key,
+            "name": _catalog_display_name(item),
             "size": int(item.get("size") or 0), **extra,
         }
         return file_id
@@ -178,8 +200,38 @@ def row_status(st, app, order):
     }.get(order.status, "work")
 
 
-def _catalog_ids_for_telegram_file(catalog: dict[str, dict], telegram_file_id: str) -> list[str]:
-    return [file_id for file_id, item in catalog.items() if item.get("file_id") == telegram_file_id]
+def _catalog_id_for_telegram_file(catalog: dict[str, dict], telegram_file_id: str) -> str | None:
+    """Choose the richest catalog entry for one physical Telegram file.
+
+    The catalog intentionally contains multiple entries for the same Telegram
+    file: a chat message, a payment receipt snapshot, a material, etc. They all
+    resolve to the same bytes, so a chat attachment must use only one of them.
+    Prefer an entry with a real size and a real filename over the short caption
+    row ("Чек оплаты: …"), which historically had no name/size metadata.
+    """
+    candidates = [
+        (file_id, item)
+        for file_id, item in catalog.items()
+        if item.get("file_id") == telegram_file_id
+    ]
+    if not candidates:
+        return None
+
+    def quality(pair: tuple[str, dict]) -> tuple[int, int, int, int, int]:
+        item = pair[1]
+        name = str(item.get("name") or "").strip()
+        size = int(item.get("size") or 0)
+        generic = name.casefold() in {"", "файл", "вложение", "file", "document"}
+        caption = name.casefold().startswith(("чек оплаты:", "файл:", "вложение:"))
+        return (
+            int(size > 0),
+            int(not generic),
+            int(not caption),
+            int(bool(item.get("mime") or item.get("content_kind"))),
+            int(item.get("category") == "payment"),
+        )
+
+    return max(candidates, key=quality)[0]
 
 
 def chat_message_rows(st, app, order, catalog: dict[str, dict]) -> dict[str, list[dict]]:
@@ -196,9 +248,9 @@ def chat_message_rows(st, app, order, catalog: dict[str, dict]) -> dict[str, lis
                     "manager": "Менеджер",
                 }
                 if record.get("file_id"):
-                    ids = _catalog_ids_for_telegram_file(catalog, record["file_id"])
-                    if ids:
-                        item["fileIds"] = ids
+                    file_id = _catalog_id_for_telegram_file(catalog, record["file_id"])
+                    if file_id:
+                        item["fileIds"] = [file_id]
                     else:
                         item["file"] = record.get("file_name") or "Вложение"
                 if record.get("msg_id"):
@@ -223,9 +275,9 @@ def chat_message_rows(st, app, order, catalog: dict[str, dict]) -> dict[str, lis
             attachment = record.get("attachment") or {}
             telegram_id = attachment.get("file_id")
             if telegram_id:
-                ids = _catalog_ids_for_telegram_file(catalog, telegram_id)
-                if ids:
-                    item["fileIds"] = ids
+                file_id = _catalog_id_for_telegram_file(catalog, telegram_id)
+                if file_id:
+                    item["fileIds"] = [file_id]
                 else:
                     item["file"] = attachment.get("name") or "Файл"
             if record.get("id"):

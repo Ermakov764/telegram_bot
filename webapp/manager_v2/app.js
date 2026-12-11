@@ -591,7 +591,7 @@ function renderChat(r) {
     other = role === "customer" ? "executor" : "customer",
     current = info[r.status];
   $("detail").innerHTML =
-    `<div class="chat-shell"><header class="chat-top"><button class="secondary" id="chatBack" aria-label="Назад к списку">←</button><div class="chat-top-info"><b>${esc(r.displayId || r.id)} · ${esc(r.title)}</b><small>${current[0]} · ${esc(r.due)} · ${esc(ownerText(r))}</small></div><button class="secondary" id="chatCard">Карточка ↗</button></header><aside class="chat-switch" role="group" aria-label="Собеседники по заказу"><div class="chat-people"><div class="role-kicker">ПЕРЕПИСКИ ПО ЗАКАЗУ</div>${["customer", "executor"].map((k) => roleButton(r, k)).join("")}</div>${toolsHTML(r)}<span id="chatNotice" role="status" aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)"></span></aside><div class="chat-thread" id="thread" role="log" aria-label="Переписка: ${esc(who)}"><div class="chat-date">Сегодня</div>${msgs.map((m) => `<div class="msg ${m.me ? "me" : ""}"><div>${esc(m.text)}</div>${m.fileIds?.length ? fileStack(m.fileIds) : m.file ? `<div class="file">▤ ${esc(m.file)} · содержимое не загружено</div>` : ""}<div class="msg-meta"><span>${m.me ? esc(m.manager || "Менеджер") : esc(who)}</span><span>${esc(m.time || "")}</span></div></div>`).join("")}</div>${r.status !== "closed" ? `<div class="chat-compose">${macroBar(r, role)}<div class="recipient">Отправка: <b>${roleTitle(role)} · ${esc(who)}</b></div>${attachments[key]?.length ? fileStack(attachments[key], true) : ""}<form id="chatForm" class="compose"><button id="attach" type="button" class="chat-attach" aria-label="Прикрепить файл">＋</button><input id="chatFile" type="file" multiple hidden><textarea rows="1" id="message" placeholder="Сообщение…" aria-label="Сообщение для ${esc(who)}">${esc(drafts[key] || "")}</textarea><button type="submit" class="primary" aria-label="Отправить сообщение">➤</button></form></div>` : '<div class="chat-compose muted">Переписка закрыта</div>'}</div>`;
+    `<div class="chat-shell"><header class="chat-top"><button class="secondary" id="chatBack" aria-label="Назад к списку">←</button><div class="chat-top-info"><b>${esc(r.displayId || r.id)} · ${esc(r.title)}</b><small>${current[0]} · ${esc(r.due)} · ${esc(ownerText(r))}</small></div><button class="secondary" id="chatCard">Карточка ↗</button></header><aside class="chat-switch" role="group" aria-label="Собеседники по заказу"><div class="chat-people"><div class="role-kicker">ПЕРЕПИСКИ ПО ЗАКАЗУ</div>${["customer", "executor"].map((k) => roleButton(r, k)).join("")}</div>${toolsHTML(r)}<span id="chatNotice" role="status" aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)"></span></aside><div class="chat-thread" id="thread" role="log" aria-label="Переписка: ${esc(who)}"><div class="chat-date">Сегодня</div>${msgs.map((m) => `<div class="msg ${m.me ? "me" : ""}"><div>${esc(m.text)}</div>${m.fileIds?.length ? fileStack(m.fileIds, false, true) : m.file ? `<div class="file">▤ ${esc(m.file)} · содержимое не загружено</div>` : ""}<div class="msg-meta"><span>${m.me ? esc(m.manager || "Менеджер") : esc(who)}</span><span>${esc(m.time || "")}</span></div></div>`).join("")}</div>${r.status !== "closed" ? `<div class="chat-compose">${macroBar(r, role)}<div class="recipient">Отправка: <b>${roleTitle(role)} · ${esc(who)}</b></div>${attachments[key]?.length ? fileStack(attachments[key], true, true) : ""}<form id="chatForm" class="compose"><button id="attach" type="button" class="chat-attach" aria-label="Прикрепить файл">＋</button><input id="chatFile" type="file" multiple hidden><textarea rows="1" id="message" placeholder="Сообщение…" aria-label="Сообщение для ${esc(who)}">${esc(drafts[key] || "")}</textarea><button type="submit" class="primary" aria-label="Отправить сообщение">➤</button></form></div>` : '<div class="chat-compose muted">Переписка закрыта</div>'}</div>`;
   $("chatTools").dataset.order = r.id;
   $("chatTools").scrollTop = panelScroll;
   $("chatTools")
@@ -3021,17 +3021,109 @@ function fileSize(n) {
       ? (n / 1024).toFixed(1) + " КБ"
       : (n / 1048576).toFixed(1) + " МБ";
 }
-function fileStack(ids, removable = false) {
-  return ids?.length
-    ? `<div class="file-stack">${ids
-        .map((id) => {
-          const f = fileRegistry.get(id);
-          if (!f) return "";
-          return `<div class="attachment-card"><div class="attachment-title"><span aria-hidden="true">▤</span><div><b>${esc(f.name)}</b><small>${fileSize(f.size)}${f.type ? " · " + esc(f.type.split("/").pop()) : ""}</small></div></div><div class="attachment-actions"><button type="button" data-preview-file="${id}">Открыть</button><a href="${esc(f.url)}" download="${esc(f.name)}">Скачать ↓</a>${removable ? `<button type="button" data-remove-file="${id}">Удалить ×</button>` : ""}</div></div>`;
-        })
-        .join("")}</div>`
-    : '<p class="muted">Файлов пока нет</p>';
+function fileVisual(f) {
+  const name = String(f?.name || "");
+  const dot = name.lastIndexOf(".");
+  const ext = (dot > 0 ? name.slice(dot + 1) : "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const type = String(f?.type || "").toLowerCase();
+  let kind = "file";
+  if (type.startsWith("image/") || ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif"].includes(ext))
+    kind = "image";
+  else if (ext === "pdf" || type === "application/pdf") kind = "pdf";
+  else if (["doc", "docx", "rtf", "odt"].includes(ext)) kind = "word";
+  else if (["xls", "xlsx", "csv", "ods"].includes(ext)) kind = "sheet";
+  else if (["ppt", "pptx", "odp"].includes(ext)) kind = "slides";
+  else if (["zip", "rar", "7z", "tar", "gz"].includes(ext)) kind = "archive";
+  else if (["txt", "md", "json", "xml", "log"].includes(ext)) kind = "text";
+  else if (["mp4", "mov", "webm", "avi", "mkv"].includes(ext) || type.startsWith("video/")) kind = "video";
+  else if (["mp3", "wav", "ogg", "m4a", "flac"].includes(ext) || type.startsWith("audio/")) kind = "audio";
+  const badge = {
+    image: ext === "jpeg" ? "JPG" : ext ? ext.slice(0, 4).toUpperCase() : "IMG",
+    pdf: "PDF",
+    word: "DOC",
+    sheet: ext === "csv" ? "CSV" : ext === "ods" ? "ODS" : "XLS",
+    slides: "PPT",
+    archive: ext === "rar" ? "RAR" : ext === "7z" ? "7Z" : "ZIP",
+    text: "TXT",
+    video: "VID",
+    audio: "AUD",
+    file: ext ? ext.slice(0, 4).toUpperCase() : "FILE",
+  }[kind];
+  const typeLabel = {
+    image: "Изображение",
+    pdf: "PDF-документ",
+    word: "Документ",
+    sheet: "Таблица",
+    slides: "Презентация",
+    archive: "Архив",
+    text: "Текст",
+    video: "Видео",
+    audio: "Аудио",
+    file: "Файл",
+  }[kind];
+  return { kind, badge, typeLabel };
 }
+function fileWord(n) {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return "файл";
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "файла";
+  return "файлов";
+}
+function fileEntryRank(f) {
+  const size = Number(f?.size) || 0;
+  const name = String(f?.name || "").trim();
+  const generic = !name || ["файл", "вложение", "file", "document"].includes(name.casefold());
+  const caption = /^(Чек оплаты|Файл|Вложение):/i.test(name);
+  return (size > 0 ? 8 : 0) + (generic ? 0 : 4) + (caption ? 0 : 2) + (f?.url ? 1 : 0);
+}
+function uniqueFileEntries(ids) {
+  const seen = new Map();
+  const entries = [];
+  for (const id of ids || []) {
+    const f = fileRegistry.get(id);
+    if (!f) continue;
+    const key = f.contentKey
+      ? `content:${f.contentKey}`
+      : f.file_id
+        ? `telegram:${f.file_id}`
+        : `id:${id}`;
+    if (seen.has(key)) {
+      const index = seen.get(key);
+      if (fileEntryRank(f) > fileEntryRank(entries[index].file))
+        entries[index] = { id, file: f };
+      continue;
+    }
+    seen.set(key, entries.length);
+    entries.push({ id, file: f });
+  }
+  return entries;
+}
+function chatFileRow(id, f, removable) {
+  const visual = fileVisual(f);
+  const name = esc(f.name || "Файл");
+  const size = Number(f.size) > 0 ? fileSize(Number(f.size)) : "Размер не указан";
+  const meta = esc(`${visual.typeLabel} · ${size}`);
+  const downloadIcon =
+    '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v10m0 0 4-4m-4 4-4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  return `<div class="chat-file"><button type="button" class="chat-file__open" data-preview-file="${esc(id)}" aria-label="Открыть ${name}"><span class="chat-file__icon chat-file__icon--${visual.kind}" aria-hidden="true">${esc(visual.badge)}</span><span class="chat-file__body"><b class="chat-file__name">${name}</b><small class="chat-file__meta">${meta}</small></span></button><button type="button" class="chat-file__action" data-download-file="${esc(id)}" aria-label="Скачать ${name}" title="Скачать">${downloadIcon}</button>${removable ? `<button type="button" class="chat-file__action chat-file__remove" data-remove-file="${esc(id)}" aria-label="Убрать ${name}" title="Убрать">×</button>` : ""}</div>`;
+}
+function fileStack(ids, removable = false, compact = false) {
+  const entries = uniqueFileEntries(ids);
+  if (!entries.length) return '<p class="muted">Файлов пока нет</p>';
+  if (compact) {
+    const visible = entries.slice(0, 3);
+    const hidden = entries.slice(3);
+    return `<div class="chat-files"><div class="chat-files__list">${visible.map(({ id, file }) => chatFileRow(id, file, removable)).join("")}</div>${hidden.length ? `<details class="chat-files__more"><summary>Показать ещё ${hidden.length} ${fileWord(hidden.length)}</summary><div class="chat-files__list">${hidden.map(({ id, file }) => chatFileRow(id, file, removable)).join("")}</div></details>` : ""}</div>`;
+  }
+  return `<div class="file-stack">${entries
+    .map(({ id, file: f }) => {
+      const visual = fileVisual(f);
+      return `<div class="attachment-card"><div class="attachment-title"><span class="attachment-type attachment-type--${visual.kind}" aria-hidden="true">${esc(visual.badge)}</span><div><b>${esc(f.name)}</b><small>${fileSize(f.size)}${f.type ? " · " + esc(f.type.split("/").pop()) : ""}</small></div></div><div class="attachment-actions"><button type="button" data-preview-file="${id}">Открыть</button><button type="button" data-download-file="${id}">Скачать ↓</button>${removable ? `<button type="button" data-remove-file="${id}">Удалить ×</button>` : ""}</div></div>`;
+    })
+    .join("")}</div>`;
+}
+window.ManagerFileStack = fileStack;
 function paymentFileLibrary(r) {
   const sets = [];
   const add = (label, ids) => {

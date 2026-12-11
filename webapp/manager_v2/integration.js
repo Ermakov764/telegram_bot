@@ -112,7 +112,7 @@ function chatOverlayActive() {
   );
 }
 function chatMessageHtml(message, who) {
-  return `<div class="msg ${message.me ? "me" : ""}"><div>${esc(message.text)}</div>${message.fileIds?.length ? fileStack(message.fileIds) : message.file ? `<div class="file">▤ ${esc(message.file)} · содержимое не загружено</div>` : ""}<div class="msg-meta"><span>${message.me ? esc(message.manager || "Менеджер") : esc(who)}</span><span>${esc(message.time || "")}</span></div></div>`;
+  return `<div class="msg ${message.me ? "me" : ""}"><div>${esc(message.text)}</div>${message.fileIds?.length ? fileStack(message.fileIds, false, true) : message.file ? `<div class="file">▤ ${esc(message.file)} · содержимое не загружено</div>` : ""}<div class="msg-meta"><span>${message.me ? esc(message.manager || "Менеджер") : esc(who)}</span><span>${esc(message.time || "")}</span></div></div>`;
 }
 function appendChatMessages(row, role, fromIndex) {
   const thread = $("thread");
@@ -823,6 +823,25 @@ function bindPreviewDownload(id, item) {
       toast(error.message);
     }
   };
+}
+
+async function downloadRegistryFile(id) {
+  const item = fileRegistry.get(id);
+  if (!item) return toast("Файл недоступен");
+  try {
+    if (item.file) return downloadBlob(item.file, item.name);
+    if (item.url) {
+      const anchor = document.createElement("a");
+      anchor.href = item.url;
+      anchor.download = item.name;
+      anchor.click();
+      return;
+    }
+    if (serverConnected) return downloadBlob(await serverApi.file(id), item.name);
+    toast("Файл недоступен без связи с сервером");
+  } catch (error) {
+    toast(error.message);
+  }
 }
 
 async function ensurePreviewBlob(id, item) {

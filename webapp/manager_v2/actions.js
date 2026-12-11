@@ -85,8 +85,7 @@ window.addEventListener("click", async event => {
   const previewId = button.matches("a[download]") && button.closest(".mat-file")?.querySelector("[data-preview-file]")?.dataset.previewFile;
   if (button.dataset.downloadFile || previewId) {
     stopLocal(event);
-    const item = fileRegistry.get(button.dataset.downloadFile || previewId);
-    try {downloadBlob(await serverApi.file(item.id), item.name);} catch (error) {toast(error.message);}
+    await downloadRegistryFile(button.dataset.downloadFile || previewId);
   } else if (button.hasAttribute("data-mat-all")) {
     stopLocal(event);
     await runServerCommand(matRow, "material.select_approved");
@@ -149,12 +148,8 @@ window.addEventListener("change", async event => {
   }
 }, true);
 
-fileStack = function (ids, removable = false) {
-  return `<div class="file-stack">${ids.map(id => {
-    const item = fileRegistry.get(id);
-    if (!item) return "";
-    return `<div class="file"><span>${esc(item.name)} <small>${fileSize(item.size)}</small></span><div class="file-actions"><button type="button" class="secondary" data-preview-file="${esc(id)}">Посмотреть</button><button type="button" class="secondary" data-download-file="${esc(id)}">Скачать</button>${removable ? `<button type="button" class="secondary" data-remove-file="${esc(id)}" aria-label="Убрать файл">×</button>` : ""}</div></div>`;
-  }).join("")}</div>`;
+fileStack = function (ids, removable = false, compact = false) {
+  return window.ManagerFileStack(ids, removable, compact);
 };
 
 initReqMacros = function (row) {
