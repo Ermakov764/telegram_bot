@@ -38,7 +38,14 @@ html.tg-use-vh .shell {
   width: 100%;
 }
 @media (min-width: 1280px) {
+  /* Telegram Desktop pins .shell inline to the viewport height, which breaks
+     sticky positioning for the rail: it scrolls away with the first screen. */
+  html.tg-use-vh .shell {
+    height: auto !important;
+    min-height: 100vh !important;
+  }
   html.tg-use-vh .rail {
+    align-self: start;
     height: 100vh;
     max-height: 100vh;
   }
