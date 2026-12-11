@@ -67,8 +67,11 @@
   };
   const ico = (k) =>
     `<svg class="ad-icon" viewBox="0 0 24 24" aria-hidden="true">${icons[k] || icons.file}</svg>`;
-  const btn = (act, title, icon = "", value = "", cls = "secondary") =>
-    `<button type="button" class="ad-btn ${cls}" data-ad="${act}" data-av="${esc(value)}">${icon ? ico(icon) : ""}<span>${esc(title)}</span></button>`;
+  const btn = (act, title, icon = "", value = "", cls = "secondary") => {
+    const iconOnly = cls.split(/\s+/).includes("ad-iconbtn");
+    const label = iconOnly ? ` aria-label="${esc(title)}" title="${esc(title)}"` : "";
+    return `<button type="button" class="ad-btn ${cls}" data-ad="${act}" data-av="${esc(value)}"${label}>${icon ? ico(icon) : ""}<span class="${iconOnly ? "ad-btn-label" : ""}">${esc(title)}</span></button>`;
+  };
   const empty = (t, s = "") =>
     `<div class="ad-empty">${ico("inbox")}<b>${esc(t)}</b>${s ? `<small>${esc(s)}</small>` : ""}</div>`;
 
@@ -143,7 +146,7 @@
     const backBtn = dialogBack.length
       ? btn("dlgBack", "Назад", "history", "", "secondary")
       : "";
-    dlg.innerHTML = `<header class="ad-dhead"><div><h2 id="adTitle">${esc(title)}</h2>${sub ? `<small>${esc(sub)}</small>` : ""}</div><div class="ad-row">${backBtn}<button type="button" class="ad-btn secondary ad-iconbtn" data-ad="closeDlg">${ico("close")}</button></div></header><div class="ad-dbody">${body}</div><footer class="ad-dfoot">${foot}</footer>`;
+    dlg.innerHTML = `<header class="ad-dhead"><div><h2 id="adTitle">${esc(title)}</h2>${sub ? `<small>${esc(sub)}</small>` : ""}</div><div class="ad-row">${backBtn}<button type="button" class="ad-btn secondary ad-iconbtn" data-ad="closeDlg" aria-label="Закрыть" title="Закрыть">${ico("close")}</button></div></header><div class="ad-dbody">${body}</div><footer class="ad-dfoot">${foot}</footer>`;
     if (!dlg.open) dlg.showModal();
   }
 
@@ -344,13 +347,14 @@
     return `${head}${tailStart}<div class="ad-table-wrap" id="adResults"><table class="ad-table"><thead><tr>${bulkMode ? "<th></th>" : ""}<th>Заказ</th><th>Менеджер</th><th>Статус</th><th>Срок</th><th>Стоимость</th><th></th></tr></thead><tbody>${data.rows
       .map(
         (r) =>
-          `<tr>${bulkMode ? `<td><input type="checkbox" data-pick="${esc(r.id)}" ${selected.has(r.id) ? "checked" : ""}></td>` : ""}<td data-label="Заказ"><b>${esc(r.id)}</b>${esc(r.title)}</td><td data-label="Менеджер">${esc(r.managerId ? mname(r.managerId) : "—")}</td><td data-label="Статус">${esc(r.statusLabel)}</td><td data-label="Срок" class="${r.late ? "ad-danger" : ""}">${esc(r.due || "—")}</td><td data-label="Стоимость">${r.amount ? currency(r.amount) : "—"}</td><td>${btn("detail", "Открыть", "", r.id)}</td></tr>`,
+          `<tr>${bulkMode ? `<td><input type="checkbox" data-pick="${esc(r.id)}" ${selected.has(r.id) ? "checked" : ""}></td>` : ""}<td data-label="Заказ"><b>${esc(r.displayId || r.id)}</b><small>${esc(r.title)}</small></td><td data-label="Менеджер">${esc(r.managerId ? mname(r.managerId) : "—")}</td><td data-label="Статус">${esc(r.statusLabel)}</td><td data-label="Срок" class="${r.late ? "ad-danger" : ""}">${esc(r.due || "—")}</td><td data-label="Стоимость">${r.amount ? currency(r.amount) : "—"}</td><td>${btn("detail", "Открыть", "", r.id)}</td></tr>`,
       )
       .join("")}</tbody></table></div>`;
   }
 
   function rowCardCompact(r) {
-    return `<article class="ad-card"><button class="ad-open" type="button" data-ad="detail" data-av="${esc(r.id)}"><small>${esc(r.id)}</small><b>${esc(r.title)}</b><small>${esc(mname(r.managerId))}</small></button>${btn("detail", "Открыть", "", r.id)}</article>`;
+    const manager = r.managerId ? mname(r.managerId) : "Не назначен";
+    return `<article class="ad-card"><button class="ad-open" type="button" data-ad="detail" data-av="${esc(r.id)}"><small>${esc(r.displayId || r.id)}</small><b>${esc(r.title)}</b><small>${esc(manager)}</small></button>${btn("detail", "Открыть", "", r.id)}</article>`;
   }
 
   async function pageAnalytics() {
@@ -638,7 +642,7 @@
     const title = [...nav, ["more", "Ещё"]].find((n) => n[0] === page)?.[1] || "Обзор";
     const unread = boot?.adminUnread ? ` · ${boot.adminUnread}` : "";
     const noticeUnread = Number(boot?.noticesUnread || 0);
-    const noticeBtn = btn("notices", noticeUnread ? String(noticeUnread) : "", "bell", "", "secondary ad-iconbtn");
+    const noticeBtn = `<button type="button" class="ad-btn secondary ad-iconbtn" data-ad="notices" aria-label="Уведомления" title="Уведомления">${ico("bell")}${noticeUnread ? `<span class="ad-badge">${esc(String(noticeUnread))}</span>` : ""}</button>`;
     root.innerHTML = `<aside class="ad-rail"><div class="ad-brand"><span class="ad-logo">Б</span><div><b>Биржа</b><small>Панель администратора<br>V1.1+</small></div></div>${mainNav.map(navBtn).join("")}<div class="ad-rail-label">ИНСТРУМЕНТЫ</div>${extrasNav.map(navBtn).join("")}${boot?.owner ? ownerNav.map(navBtn).join("") : ""}</aside><main class="ad-main"><div class="ad-wrap"><header class="ad-header"><div><div class="ad-eyebrow">Управление биржей</div><h1>${esc(title)}</h1></div><div class="ad-header-controls">${boot?.owner ? '<a class="ad-btn secondary" href="/owner">👑 Владелец</a>' : ""}${noticeBtn}${btn("search", "Поиск по CRM", "search", "", "secondary ad-iconbtn")}<span class="ad-label">${btn("page", "Чат" + unread, "chat", "chat")}</span>${btn("refresh", "Обновить", "check", "", "secondary ad-iconbtn")}</div></header><div id="adContent"></div></div></main><nav class="ad-bottom">${mobileNav.map(navBtn).join("")}</nav>`;
     await draw();
   }
