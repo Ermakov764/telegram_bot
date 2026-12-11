@@ -255,6 +255,21 @@
     archive: (id, fileIds) => request(`/api/manager/requests/${encodeURIComponent(id)}/archive`, {method:"POST", body:{file_ids:fileIds}, blob:true}),
     events: (since = 0, epoch = "") =>
       request(`/api/manager/events?since=${encodeURIComponent(since)}&epoch=${encodeURIComponent(epoch || "")}`),
+    handoffs: () => request("/api/manager/handoffs"),
+    previewHandoff: (body) =>
+      request("/api/manager/handoffs/preview", { method: "POST", body }),
+    createHandoff: (body) =>
+      request("/api/manager/handoffs", { method: "POST", body }),
+    acceptHandoff: (id, expectedVersion) =>
+      request(`/api/manager/handoffs/${encodeURIComponent(id)}/accept`, {
+        method: "POST",
+        body: { expected_version: expectedVersion },
+      }),
+    cancelHandoff: (id, reason) =>
+      request(`/api/manager/handoffs/${encodeURIComponent(id)}/cancel`, {
+        method: "POST",
+        body: { reason },
+      }),
     sendCustomerChat: (appId, { text = "", files = [], caption = "", replyToMsgId = "" } = {}) => {
       const path = files.length > 1
         ? `/api/manager/applications/${encodeURIComponent(appId)}/messages/files`

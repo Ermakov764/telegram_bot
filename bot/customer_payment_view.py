@@ -8,6 +8,7 @@ from bot.application_status import application_status_key, application_status_la
 from bot.config import settings
 from bot.quote_backfill import backfill_quote_fields
 from bot.payment_receipt_util import receipt_file_entries, receipt_summary_name
+from bot.payment_schedule import schedule_summary
 from bot.storage import ApplicationDraft, store
 
 
@@ -17,6 +18,7 @@ def customer_payment_payload(app: ApplicationDraft) -> dict[str, Any]:
         store.save()
     receipt = app.payment_receipt if isinstance(app.payment_receipt, dict) else None
     pending = store.has_open_payment_verify(app.id)
+    order = store.order_for_application(app.id)
     price = app.amount_due()
     requisites = app.customer_requisites()
     can_pay = (
@@ -28,7 +30,7 @@ def customer_payment_payload(app: ApplicationDraft) -> dict[str, Any]:
     )
     return {
         "application_id": app.id,
-        "id_short": app.id[:8],
+        "id_short": app.customer_number or app.id[:8],
         "topic": app.topic,
         "work_type": app.work_type_name,
         "parts_count": app.parts_count or 0,
@@ -38,10 +40,24 @@ def customer_payment_payload(app: ApplicationDraft) -> dict[str, Any]:
             {key: stage[key] for key in ("description", "amount_rub", "status") if key in stage}
             for stage in app.payment_stages
         ],
+        "payment_schedule": schedule_summary(app),
+        "schedule_mode": app.schedule_mode,
         "current_stage": app.current_stage,
+        "quote_status": app.status,
+        "quote_sent_at": app.quote_sent_at,
+        "quote_accepted_at": app.quote_accepted_at,
+        "can_accept_quote": app.status == "quote_sent",
+        "price_rub_quote": app.price_rub,
+        "overpayment_rub": sum(
+            int(stage.get("overpayment_rub") or 0)
+            for stage in (app.payment_schedule or [])
+        ),
         "payment_requisites": requisites,
         "payment_comment": app.manager_panel.get("payment_comment", ""),
-        "transfer_comment_hint": f"#{app.id[:8]}",
+        "transfer_comment_hint": (
+            f"{getattr(order, 'number', '') or app.id[:8]} "
+            f"{(app.payment_schedule or app.payment_stages or [{}])[min(app.current_stage, max(0, len(app.payment_schedule or app.payment_stages or [{}]) - 1))].get('payment_code', 'П1')}"
+        ),
         "status": app.status,
         "status_display": application_status_key(app),
         "status_label": application_status_label(app),

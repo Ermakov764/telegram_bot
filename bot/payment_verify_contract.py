@@ -15,8 +15,8 @@ def validate_manager_payment_confirm(app, payload: dict) -> int:
     )
     actual_amount = money_integer(payload.get("actualAmount"), "сумму поступления", minimum=1)
     require(
-        actual_amount == app.amount_due() and payload.get("bankConfirmed") is True,
-        "Проверьте фактическое поступление и сумму платежа",
+        payload.get("bankConfirmed") is True,
+        "Подтвердите фактическое поступление по банковской выписке",
     )
     return actual_amount
 

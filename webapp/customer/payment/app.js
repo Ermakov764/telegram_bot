@@ -81,6 +81,38 @@ function authHeaders() {
   return headers;
 }
 
+function telemetryId() {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  }
+}
+
+function trackProduct(eventName, properties = {}) {
+  if (!appId) return;
+  const headers = { "Content-Type": "application/json", ...authHeaders() };
+  fetch(apiUrl("/api/superuser/telemetry/events"), {
+    method: "POST",
+    headers,
+    keepalive: true,
+    body: JSON.stringify({
+      events: [{
+        event_id: telemetryId(),
+        event_name: eventName,
+        occurred_at: new Date().toISOString(),
+        attempt_id: appId,
+        session_id: `payment:${appId}`.slice(0, 80),
+        screen_id: "payment",
+        ui_version: "customer_payment_v1",
+        properties,
+      }],
+    }),
+  }).catch(() => {
+    /* Telemetry is best-effort and must not block payment. */
+  });
+}
+
 function showError(msg) {
   hide($("loader"));
   hide($("app"));
@@ -211,9 +243,11 @@ function renderView(data) {
 
   const priceStr = formatRub(data.price_rub);
   $("priceRub").textContent = priceStr || "Сумма уточняется";
-  setVisible($("partsHint"), data.payment_stages?.length > 0 || data.parts_count > 1);
-  if (data.payment_stages?.length) {
-    $("partsHint").textContent = `Платёж ${data.current_stage + 1} из ${data.payment_stages.length} · ${data.payment_stages[data.current_stage].description} · всего ${formatRub(data.total_price_rub)}`;
+  const schedule = data.payment_schedule || data.payment_stages || [];
+  setVisible($("partsHint"), schedule.length > 1 || data.parts_count > 1);
+  if (schedule.length > 1) {
+    const current = schedule[Math.min(data.current_stage || 0, schedule.length - 1)] || schedule[0];
+    $("partsHint").textContent = `Платёж ${current.payment_code || "П" + (current.sequence || 1)} из ${schedule.length} · ${current.description || ""} · всего ${formatRub(data.total_price_rub)}`;
   } else if (data.parts_count > 1) {
     $("partsHint").textContent = `Оплата за весь заказ (${data.parts_count} частей)`;
   }
@@ -227,7 +261,18 @@ function renderView(data) {
   hide($("panelPending"));
   hide($("panelBlocked"));
   hide($("panelPay"));
+  hide($("panelQuote"));
   hide($("bannerReject"));
+
+  if (data.can_accept_quote) {
+    show($("panelQuote"));
+    $("quotePrice").textContent = formatRub(data.price_rub_quote || data.total_price_rub) || "—";
+    $("btnAcceptQuote").disabled = false;
+    $("quoteSchedule").innerHTML = (data.payment_schedule || [])
+      .map((row) => `<li>${row.payment_code || "П" + row.sequence}: ${formatRub(row.amount_rub) || "—"}${row.before_delivery ? " — до выдачи" : " — до начала работы"}</li>`)
+      .join("");
+    return;
+  }
 
   if (data.payment_pending) {
     show($("panelPending"));
@@ -320,6 +365,7 @@ async function loadPayment() {
     hide($("loader"));
     show($("app"));
     renderView(data);
+    trackProduct("payment_details_opened", { surface: "customer_payment" });
   } catch (e) {
     showError(String(e.message || e));
   }
@@ -335,8 +381,8 @@ $("btnCopyReq")?.addEventListener("click", async () => {
   const blob = `${text}\n\nКомментарий к переводу: ${hint}`;
   try {
     await navigator.clipboard.writeText(blob);
-    tg?.showPopup?.({ message: "Реквизиты скопированы" }) ||
-      tg?.showAlert?.("Скопировано");
+    if (tg?.showPopup) tg.showPopup({ message: "Реквизиты скопированы" });
+    else tg?.showAlert?.("Скопировано");
   } catch {
     tg?.showAlert?.("Не удалось скопировать");
   }
@@ -371,22 +417,48 @@ $("btnSubmit")?.addEventListener("click", async () => {
   const n = selectedFiles.length;
   setUploadBusy(true, { count: n });
   btn.textContent = "Отправка…";
+  trackProduct("file_upload_started", { file_size_bucket: n > 1 ? "multi" : "single" });
   try {
     const data = await apiPostFiles(
       `/api/customer/applications/${encodeURIComponent(appId)}/report-paid`,
       selectedFiles
     );
+    trackProduct("receipt_uploaded", { result: "success", file_size_bucket: n > 1 ? "multi" : "single" });
     selectedFiles = [];
     $("fileInput").value = "";
     renderFileList();
     renderView(data);
     tg?.HapticFeedback?.notificationOccurred?.("success");
   } catch (e) {
+    trackProduct("action_failed", { error_code: "receipt_upload_failed" });
     tg?.showAlert?.(String(e.message || e));
   } finally {
     setUploadBusy(false);
     btn.textContent = prev;
     updateSubmitState();
+  }
+});
+
+$("btnAcceptQuote")?.addEventListener("click", async () => {
+  if (!appId) return;
+  const btn = $("btnAcceptQuote");
+  btn.disabled = true;
+  btn.textContent = "Принимаем…";
+  try {
+    const res = await fetch(
+      apiUrl(`/api/customer/applications/${encodeURIComponent(appId)}/quote/accept`),
+      { method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: "{}" },
+    );
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(parseApiError(body, res.statusText || "Не удалось принять цену"));
+    tg?.HapticFeedback?.notificationOccurred?.("success");
+    if (body.application) renderView(body.application);
+    else await loadPayment();
+  } catch (e) {
+    btn.disabled = false;
+    tg?.showAlert?.(String(e.message || e));
+  } finally {
+    btn.textContent = "Принять цену";
   }
 });
 

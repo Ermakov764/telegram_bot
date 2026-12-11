@@ -33,14 +33,42 @@ AUX_KEYS = (
     "admin_executor_meta",
     "admin_executor_invites",
     "admin_settings",
+    "admin_settings_audit",
+    "admin_notice_reads",
     "admin_announcements",
     "admin_finance_notes",
+    "manager_handoffs",
     "executor_paused",
     "executor_offers",
     "executor_messages",
     "executor_payouts",
     "work_submissions",
     "executor_submission_drafts",
+    "owner_campaigns",
+    "owner_campaign_links",
+    "owner_ad_clicks",
+    "owner_ad_stats",
+    "owner_accruals",
+    "owner_manager_payouts",
+    "owner_other_expenses",
+    "owner_audit",
+    "owner_messages",
+    "owner_settings",
+    "owner_settings_audit",
+    "owner_reports",
+    "owner_report_templates",
+    "owner_events",
+    "owner_backups",
+    "owner_launch_contexts",
+    "sequences",
+    "party_ids",
+    "audit_log",
+    "status_history",
+    "task_events",
+    "login_view_log",
+    "file_access_logs",
+    "settings_versions",
+    "sla_state",
 )
 
 
@@ -166,7 +194,9 @@ def load_payload() -> dict | None:
         apps = db.scalars(select(crm_db.ApplicationEntity)).all()
         orders = db.scalars(select(crm_db.OrderEntity)).all()
         tasks = db.scalars(select(crm_db.WorkTaskEntity)).all()
-        if not apps and not orders and not tasks:
+        owner_keys = [key for key in AUX_KEYS if key.startswith("owner_")]
+        has_owner_aux = any(db.get(crm_db.StoreAuxRow, key) is not None for key in owner_keys)
+        if not apps and not orders and not tasks and not has_owner_aux:
             return None
         payload: dict = {
             "applications": [dict(r.body or {}) for r in apps],

@@ -69,6 +69,19 @@
         <p class="status-card__text" id="blockedText"></p>
       </section>
 
+      <section id="panelQuote" class="status-card is-hidden">
+        <div class="status-card__icon">₽</div>
+        <h2 class="status-card__title">Проверьте цену и график</h2>
+        <p class="status-card__text">
+          Цена: <strong id="quotePrice">—</strong>
+        </p>
+        <ul id="quoteSchedule" class="muted small"></ul>
+        <p class="status-card__text muted">После согласия менеджер пришлёт реквизиты.</p>
+        <button type="button" class="btn btn--primary" id="btnAcceptQuote">
+          Принять цену
+        </button>
+      </section>
+
       <section id="panelPay" class="pay-flow is-hidden">
         <div id="bannerReject" class="alert alert--warn is-hidden"></div>
 

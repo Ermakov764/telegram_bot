@@ -40,6 +40,10 @@ class ManagerChatRoom(StatesGroup):
     active = State()
 
 
+class ManagerAdminMessage(StatesGroup):
+    text = State()
+
+
 class CustomerChatRoom(StatesGroup):
     active = State()
 

@@ -172,7 +172,18 @@ async def offer_callback(callback: CallbackQuery) -> None:
         if callback.message:
             await callback.message.edit_reply_markup(reply_markup=None)
             await callback.message.answer("Вы отказались от предложения.")
+        from bot.executor_offers import notify_pending_offers
         from bot.executor_notify import refresh_executor_menu
+
+        order_id = str((next((o for o in store.executor_offers if o.get("id") == offer["id"]), {}) or {}).get("order_id") or "")
+        pending = [
+            row for row in store.executor_offers
+            if row.get("order_id") == order_id
+            and row.get("status") == "pending"
+            and not row.get("notified_at")
+        ]
+        if pending:
+            await notify_pending_offers(callback.bot, pending)
         await refresh_executor_menu(callback.bot, uid)
     else:
         await callback.answer()
@@ -249,7 +260,9 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
     payout_line = f"\nВознаграждение: {format_compensation(order.executor_payout_kopecks)}" if order.executor_payout_kopecks is not None else ""
     from bot.application_details import format_application_details
     application_details = format_application_details(app) if app else ""
-    text = (f"<b>Заказ {order.id[:8]}</b>\n{escape_html(order.work_type_name)} — {escape_html(order.topic)}\n"
+    from bot.identifiers import order_display
+
+    text = (f"<b>Заказ {order_display(order)}</b>\n{escape_html(order.work_type_name)} — {escape_html(order.topic)}\n"
             f"Статус: {escape_html(order_status_label(order.status))}\nСрок: {_deadline_label(order.deadline_at)}\n"
             f"Материалов: {files}{payout_line}{message_summary}\n\n{application_details}{escape_html((order.description or 'Описание не указано')[:1500])}{review}")
     if app and app.payment_stages:
@@ -262,6 +275,15 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
     if payout:
         labels = {"pending": "Укажите реквизиты", "amount_pending": "Сумма требует уточнения", "requisites_review": "Подтвердите реквизиты", "requisites_confirmed": "Ожидается перевод", "paid": "Перевод отмечен менеджером"}
         text += "\n\n💳 Выплата: " + labels.get(payout.get("status"), "Ожидается")
+        statement = payout.get("statement_payload") or payout.get("statement")
+        if isinstance(statement, dict):
+            for line in statement.get("lines") or []:
+                amount = int(line.get("amount_kopecks") or 0) / 100
+                if amount:
+                    text += f"\n• {escape_html(str(line.get('label') or ''))}: {amount:g} ₽"
+            if statement.get("total_kopecks") is not None:
+                text += f"\n<b>Итого к выплате: {int(statement['total_kopecks']) / 100:g} ₽</b>"
+                text += f"\nСтатус ведомости: {escape_html(str(statement.get('status') or ''))}"
         if payout.get("status") == "paid" and payout.get("paid_at"):
             text += "\nДата подтверждения выплаты: " + _deadline_label(payout["paid_at"])
         if order.status == "payout_pending":

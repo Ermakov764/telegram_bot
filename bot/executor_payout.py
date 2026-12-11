@@ -56,9 +56,11 @@ async def notify_payout_started(bot, order, payout=None):
     if not payout_active(order, payout): return
     amount = payout.get('amount_kopecks')
     label = format_compensation(amount) if amount is not None else 'сумма требует уточнения'
+    from bot.identifiers import order_display
+
     if not payout.get('executor_request_notified') and payout_role_available(order, 'executor', payout):
         try:
-            await bot.send_message(payout.get('executor_id', order.executor_telegram_id), f'Работа по заказу <code>{order.id[:8]}</code> принята. Начислено: {label}. Укажите реквизиты для перевода.', reply_markup=button('💳 Указать реквизиты', f'payexec:requisites:{payout_target(order, payout)}'))
+            await bot.send_message(payout.get('executor_id', order.executor_telegram_id), f'Работа по заказу <code>{order_display(order)}</code> принята. Начислено: {label}. Укажите реквизиты для перевода.', reply_markup=button('💳 Указать реквизиты', f'payexec:requisites:{payout_target(order, payout)}'))
             payout['executor_request_notified'] = True
             store.save()
         except Exception:

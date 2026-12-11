@@ -94,7 +94,7 @@ async def main():
             stale = await command('note.create', {'text':'stale'}, 'stale', version=free['version'])
             assert stale.status_code == 409
 
-            values = {'price':'6000', 'fee':'3000', 'orderTitle':'Диплом', 'orderDesc':'Подготовить диплом', 'req':'СБП 2000', 'reqTemplate':'СБП {amount}', 'paymentComment':'Приложите чек', 'customerDeadline':'2027-03-01T13:00', 'executorDeadline':'2027-02-28T13:00', 'stageMode':'stages', 'stagePlan':[
+            values = {'price':'6000', 'fee':'3000', 'orderTitle':'Диплом', 'orderDesc':'Подготовить диплом', 'req':'СБП 2000', 'reqTemplate':'СБП {amount}', 'paymentComment':'Приложите чек', 'customerDeadline':'2027-03-01T13:00', 'executorDeadline':'2027-02-28T13:00', 'requireAcceptance':False, 'stageMode':'stages', 'stagePlan':[
                 {'name':f'Этап {i}', 'result':f'Результат {i}', 'price':'2000', 'fee':'1000', 'clientDue':f'2027-02-{10+i:02d}T13:00', 'execDue':f'2027-02-{10+i:02d}T12:00'} for i in range(1, 4)]}
             created = await command('order.create', {'values':values}, 'quote')
             assert created.status_code == 200, created.text

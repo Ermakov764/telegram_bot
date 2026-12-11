@@ -117,7 +117,8 @@ def validated_quote(payload):
     executor_due = date_value(values.get("executorDeadline") or values.get("customerDeadline"), "срок исполнителя")
     require(executor_due <= customer_due, "Срок исполнителя должен быть не позже срока заказчика")
     stages = None
-    if values.get("stageMode") == "stages":
+    stage_mode = str(values.get("stageMode") or "single")
+    if stage_mode == "stages":
         plan = values.get("stagePlan")
         require(isinstance(plan, list) and 2 <= len(plan) <= 30, "Укажите от 2 до 30 этапов")
         stages = []
@@ -137,12 +138,30 @@ def validated_quote(payload):
                            "customer_deadline": client_due, "executor_deadline": exec_due})
         require(sum(stage["amount_rub"] for stage in stages) == price, "Суммы этапов должны совпадать с общей ценой")
         require(sum(stage["executor_fee_kopecks"] for stage in stages) == fee * 100, "Вознаграждения этапов должны совпадать с итогом")
-    return values, price, fee, title, description, requisites, customer_due, executor_due, stages
+    elif stage_mode not in {"single", "fifty_fifty", "auto"}:
+        require(False, "Неизвестный режим оплаты")
+    return values, price, fee, title, description, requisites, customer_due, executor_due, stages, stage_mode
 
 
-async def quote(st, app, user, payload):
-    require(app.status in ("awaiting_price", "awaiting_payment") and not st.has_open_payment_verify(app.id) and not st.order_for_application(app.id), "Изменение условий доступно до оплаты", 409)
-    values, price, fee, title, description, requisites, client_due, executor_due, stages = validated_quote(payload)
+async def quote(st, app, user, payload, *, deliver: bool = True):
+    require(app.status in ("awaiting_price", "quote_sent", "awaiting_requisites", "awaiting_payment") and not st.has_open_payment_verify(app.id) and not st.order_for_application(app.id), "Изменение условий доступно до оплаты", 409)
+    raw_values = payload.get("values", payload)
+    if isinstance(raw_values, dict) and raw_values.get("tariffCode"):
+        from bot.pricing import quote_from_tariff
+
+        tariff = quote_from_tariff(
+            st,
+            str(raw_values.get("tariffCode")),
+            complexity=str((app.work_details or {}).get("complexity") or ""),
+            pages=int((app.work_details or {}).get("page_count") or 0),
+        )
+        require(tariff, "Тариф не найден", 404)
+        raw_values = {**raw_values, "price": str(tariff["price_rub"]), "tariff": tariff}
+        if not raw_values.get("fee"):
+            raw_values["fee"] = str(round(tariff["price_rub"] * 0.3))
+        payload = {**payload, "values": raw_values}
+    values, price, fee, title, description, requisites, client_due, executor_due, stages, stage_mode = validated_quote(payload)
+    require_acceptance = bool(values.get("requireAcceptance", True))
     files = panel.file_catalog(st, app)
     selected = [key for key, item in app.manager_panel.get("materials", {}).items() if item.get("selected")]
     require(all(key in files and files[key]["category"] == "material" and app.manager_panel["materials"][key].get("status") == "accepted" for key in selected), "В ТЗ можно включить только одобренные материалы")
@@ -153,24 +172,43 @@ async def quote(st, app, user, payload):
                              settlement_per_stage=bool(stages))
     app.payment_stages = []
     app.current_stage = 0
-    updated = st.set_quoted(app.id, price, payment_requisites=requisites, payment_stages=stages)
+    from bot.pricing import quote_snapshot
+
+    updated = st.set_quoted(
+        app.id,
+        price,
+        payment_requisites=requisites,
+        payment_stages=stages,
+        schedule_mode="custom" if stages else stage_mode,
+        require_acceptance=require_acceptance,
+        quote_snapshot=quote_snapshot(
+            st, price_rub=price, executor_fee_kopecks=fee * 100,
+            tariff=values.get("tariff") if isinstance(values.get("tariff"), dict) else None,
+        ),
+        actor_id=user.telegram_id,
+    )
     require(updated is not None, "Не удалось сохранить условия", 409)
     package = {"version": 1, "files": [{"id": key, "name": files[key]["name"], "note": app.manager_panel["materials"][key].get("executorNote", ""),
                                          "stage": app.manager_panel["materials"][key].get("stage", "all")} for key in selected], "at": utc_now_iso()}
     app.manager_panel["package"] = package
     app.manager_panel.setdefault("packages", []).append(package)
     app.manager_panel.pop("quote_draft", None)
-    st.log_manager_out(app.id, f"Согласована цена: {price} ₽. К оплате сейчас {app.amount_due()} ₽.",
+    quote_line = (
+        f"Цена: {price} ₽. Проверьте график платежей и нажмите «Принять цену»."
+        if require_acceptance else
+        f"Согласована цена: {price} ₽. К оплате сейчас {app.amount_due()} ₽."
+    )
+    st.log_manager_out(app.id, quote_line,
                        customer_telegram_id=app.customer_telegram_id,
                        manager_telegram_id=user.telegram_id, kind="quote")
-    st.push_customer_message(app.customer_telegram_id,
-                             f"Согласована цена: {price} ₽. К оплате сейчас {app.amount_due()} ₽.",
+    st.push_customer_message(app.customer_telegram_id, quote_line,
                              kind="quote", application_id=app.id)
     from bot.crm_outbox import append_manager_outbox
 
     append_manager_outbox(app, kind="quote")
     st.save()
-    await flush_outbox(st, app)
+    if deliver:
+        await flush_outbox(st, app)
 
 
 async def flush_outbox(st, app, bot=None):
@@ -187,7 +225,11 @@ async def _flush_outbox(st, app, bot=None):
             continue
         async def send(bot):
             if event["kind"] == "quote":
-                hint = f"К оплате {app.amount_due()} ₽. После перевода приложите чек."
+                hint = (
+                    "Проверьте цену и график платежей и нажмите «Принять цену»."
+                    if app.status == "quote_sent"
+                    else f"К оплате {app.amount_due()} ₽. После перевода приложите чек."
+                )
                 if not event.get("unread_recorded"):
                     st.bump_customer_unread(app.id)
                     event["unread_recorded"] = True
@@ -196,7 +238,10 @@ async def _flush_outbox(st, app, bot=None):
                 if not show:
                     return
                 body = _notify_body(app, kind="quote", n=app.customer_unread_manager, hint=hint, test_mode=test_mode)
-                delivered = await _upsert_notify_plaque(bot, app, body, customer_quote_notify_kb(app.id))
+                delivered = await _upsert_notify_plaque(
+                    bot, app, body,
+                    customer_quote_notify_kb(app.id, accept_quote=app.status == "quote_sent"),
+                )
                 if not delivered:
                     raise RuntimeError("Quote notification delivery pending")
             else:
@@ -369,9 +414,63 @@ async def assignment_reject(st, app, user, payload):
     require(updated, error or "Переназначение недоступно", 409)
 
 
+async def send_requisites(st, app, user, payload):
+    requisites = payload.get("requisites")
+    updated, error = st.send_requisites(
+        app.id,
+        user.telegram_id,
+        None if requisites is None else str(requisites),
+    )
+    require(updated, error or "Реквизиты недоступны", 409)
+    line = f"Реквизиты отправлены. К оплате {app.amount_due()} ₽."
+    st.log_manager_out(
+        app.id, line, customer_telegram_id=app.customer_telegram_id,
+        manager_telegram_id=user.telegram_id, kind="quote",
+    )
+    st.push_customer_message(
+        app.customer_telegram_id, line, kind="quote", application_id=app.id,
+    )
+    st.save()
+
+
+async def request_materials(st, app, user, payload):
+    comment = text_value(payload, "comment", "что нужно добавить", limit=2000)
+    updated, error = st.request_materials(app.id, user.telegram_id, comment)
+    require(updated, error or "Запрос материалов недоступен", 409)
+
+
+async def payment_extend(st, app, user, payload):
+    from bot.payment_schedule import extend_payment
+
+    days = integer(payload.get("days") or 2, "срок продления", minimum=1)
+    reason = text_value(payload, "reason", "причину продления", limit=500)
+    stage, error = extend_payment(
+        app, app.current_stage, days=days, reason=reason,
+        manager_id=user.telegram_id, store=st,
+    )
+    require(stage, error or "Продление недоступно", 409)
+    from bot.audit import record_audit
+
+    record_audit(
+        st, action="payment.extended", entity_type="payment",
+        entity_id=str(stage.get("payment_code")), actor_id=user.telegram_id,
+        actor_role="manager", new_value={"due_at": stage.get("due_at"), "days": days},
+        reason=reason, source="manager_panel",
+    )
+    st.push_customer_message(
+        app.customer_telegram_id,
+        f"Срок платежа {stage.get('payment_code')} продлён на {days} дн. "
+        f"Новая дата: {stage.get('due_at')}.",
+        kind="message", application_id=app.id,
+    )
+    st.save()
+
+
 COMMANDS = {
     "request.claim": claim, "request.transfer": transfer, "note.create": note, "message.send": message_send,
     "quote.save_draft": quote_draft, "order.create": quote, "order.update_terms": quote,
+    "order.send_requisites": send_requisites, "request.materials": request_materials,
+    "payment.extend": payment_extend,
     "payment.verify": payment_verify, "payment.reject": payment_reject,
     "material.update": material_update, "conversation.read": conversation_read,
     "conversation.mark_unread": conversation_unread, "assignment.reject": assignment_reject,

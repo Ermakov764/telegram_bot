@@ -5,7 +5,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup, WebAppInfo
 
 log = logging.getLogger("manager")
 
@@ -26,7 +26,7 @@ from bot.forum_topics import (
     topic_is_open,
 )
 from bot.manager_chat import deliver_to_customer, send_full_history
-from bot.states import ManagerChatRoom, ManagerQuote, ManagerReply
+from bot.states import ManagerAdminMessage, ManagerChatRoom, ManagerQuote, ManagerReply
 from bot.storage import store, utc_now_iso
 from bot.ui_compact import (
     application_screen,
@@ -45,6 +45,8 @@ _MGR_MENU = frozenset(
     {
         "Новые заявки",
         "Заявки в работе",
+        "Мои задачи",
+        "Написать администратору",
         "Моя смена",
         "Сменить роль",
         # старые подписи кнопок (до обновления меню)
@@ -137,6 +139,104 @@ async def in_progress(message: Message) -> None:
     await send_in_progress(message, manager_id=message.from_user.id)  # type: ignore[union-attr]
 
 
+@router.message(F.text == "Мои задачи")
+async def my_tasks(message: Message) -> None:
+    uid = message.from_user.id  # type: ignore[union-attr]
+    if not _is_manager(uid):
+        await message.answer("Доступно менеджеру. «Сменить роль» → Менеджер.")
+        return
+    from bot.work_tasks import TASK_LABEL
+
+    items = [
+        item
+        for item in store.queue_items()
+        if item.get("claimed_by") == uid
+    ]
+    lines = ["<b>Мои задачи</b>", f"Открытых: <b>{len(items)}</b>"]
+    buttons: list[list[InlineKeyboardButton]] = []
+    for index, item in enumerate(items[:15], start=1):
+        if item.get("kind") != "application":
+            continue
+        badges = ", ".join(TASK_LABEL.get(code, code) for code in item.get("task_types") or [])
+        lines.append(
+            f"{index}. {escape_html(item.get('work_type') or 'Заявка')}: "
+            f"{escape_html(item.get('topic') or 'без темы')} — {escape_html(badges or 'задача')}"
+        )
+        app_id = item["application_id"]
+        buttons.append([
+            InlineKeyboardButton(
+                text=f"{index}. {item.get('topic') or app_id[:8]}"[:60],
+                callback_data=f"mgr:open:{app_id[:8]}",
+            )
+        ])
+    if not buttons:
+        lines.append("Задач нет. «Новые заявки» — свободная очередь.")
+    await message.answer(
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else main_menu_kb("manager"),
+    )
+
+
+@router.message(F.text == "Написать администратору")
+async def admin_message_start(message: Message, state: FSMContext) -> None:
+    if not _is_manager(message.from_user.id):  # type: ignore[union-attr]
+        await message.answer("Доступно менеджеру. «Сменить роль» → Менеджер.")
+        return
+    await state.set_state(ManagerAdminMessage.text)
+    await message.answer(
+        "Напишите сообщение администратору одним текстом. "
+        "Оно появится в рабочей переписке и не раскрывает контакты сторон.",
+        reply_markup=ReplyKeyboardMarkup(
+            keyboard=[[KeyboardButton(text="Отмена")]], resize_keyboard=True
+        ),
+    )
+
+
+@router.message(ManagerAdminMessage.text)
+async def admin_message_send(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id  # type: ignore[union-attr]
+    text = (message.text or "").strip()
+    if text == "Отмена":
+        await state.clear()
+        await message.answer("Отменено.", reply_markup=main_menu_kb("manager"))
+        return
+    if text in _MGR_MENU or text.startswith(("📱", "🛡")):
+        await state.clear()
+        await message.answer(
+            "Сообщение не отправлено. Меню восстановлено.",
+            reply_markup=main_menu_kb("manager"),
+        )
+        return
+    if not text:
+        await message.answer("Введите текст сообщения или нажмите «Отмена».")
+        return
+    if len(text) > 4000:
+        await message.answer("Сообщение слишком длинное. Сократите до 4000 символов.")
+        return
+    from uuid import uuid4
+
+    from bot.manager_workspace_api import workspace
+
+    data = workspace(uid)
+    data.setdefault("messages", []).append(
+        {
+            "id": uuid4().hex,
+            "sender": uid,
+            "text": f"Сообщение администратору\n{text}",
+            "order": "",
+            "files": [],
+            "read": False,
+            "time": utc_now_iso(),
+        }
+    )
+    store.save()
+    await state.clear()
+    await message.answer(
+        "Сообщение передано администратору.",
+        reply_markup=main_menu_kb("manager"),
+    )
+
+
 @router.callback_query(F.data == "mgr:newpool")
 async def new_pool_cb(callback: CallbackQuery) -> None:
     if not _is_manager(callback.from_user.id):
@@ -192,6 +292,26 @@ async def mgr_admin_panel_hint(message: Message) -> None:
                 inline_keyboard=[
                     [InlineKeyboardButton(text="🛡 Открыть админ-панель", web_app=WebAppInfo(url=pub + "/admin"))]
                 ]
+            ),
+        )
+        return
+    await message.answer("Задайте WEBAPP_PUBLIC_URL в .env для Mini App.")
+
+
+@router.message(F.text == "👑 Кабинет владельца")
+async def owner_panel_hint(message: Message) -> None:
+    from bot.staff_access import is_owner
+
+    if not is_owner(message.from_user.id):  # type: ignore[union-attr]
+        return
+    pub = (settings.webapp_public_url or "").strip().rstrip("/")
+    if pub:
+        await message.answer(
+            "Кабинет владельца V1.1:",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[[
+                    InlineKeyboardButton(text="👑 Открыть кабинет", web_app=WebAppInfo(url=pub + "/owner"))
+                ]]
             ),
         )
         return

@@ -12,6 +12,7 @@ import bot.webapp_api as api
 import bot.executor_notify as notify
 import bot.menu_kb as menu
 from fastapi import HTTPException
+from bot.config import settings
 from bot.webapp_auth import WebAppUser
 
 
@@ -19,7 +20,10 @@ async def main():
     with tempfile.TemporaryDirectory() as tmp:
         storage.DATA_DIR = Path(tmp)
         storage.DATA_FILE = Path(tmp) / "store.json"
+        settings.executor_telegram_ids = "303"
+        settings.manager_telegram_ids = "202"
         st = storage.MemoryStore()
+        storage.store = st
         api.store = st
         notify.store = menu.store = st
         order = storage.OrderDraft(id="order-1", application_id="app-1", customer_telegram_id=101,
@@ -29,8 +33,10 @@ async def main():
                                    "executor_telegram_id": 303, "status": "pending"})
         st.save()
         st = storage.MemoryStore()
+        storage.store = st
         api.store = st
         notify.store = menu.store = st
+        st.roles[303] = "executor"
         assert st.orders[order.id].status == "awaiting_executor"
         assert st.executor_offers[0]["status"] == "pending"
         owner = WebAppUser(202, None)
@@ -41,7 +47,6 @@ async def main():
             assert exc.status_code == 409
         assert st.accept_executor_offer("offer-1", executor_id=404)[0] is None
         assert st.accept_executor_offer("offer-1", executor_id=303)[0]
-        st.roles[303] = "executor"
         try:
             api._executor_chat_order(order.id, WebAppUser(404, None))
             raise AssertionError("other manager has access")

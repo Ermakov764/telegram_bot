@@ -119,6 +119,7 @@ function v230NoticesDraw() {
       ["all", "Все"],
       ["work", "Работа"],
       ["finance", "Финансы"],
+      ["handoff", "Передачи"],
       ["admin", "Администрация"],
     ]
       .map(
@@ -138,7 +139,9 @@ function v230NoticesDraw() {
                   ? "wallet"
                   : n.type === "admin"
                     ? "chat"
-                    : "inbox",
+                    : n.type === "handoff"
+                      ? "transfer"
+                      : "inbox",
                 n.id,
               ),
             )
@@ -522,7 +525,8 @@ document.addEventListener("click", (e) => {
       if (!n) break;
       void workspaceMarkRead([n.id]);
       v230Header();
-      if (n.issue) v230Issue(n.issue);
+      if (n.type === "handoff") void managerHandoffsOpen();
+      else if (n.issue) v230Issue(n.issue);
       else if (n.row && v230Reconcile.has(n.row)) v230ReconcileOpen(n.row);
       else if (n.row) v230Go(v230Row(n.row));
       else v230NoticesDraw();
@@ -1235,6 +1239,21 @@ function p31Handle(a, v) {
     case "p31ShiftAction":
       void managerShiftAction(v);
       break;
+    case "p31Handoffs":
+      void managerHandoffsOpen();
+      break;
+    case "p31HandoffCreate":
+      managerHandoffCreate();
+      break;
+    case "p31HandoffAccept":
+      void managerHandoffAccept(v);
+      break;
+    case "p31HandoffConfirm":
+      void managerHandoffConfirm();
+      break;
+    case "p31HandoffCancel":
+      managerHandoffCancelOpen(v);
+      break;
     case "p31Roles":
       p31Roles();
       break;
@@ -1423,7 +1442,7 @@ function p31Profile() {
     "profile",
     "Рабочий профиль",
     "Менеджер",
-    `<div class="v230-profile"><div class="v230-avatar">${esc(managerName(managerId).slice(0, 1))}</div><div><b>${esc(managerName(managerId))}</b><small>Доступ активен</small></div></div><div class="v230-kpis"><div><strong>${count.filter((r) => r.kind === "order").length}</strong><small>Заказы</small></div><div><strong>${count.filter(inApps).length}</strong><small>Заявки в работе</small></div><div><strong>${p31Metrics()}</strong><small>Задачи</small></div></div><div class="v230-section">${v230Menu("p31Shifts", "Мои смены", "График и рабочий статус", "clock")}${v230Menu("drafts", "Черновики", "Формы и сообщения", "file")}${v230Menu("p31Recent", "Недавно открытые", "", "history")}${v230Menu("p31Macros", "Макросы сообщений", "", "zap")}${v230Menu("transfers", "Передачи заказов", "История и массовая передача", "transfer")}${v230Menu("p31Reminders", "Напоминания", "", "clock")}${v230Menu("p31Admin", "Администрация", "Внутренняя переписка", "chat")}${v230Menu("assignments", "Новые назначения", "", "inbox")}</div><div class="v230-section">${v230Menu("notices", "Уведомления", "", "bell")}${v230Menu("theme", "Оформление", "", "settings")}${v230Menu("permissions", "Мои полномочия", "", "shield")}${v230Menu("p31Roles", "Сменить роль", "Через меню бота", "user")}${workspaceState.canReply ? v230Menu("staffInbox", "Обращения менеджеров", "", "chat") : ""}</div><small>Manager V2.30.2</small>`,
+    `<div class="v230-profile"><div class="v230-avatar">${esc(managerName(managerId).slice(0, 1))}</div><div><b>${esc(managerName(managerId))}</b><small>Доступ активен</small></div></div><div class="v230-kpis"><div><strong>${count.filter((r) => r.kind === "order").length}</strong><small>Заказы</small></div><div><strong>${count.filter(inApps).length}</strong><small>Заявки в работе</small></div><div><strong>${p31Metrics()}</strong><small>Задачи</small></div></div><div class="v230-section">${v230Menu("p31Shifts", "Мои смены", "График и рабочий статус", "clock")}${v230Menu("drafts", "Черновики", "Формы и сообщения", "file")}${v230Menu("p31Recent", "Недавно открытые", "", "history")}${v230Menu("p31Macros", "Макросы сообщений", "", "zap")}${v230Menu("p31Handoffs", "Передача смены", "Объекты и открытые задачи", "transfer")}${v230Menu("transfers", "Передачи заказов", "История и массовая передача", "transfer")}${v230Menu("p31Reminders", "Напоминания", "", "clock")}${v230Menu("p31Admin", "Администрация", "Внутренняя переписка", "chat")}${v230Menu("assignments", "Новые назначения", "", "inbox")}</div><div class="v230-section">${v230Menu("notices", "Уведомления", "", "bell")}${v230Menu("theme", "Оформление", "", "settings")}${v230Menu("permissions", "Мои полномочия", "", "shield")}${v230Menu("p31Roles", "Сменить роль", "Через меню бота", "user")}${workspaceState.canReply ? v230Menu("staffInbox", "Обращения менеджеров", "", "chat") : ""}</div><small>Manager V2.30.2</small>`,
   );
 }
 function v230Permissions() {
@@ -1531,7 +1550,7 @@ async function v230TransfersDraw() {
           )
           .join("")
       : v230Empty("Передач пока нет"),
-    v230Btn("bulk", "Передать несколько заказов", "transfer"),
+    v230Btn("bulk", "Передать несколько заказов", "transfer") + v230Btn("p31Handoffs", "Передача смены", "transfer"),
   );
 }
 function v230Bulk() {
@@ -1927,7 +1946,7 @@ async function managerShiftsOpen() {
           v230Btn("p31ShiftAction", label, "", `${shift.id}|${shift.version}|${action}`)).join("")}</div></section>`;
     }).join("");
     v230Open("p31Shifts", "Мои смены", "Прошлая неделя и ближайшие три недели", cards || v230Empty("Смен пока нет"),
-      v230Btn("p31Shifts", "Обновить", ""));
+      v230Btn("p31Shifts", "Обновить", "") + v230Btn("p31Handoffs", "Передача смены", "transfer"));
   } catch (error) {
     workspaceError(error);
   }
@@ -1946,4 +1965,114 @@ async function managerShiftAction(value) {
   } finally {
     managerShiftBusy = false;
   }
+}
+
+let managerHandoffBusy = false;
+function managerHandoffCard(row, incoming = false) {
+  const items = row.items || [];
+  const accepted = row.state === "accepted";
+  const cancelled = row.state === "cancelled";
+  return `<section class="v230-section"><div class="p31-person"><div><b>${esc(managerName(row.from_manager_id))} → ${esc(managerName(row.to_manager_id))}</b><small>${esc(row.reason || "")}</small><small>${items.length} объектов · ${row.counts?.openTasks ?? 0} задач · ${row.counts?.reconcile ?? 0} сверок · ${accepted ? "принята" : cancelled ? "отменена" : "ожидает принятия"}</small></div>${incoming && row.state === "pending" ? v230Btn("p31HandoffAccept", "Принять", "", `${row.id}|${row.version}`) : ""}${!incoming && row.state === "pending" ? v230Btn("p31HandoffCancel", "Отменить", "", row.id) : ""}</div><p class="hint">${items.map((item) => esc(item.displayId || item.id) + " · " + esc(item.title)).join("<br>")}</p></section>`;
+}
+async function managerHandoffsOpen() {
+  try {
+    const data = await serverApi.handoffs();
+    window.__managerHandoffs = data.handoffs || [];
+    const incoming = (data.incoming || []).filter((row) => row.state === "pending");
+    const outgoing = (data.outgoing || []).filter((row) => row.state === "pending");
+    const history = (data.handoffs || []).filter((row) => row.state !== "pending").slice(0, 20);
+    v230Open(
+      "handoffs",
+      "Передача смены",
+      "Получатель принимает объекты и открытые задачи",
+      `${incoming.length ? `<h3>Входящие</h3>${incoming.map((row) => managerHandoffCard(row, true)).join("")}` : ""}${outgoing.length ? `<h3>Исходящие</h3>${outgoing.map((row) => managerHandoffCard(row)).join("")}` : ""}${history.length ? `<h3>История</h3>${history.map((row) => managerHandoffCard(row)).join("")}` : ""}${!incoming.length && !outgoing.length && !history.length ? v230Empty("Передач пока нет", "Создайте передачу перед завершением смены.") : ""}`,
+      `${v230Btn("p31HandoffCreate", "Создать передачу", "transfer")}${v230Btn("p31Handoffs", "Обновить", "")}`,
+    );
+  } catch (error) {
+    workspaceError(error);
+  }
+}
+async function managerHandoffAccept(value) {
+  if (managerHandoffBusy) return;
+  const [id, version] = value.split("|");
+  managerHandoffBusy = true;
+  try {
+    await serverApi.acceptHandoff(id, Number(version));
+    toast("Задачи приняты. Обновите список.");
+    await workspaceRefresh();
+    await managerHandoffsOpen();
+  } catch (error) {
+    workspaceError(error);
+  } finally {
+    managerHandoffBusy = false;
+  }
+}
+
+function managerHandoffCreate() {
+  const objects = v230Mine().filter((row) => row.status !== "closed");
+  v230Open(
+    "handoffNew",
+    "Новая передача",
+    "Выберите объекты, получателя и причину",
+    `<form id="workspaceHandoff" class="v230-form"><div class="v230-choices">${objects.map((row) => `<label class="v230-choice"><input type="checkbox" name="handoffObject" value="${esc(row.id)}"><span>${esc(row.displayId || row.id)} · ${esc(row.title)}</span></label>`).join("") || v230Empty("Нет доступных объектов")}</div><label>Получатель<select id="handoffRecipient" required><option value="">Выберите менеджера</option>${v230Recipients()}</select></label><label>Причина<textarea id="handoffReason" required maxlength="1000" placeholder="Например, завершение смены"></textarea></label><p class="hint">До принятия объекты остаются у вас. Открытые задачи перейдут атомарно.</p></form>`,
+    `<button type="submit" form="workspaceHandoff" class="primary">Проверить передачу</button>`,
+  );
+  $("workspaceHandoff").onsubmit = async (event) => {
+    event.preventDefault();
+    const object_ids = [...event.target.querySelectorAll("input[name=handoffObject]:checked")].map((input) => input.value);
+    const to_manager_id = Number($("handoffRecipient").value);
+    const reason = $("handoffReason").value.trim();
+    if (!object_ids.length || !to_manager_id || !reason) return toast("Выберите объекты, получателя и причину");
+    try {
+      const preview = await serverApi.previewHandoff({ object_ids });
+      window.__managerHandoffPending = { to_manager_id, object_ids, reason };
+      v230Open(
+        "handoffPreview",
+        "Проверка передачи",
+        `${preview.counts.objects} объектов · ${preview.counts.openTasks} задач · ${preview.counts.reconcile} сверок`,
+        `${preview.items.map((item) => `<div class="v230-note"><b>${esc(item.displayId || item.id)} · ${esc(item.title)}</b><p>${esc(item.statusLabel)} · задач ${item.openTasks}${item.reconcile ? " · сверка" : ""}</p></div>`).join("")}<p class="hint">Получатель увидит точные версии документов и историю. Статусы, суммы и этапы не изменятся.</p>`,
+        `${v230Btn("p31HandoffConfirm", "Подтвердить передачу", "transfer")}${v230Btn("p31HandoffCreate", "Назад", "history")}`,
+      );
+    } catch (error) {
+      workspaceError(error);
+    }
+  };
+}
+async function managerHandoffConfirm() {
+  if (managerHandoffBusy) return;
+  const payload = window.__managerHandoffPending;
+  if (!payload) return toast("Проверка устарела");
+  managerHandoffBusy = true;
+  try {
+    await serverApi.createHandoff(payload);
+    window.__managerHandoffPending = null;
+    toast("Передача создана. Получатель должен её принять.");
+    await managerHandoffsOpen();
+  } catch (error) {
+    workspaceError(error);
+  } finally {
+    managerHandoffBusy = false;
+  }
+}
+function managerHandoffCancelOpen(id) {
+  const row = (window.__managerHandoffs || []).find((item) => item.id === id);
+  v230Open(
+    "handoffCancel",
+    "Отменить передачу",
+    row ? `${managerName(row.from_manager_id)} → ${managerName(row.to_manager_id)}` : "",
+    `<form id="workspaceHandoffCancel" class="v230-form"><label>Причина отмены<textarea id="handoffCancelReason" required maxlength="1000">Передача отменена</textarea></label></form>`,
+    `<button type="submit" form="workspaceHandoffCancel" class="danger">Отменить передачу</button>`,
+  );
+  $("workspaceHandoffCancel").onsubmit = async (event) => {
+    event.preventDefault();
+    const reason = $("handoffCancelReason").value.trim();
+    if (!reason) return toast("Укажите причину");
+    try {
+      await serverApi.cancelHandoff(id, reason);
+      toast("Передача отменена");
+      await managerHandoffsOpen();
+    } catch (error) {
+      workspaceError(error);
+    }
+  };
 }

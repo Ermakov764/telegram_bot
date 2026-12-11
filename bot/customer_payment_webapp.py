@@ -29,9 +29,15 @@ def customer_payment_webapp_button(application_id: str) -> InlineKeyboardButton 
     return InlineKeyboardButton(text="📱 Экран оплаты", web_app=WebAppInfo(url=url))
 
 
-def customer_quote_notify_kb(application_id: str) -> InlineKeyboardMarkup:
+def customer_quote_notify_kb(
+    application_id: str, *, accept_quote: bool = False
+) -> InlineKeyboardMarkup:
     p = application_id[:8]
     rows: list[list[InlineKeyboardButton]] = []
+    if accept_quote:
+        rows.append(
+            [InlineKeyboardButton(text="✅ Принять цену", callback_data=f"cust:quote:ok:{p}")]
+        )
     rows.append([InlineKeyboardButton(text="💳 Оплатить", callback_data=f"cust:pay:req:{p}")])
     rows.extend(
         [
@@ -75,7 +81,7 @@ async def notify_customer_payment_rejected(
         price_line = "\nМенеджер вышлет сумму и реквизиты отдельно.\n"
     text = (
         f"❌ <b>Оплата не подтверждена</b>\n"
-        f"Заявка <code>{escape_html(app.id[:8])}</code> · {topic}\n\n"
+        f"Заявка <code>{escape_html(app.customer_number or app.id[:8])}</code> · {topic}\n\n"
         f"{escape_html(body)}"
         f"{price_line}\n"
         "Нажмите <b>💳 Оплатить</b> и отправьте новый чек."

@@ -21,6 +21,7 @@ def main():
         storage.DATA_FILE = Path(tmp) / "store.json"
         settings.executor_telegram_ids = "3"
         st = storage.MemoryStore()
+        st.roles.update({2: "manager", 3: "executor"})
         api.store = st
         app = st.create_application(1)
         app.status = "awaiting_price"
@@ -73,6 +74,7 @@ def main():
                 assert st.submit_executor_work(order.id, 3, [{"file_id": "early"}], "")[0] is None
                 assert not st.executor_payouts
             st = storage.MemoryStore()
+            st.roles.update({2: "manager", 3: "executor"})
             api.store = st
             app = st.applications[app.id]
         assert st.orders[order.id].status == "payout_pending"

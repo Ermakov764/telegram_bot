@@ -77,11 +77,29 @@ def notices(uid: int) -> list[dict]:
         app = st.applications.get(reminder["row"])
         if reminder["due"] <= now and app and panel.owner(st, app) == uid:
             result.append({**reminder, "type": "work", "title": "Напоминание", "time": datetime.fromtimestamp(reminder["due"] / 1000, timezone.utc).isoformat(), "read": reminder["id"] in data["read"]})
+    from bot.manager_handoffs import pending_for
+
+    for handoff in pending_for(st, uid):
+        event_id = f"handoff:{handoff['id']}:{handoff.get('version', 1)}"
+        first = (handoff.get("items") or [{}])[0]
+        result.append(
+            {
+                "id": event_id,
+                "type": "handoff",
+                "row": first.get("id") or "",
+                "title": "Вам передают задачи",
+                "text": f"{handoff.get('from_manager_id')} → {len(handoff.get('items') or [])} объектов. {handoff.get('reason') or ''}",
+                "time": handoff.get("created_at") or "",
+                "read": event_id in data["read"],
+            }
+        )
     return result
 
 
 @router.get("")
 async def get_workspace(user: WebAppUser = Depends(manager_user)):
+    from bot.manager_handoffs import pending_for
+
     data = workspace(user.telegram_id)
     st = storage.store
     accessible = {app.id for app in st.applications.values() if panel.owner(st, app) == user.telegram_id}
@@ -89,6 +107,7 @@ async def get_workspace(user: WebAppUser = Depends(manager_user)):
         "preferences": data["preferences"],
         "reminders": [r for r in data["reminders"] if r["row"] in accessible],
         "notices": notices(user.telegram_id),
+        "handoffs": pending_for(st, user.telegram_id),
         "issues": [i for i in data.get("issues", []) if not i.get("row") or i["row"] in accessible],
         "reconcile": list(data["preferences"].get("reconcile") or []),
         "adminUnread": sum(not m.get("read") and m["sender"] != user.telegram_id for m in data["messages"]),

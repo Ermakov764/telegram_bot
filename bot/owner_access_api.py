@@ -32,7 +32,13 @@ async def owner_user(request: Request) -> WebAppUser:
     from bot.admin_panel_api import admin_user
 
     user = await admin_user(request)
-    if storage.store.get_role(user.telegram_id) != "superuser" or not is_owner(user.telegram_id):
+    if storage.store.get_role(user.telegram_id) != "superuser":
+        raise HTTPException(403, "Доступ только владельцу")
+    try:
+        owner = is_owner(user.telegram_id)
+    except StaffAccessError as exc:
+        raise HTTPException(503, exc.message)
+    if not owner:
         raise HTTPException(403, "Доступ только владельцу")
     return user
 

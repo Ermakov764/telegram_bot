@@ -20,6 +20,10 @@
     ["chat", "Переписка", "chat"],
   ];
   const extrasNav = [
+    ["attention", "Центр внимания", "activity"],
+    ["handoffs", "Передачи смен", "transfer"],
+    ["executors", "Исполнители", "users"],
+    ["notices", "Уведомления", "bell"],
     ["disputes", "Жалобы и споры", "flag"],
     ["shifts", "Смены", "history"],
     ["analytics", "Операционная аналитика", "chart"],
@@ -29,8 +33,11 @@
     ["settings", "Рабочие настройки", "settings"],
     ["health", "Состояние системы", "activity"],
   ];
-  const ownerNav = ["access", "Сотрудники и доступ", "users"];
-  const nav = [...mainNav, ...extrasNav, ownerNav];
+  const ownerNav = [
+    ["access", "Сотрудники и доступ", "users"],
+    ["ownerChat", "Сообщения владельца", "chat"],
+  ];
+  const nav = [...mainNav, ...extrasNav, ...ownerNav];
   const mobileNav = [mainNav[0], mainNav[1], mainNav[3], mainNav[4], ["more", "Ещё", "settings"]];
   const icons = {
     overview: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -89,6 +96,12 @@
   const dialogBack = [];
   let adBulk = null;
   let notices = [];
+  let noticeFilter = "all";
+  let settingsVersion = 0;
+  let paramRegistry = null;
+  let handoffRows = [];
+  let mgrProfileCache = null;
+  let mgrProfileTab = "overview";
   let shiftDays = 7;
   let shiftRows = [];
   let shiftWeek = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
@@ -245,14 +258,37 @@
       ["fin", "Сверка"],
     ];
     const c = boot.counts || {};
-    return `<div class="ad-kpis">${kpi("Свободные заявки", c.free ?? 0, "Назначить менеджера", "page", "apps")}${kpi("Активные заказы", c.activeOrders ?? 0, "Все менеджеры", "page", "orders")}${kpi("Просроченные объекты", c.late ?? 0, "По срокам", "signal", "late", c.late ? "ad-danger" : "")}${kpi("Финансовая сверка", c.reconcile ?? 0, "Расхождение", "signal", "fin", c.reconcile ? "ad-warn" : "")}</div>
+    return `<div class="ad-kpis">${kpi("Свободные заявки", c.free ?? 0, "Назначить менеджера", "signal", "free")}${kpi("Активные заказы", c.activeOrders ?? 0, "Все менеджеры", "page", "orders")}${kpi("Просроченные объекты", c.late ?? 0, "По срокам", "signal", "late", c.late ? "ad-danger" : "")}${kpi("Финансовая сверка", c.reconcile ?? 0, "Расхождение", "signal", "fin", c.reconcile ? "ad-warn" : "")}</div>
     ${(c.orphan ?? 0) > 0 ? `<div class="ad-offline"><span>${c.orphan} объектов без действующего менеджера</span>${btn("bulk", "Перераспределить", "transfer", "orphan", "primary")}</div>` : ""}
     <div class="ad-columns"><section class="ad-panel"><div class="ad-panel-head"><h2>Требуют внимания</h2><select id="adAttention" aria-label="Фильтр внимания">${attnOpts.map(([k, n]) => `<option value="${esc(k)}" ${attentionFilter === k ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div><div class="ad-list">${attention.map((r) => `<div class="ad-item">${ico("file")}<div class="ad-item-main"><button class="ad-open" data-ad="detail" data-av="${esc(r.id)}"><b>${esc(r.title)}</b><small>${esc(r.id)} · ${signalTags(r)}</small></button></div>${r.free ? btn("assign", "Назначить", "", r.id) : btn("detail", "Открыть", "", r.id)}</div>`).join("") || empty("Нет объектов по фильтру")}</div></section>
     <section class="ad-panel"><div class="ad-panel-head"><h2>Жалобы и споры</h2>${btn("page", "Открыть", "", "disputes")}</div><div class="ad-list">${openIssues.slice(0, 6).map((i) => `<div class="ad-item">${ico("flag")}<div class="ad-item-main"><button class="ad-open" data-ad="issue" data-av="${esc(i.id)}"><b>${esc(i.title)}</b><small>${esc(i.state)}</small></button></div></div>`).join("") || empty("Нет открытых обращений")}</div></section></div>
     <section class="ad-panel" style="margin-top:14px"><div class="ad-panel-head"><h2>Команда</h2>${btn("page", "Открыть", "", "team")}</div><div class="ad-list">${boot.managers.map((m) => `<div class="ad-item"><span class="ad-avatar">${esc(m.name.slice(-1))}</span><div class="ad-item-main"><b>${esc(m.name)}</b><small>${m.apps} заявок · ${m.orders} заказов</small></div>${btn("mgrProfile", "Профиль", "", m.id)}${btn("chat", "Написать", "chat", m.id)}</div>`).join("")}</div></section>`;
   }
 
+  async function pageAttention() {
+    const all = await loadRows({ limit: "200" });
+    const rows = (all.rows || []).filter((r) => (r.signals || []).length);
+    const list = rows.filter(
+      (r) => attentionFilter === "all" || (r.signals || []).some((s) => s.code === attentionFilter),
+    );
+    const attnOpts = [
+      ["all", "Все сигналы"],
+      ["free", "Свободные"],
+      ["orphan", "Без менеджера"],
+      ["late", "Просроченные"],
+      ["fin", "Сверка"],
+    ];
+    const grouped = new Map();
+    for (const row of list) {
+      const key = row.id;
+      if (!grouped.has(key)) grouped.set(key, { row, codes: new Set() });
+      (row.signals || []).forEach((s) => grouped.get(key).codes.add(s.code));
+    }
+    return `<div class="ad-rule">Один объект группирует все открытые сигналы. Прочитанный сигнал не считается устранённым и исчезает только по бизнес-условию.</div><div class="ad-toolbar"><select id="adAttention" aria-label="Фильтр внимания">${attnOpts.map(([k, n]) => `<option value="${esc(k)}" ${attentionFilter === k ? "selected" : ""}>${esc(n)}</option>`).join("")}</select><b>${grouped.size} объектов</b></div><div class="ad-grid">${[...grouped.values()].map(({ row, codes }) => `<article class="ad-card"><div class="ad-row"><small>${esc(row.displayId || row.id)} · ${esc(row.statusLabel || row.status)}</small><span class="ad-row">${[...codes].map((code) => (row.signals || []).filter((s) => s.code === code).map((s) => `<span class="ad-tag ad-signal-${esc(s.code)}">${esc(s.label)}</span>`).join("")).join("")}</span></div><button class="ad-open" type="button" data-ad="detail" data-av="${esc(row.id)}"><b>${esc(row.title)}</b><small>${esc(row.person)} · ${esc(row.managerId ? mname(row.managerId) : "Требуется распределение")}</small></button><div class="ad-actions">${row.free || row.orphan ? btn("assign", "Назначить", "", row.id, "primary") : btn("detail", "Открыть", "", row.id)}</div></article>`).join("") || empty("Нет сигналов по фильтру")}</div>`;
+  }
+
   function pageTeam() {
+
     return `<div class="ad-toolbar">${btn("bulk", "Перераспределить", "transfer", "all", "primary")}${btn("announce", "Объявление", "chat")}${btn("execInvite", "Приглашение исполнителю", "file")}</div><div class="ad-grid">${boot.managers.map((m) => `<article class="ad-card"><div class="ad-row"><span class="ad-avatar">${esc(m.name.slice(-1))}</span><div class="ad-item-main"><b>${esc(m.name)}</b><small>Менеджер</small></div></div><div class="ad-mini-grid">${[["Заявки", m.apps], ["Заказы", m.orders]].map(([k, v]) => `<div><b>${v}</b><small>${k}</small></div>`).join("")}</div><div class="ad-actions">${btn("mgrProfile", "Профиль", "", m.id)}${btn("chat", "Сообщение", "chat", m.id)}${btn("bulk", "Передать работу", "transfer", m.id)}</div></article>`).join("")}</div><h3 style="margin-top:20px">Исполнители</h3><div class="ad-grid">${boot.executors.map((e) => `<article class="ad-card"><b>${esc(e.name)}</b><small>${e.state === "ready" ? "Принимает офферы" : "Не принимает"} · активных ${e.activeWorks}${e.special ? " · " + esc(e.special) : ""}</small><div class="ad-actions">${btn("execEdit", "Настройки", "", e.id)}</div></article>`).join("") || empty("Нет исполнителей")}</div>`;
   }
 
@@ -380,10 +416,30 @@
 
   async function pageSettings() {
     const s = await api().request("/settings");
+    settingsVersion = Number(s.version || 0);
+    paramRegistry = await api().request("/settings/registry");
+    const paramInputId = (key) => "param_" + key.replace(/[^a-z0-9]/gi, "_");
+    const paramGroups = new Map();
+    for (const p of paramRegistry.parameters || []) {
+      if (!paramGroups.has(p.group)) paramGroups.set(p.group, []);
+      paramGroups.get(p.group).push(p);
+    }
+    const paramsHtml = [...paramGroups.entries()]
+      .map(
+        ([group, items]) =>
+          `<h4>${esc(group)}</h4>${items
+            .map(
+              (p) =>
+                `<div class="ad-row"><div class="ad-item-main"><b>${esc(p.label)}</b><small>${esc(p.key)} · ${esc(String(p.minimum))}…${esc(String(p.maximum))} · по умолчанию ${esc(String(p.default))}</small></div><input id="${paramInputId(p.key)}" type="number" min="${esc(String(p.minimum))}" max="${esc(String(p.maximum))}" value="${esc(String(p.value))}" style="max-width:140px"></div>`,
+            )
+            .join("")}`,
+      )
+      .join("");
     const cats = (s.categories || []).join("\n");
     const reasons = (s.reasons || []).join("\n");
     const tariffs = JSON.stringify(s.tariffs || [], null, 2);
-    return `<div class="ad-rule">Категории, причины отказа и тарифы используются менеджерами в карточках. Порог напоминания — в минутах.</div><form class="ad-form" id="settingsForm"><label>Категории работ (по строке)<textarea id="setCategories" rows="5">${esc(cats)}</textarea></label><label>Причины отказа<textarea id="setReasons" rows="6">${esc(reasons)}</textarea></label><label>Тарифы (JSON)<textarea id="setTariffs" rows="6">${esc(tariffs)}</textarea></label><label>Порог напоминания, мин<input id="setThreshold" type="number" min="1" max="1440" value="${esc(String(s.threshold ?? 30))}"></label><label>Приветствие бота<textarea id="setWelcome" rows="3">${esc(s.bot_welcome || "")}</textarea></label><motionless class="ad-actions">${btn("settingsSave", "Сохранить", "check", "", "primary")}</motionless></form>`.replace("<motionless", "<div").replace("</motionless>", "</div>");
+    const audit = (s.audit || []).map((item) => `<div class="ad-item"><div class="ad-item-main"><b>Версия ${esc(String(item.version))} · ${esc(item.reason || "")}</b><small>${esc(item.at || "")} · ${esc(item.actor_id || "")}</small></div></div>`).join("");
+    return `<div class="ad-rule">Версия ${esc(String(settingsVersion))}. Категории, причины отказа и тарифы используются менеджерами в карточках. Изменение фиксируется в журнале настроек.</div><form class="ad-form" id="settingsForm"><label>Категории работ (по строке)<textarea id="setCategories" rows="5">${esc(cats)}</textarea></label><label>Причины отказа<textarea id="setReasons" rows="6">${esc(reasons)}</textarea></label><label>Тарифы (JSON)<textarea id="setTariffs" rows="6">${esc(tariffs)}</textarea></label><label>Порог напоминания, мин<input id="setThreshold" type="number" min="1" max="1440" value="${esc(String(s.threshold ?? 30))}"></label><label>Приветствие бота<textarea id="setWelcome" rows="3">${esc(s.bot_welcome || "")}</textarea></label><label>Причина изменения<textarea id="setReason" rows="2" required maxlength="500">Плановая корректировка справочников</textarea></label><div class="ad-actions">${btn("settingsSave", "Сохранить", "check", "", "primary")}</div></form><h3>История настроек</h3><div class="ad-list ad-panel">${audit || empty("Изменений пока нет")}</div><h3>Параметры процесса</h3><div class="ad-rule">Веса подбора, таймауты, SLA, лимиты платежей и хранения. Версия реестра ${esc(String(paramRegistry.version || 0))}. Каждое изменение фиксируется в аудите.</div><div class="ad-list ad-panel">${paramsHtml || empty("Параметры не заданы")}</div><label>Причина изменения параметров<input id="paramReason" maxlength="500" value="Плановая корректировка параметров"></label><div class="ad-actions">${btn("paramSaveAll", "Сохранить параметры", "check", "", "primary")}</div>`;
   }
 
   async function pageJournal() {
@@ -400,6 +456,18 @@
   async function pageHealth() {
     const data = await api().request("/health");
     return `<div class="ad-list ad-panel">${data.items.map((i) => `<div class="ad-item">${ico("activity")}<div class="ad-item-main"><b>${esc(i.name)}</b><small>${esc(i.detail || "")}</small></div><span class="ad-tag ${i.status === "ok" ? "ad-ok" : ""}">${esc(i.status)}</span></div>`).join("")}</div>`;
+  }
+
+  async function pageExecutors() {
+    const list = boot.executors || [];
+    return `<div class="ad-toolbar">${btn("execInvite", "Приглашение исполнителю", "file", "", "primary")}</div><div class="ad-rule">Доступность и пауза не отменяют текущие задания. Администратор управляет допуском, специализациями и лимитами, но не выдаёт менеджерские роли.</div><div class="ad-grid">${list.map((e) => `<article class="ad-card"><div class="ad-row"><span class="ad-avatar">${esc(e.name.slice(-1))}</span><div class="ad-item-main"><b>${esc(e.name)}</b><small>${e.state === "ready" ? "Принимает офферы" : "Пауза предложений"} · активных ${esc(String(e.activeWorks))}</small></div></div><p class="ad-text">${esc(e.special || "Специализация не указана")}${e.workLimit ? " · лимит " + esc(String(e.workLimit)) : " · без лимита"}</p><div class="ad-actions">${btn("execEdit", "Настройки", "", e.id)}</div></article>`).join("") || empty("Нет исполнителей")}</div>`;
+  }
+
+  async function pageOwnerChat() {
+    if (!boot?.owner) return empty("Доступ только владельцу");
+    const data = await api().request("/owner-thread");
+    const rows = (data.messages || []).map((row) => `<div class="ad-item"><div class="ad-item-main"><b>${row.sender === "owner" ? "Владелец" : "Администратор"}</b><small>${esc(row.time)}${row.row ? " · " + esc(row.row) : ""}</small><p class="ad-text">${esc(row.text)}</p></div></div>`).join("");
+    return `<div class="ad-rule">Личный рабочий диалог владельца и администрации. Прочтение не закрывает задачу.</div><div class="ad-list ad-panel">${rows || empty("Сообщений пока нет")}</div><form class="ad-form" id="ownerThreadForm"><label>Заявка, если есть<input id="ownerThreadRow" maxlength="80"></label><label>Сообщение<textarea id="ownerThreadText" rows="4" required maxlength="4000"></textarea></label><div class="ad-actions">${btn("ownerThreadSend", "Отправить", "check", "", "primary")}</div></form>`;
   }
 
   async function pageAccess() {
@@ -436,14 +504,57 @@
     return `<div class="ad-toolbar">${btn("shiftView", "День", "", "1")}${btn("shiftView", "Неделя", "", "7")}${btn("shiftWeek", "←", "", String(-shiftDays))}<b>${esc(shiftWeek)} — ${esc(addDays(shiftWeek, shiftDays - 1))}</b>${btn("shiftWeek", "→", "", String(shiftDays))}${btn("shiftNew", "Добавить смену", "file", "", "primary")}</div><div class="ad-list ad-panel">${rows.join("") || empty("Смен в этот период нет")}</div><h2>Периоды без дежурного</h2><div class="ad-list ad-panel">${(data.coverage_gaps || []).map((gap) => `<div class="ad-item">${esc(when(gap.starts_at))} — ${esc(when(gap.ends_at))} МСК</div>`).join("") || empty("График покрывает весь период")}</div>`;
   }
 
+  async function pageNotices() {
+    const data = await api().request("/notices");
+    notices = data.notices || [];
+    const visible = notices.filter(
+      (notice) =>
+        noticeFilter === "all" ||
+        (noticeFilter === "unread" && !notice.read) ||
+        notice.type === noticeFilter,
+    );
+    const unread = notices.filter((notice) => !notice.read).length;
+    const typeName = {
+      finance: "Финансы",
+      late: "Просрочка",
+      unassigned: "Без ответственного",
+      dispute: "Обращение",
+      handoff: "Передача",
+      attention: "Контроль",
+    };
+    return `<div class="ad-toolbar"><div class="ad-tabs">${[
+      ["all", "Все"],
+      ["unread", `Непрочитанные · ${unread}`],
+      ["finance", "Финансы"],
+      ["late", "Просрочки"],
+      ["unassigned", "Без ответственного"],
+      ["dispute", "Обращения"],
+      ["handoff", "Передачи"],
+    ].map(([value, label]) => btn("noticeFilter", label, "", value, noticeFilter === value ? "ad-active" : "")).join("")}</div>${unread ? btn("noticesReadAll", "Прочитать все", "check") : ""}</div><div class="ad-rule">Прочитано не равно устранено. Сигнал закрывается только после завершения бизнес-действия.</div><div class="ad-list ad-panel">${visible.map((notice) => `<div class="ad-item ${notice.read ? "" : "ad-unread"}">${ico(notice.type === "finance" ? "wallet" : notice.type === "dispute" ? "flag" : notice.type === "handoff" ? "transfer" : "activity")}<div class="ad-item-main"><b>${esc(notice.title)}</b><small>${esc(typeName[notice.type] || notice.type)} · ${esc(notice.object || "")}${notice.due ? " · до " + esc(notice.due) : ""}${notice.managerId ? " · " + esc(mname(notice.managerId)) : ""}</small><p class="ad-text">${esc(notice.text || "")}</p></div>${notice.read ? "" : btn("noticeRead", "Прочитано", "check", notice.id)}${notice.action === "detail" && notice.row ? btn("detail", "Открыть", "", notice.row) : notice.action === "issue" ? btn("issue", "Разобрать", "", notice.object) : notice.action === "handoffs" ? btn("page", "Передачи", "", "handoffs") : ""}</div>`).join("") || empty("Уведомлений нет")}</div>`;
+  }
+
+  async function pageHandoffs() {
+    const data = await api().request("/api/admin/handoffs");
+    handoffRows = data.handoffs || [];
+    const labels = { pending: "Ожидает принятия", accepted: "Принята", cancelled: "Отменена", expired: "Истекла" };
+    const pending = handoffRows.filter((row) => row.state === "pending");
+    const history = handoffRows.filter((row) => row.state !== "pending");
+    const card = (row) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(mname(row.from_manager_id))} → ${esc(mname(row.to_manager_id))}</b><small>${esc(labels[row.state] || row.state)} · ${row.counts?.objects ?? (row.items || []).length} объектов · ${row.counts?.openTasks ?? 0} задач · ${esc(row.reason || "")}</small><small>${esc((row.items || []).map((item) => item.displayId || item.id).join(", "))}</small></div>${row.state === "pending" ? btn("handoffCancel", "Отменить", "", `${row.id}|${row.version}`, "primary") : ""}</div>`;
+    return `<div class="ad-toolbar">${btn("handoffNew", "Создать передачу", "transfer", "", "primary")}${btn("refresh", "Обновить", "check")}</div><div class="ad-rule">Получатель принимает передачу сам. До принятия доступ остаётся у текущего менеджера; после принятия объекты и задачи переходят атомарно.</div><h3>Ожидают принятия · ${pending.length}</h3><div class="ad-list ad-panel">${pending.map(card).join("") || empty("Нет ожидающих передач")}</div><h3>История</h3><div class="ad-list ad-panel">${history.map(card).join("") || empty("История пуста")}</div>`;
+  }
+
   const pages = {
     overview: pageOverview,
+    attention: pageAttention,
     team: () => Promise.resolve(pageTeam()),
     apps: pageApps,
     orders: pageOrders,
     finance: pageFinance,
     chat: pageChat,
     disputes: pageDisputes,
+    handoffs: pageHandoffs,
+    notices: pageNotices,
+    executors: pageExecutors,
     audit: pageJournal,
     journal: pageJournal,
     announcements: pageAnnouncements,
@@ -452,9 +563,10 @@
     macros: pageMacros,
     health: pageHealth,
     access: pageAccess,
+    ownerChat: pageOwnerChat,
     shifts: pageShifts,
     more: () => Promise.resolve(`<div class="ad-list ad-panel">${nav
-      .filter((item) => item[0] !== "access" || boot?.owner)
+      .filter((item) => !["access", "ownerChat"].includes(item[0]) || boot?.owner)
       .map((item) => btn("page", item[1], item[2], item[0])).join("")}</div>`),
   };
 
@@ -525,8 +637,9 @@
   async function render() {
     const title = [...nav, ["more", "Ещё"]].find((n) => n[0] === page)?.[1] || "Обзор";
     const unread = boot?.adminUnread ? ` · ${boot.adminUnread}` : "";
-    const noticeBtn = notices.length ? btn("notices", String(notices.length), "bell", "", "secondary ad-iconbtn") : "";
-    root.innerHTML = `<aside class="ad-rail"><div class="ad-brand"><span class="ad-logo">Б</span><div><b>Биржа</b><small>Панель администратора<br>V1.1+</small></div></div>${mainNav.map(navBtn).join("")}<div class="ad-rail-label">ИНСТРУМЕНТЫ</div>${extrasNav.map(navBtn).join("")}${boot?.owner ? navBtn(ownerNav) : ""}</aside><main class="ad-main"><div class="ad-wrap"><header class="ad-header"><div><div class="ad-eyebrow">Управление биржей</div><h1>${esc(title)}</h1></div><div class="ad-header-controls">${noticeBtn}${btn("search", "Поиск по CRM", "search", "", "secondary ad-iconbtn")}<span class="ad-label">${btn("page", "Чат" + unread, "chat", "chat")}</span>${btn("refresh", "Обновить", "check", "", "secondary ad-iconbtn")}</div></header><div id="adContent"></div></div></main><nav class="ad-bottom">${mobileNav.map(navBtn).join("")}</nav>`;
+    const noticeUnread = Number(boot?.noticesUnread || 0);
+    const noticeBtn = btn("notices", noticeUnread ? String(noticeUnread) : "", "bell", "", "secondary ad-iconbtn");
+    root.innerHTML = `<aside class="ad-rail"><div class="ad-brand"><span class="ad-logo">Б</span><div><b>Биржа</b><small>Панель администратора<br>V1.1+</small></div></div>${mainNav.map(navBtn).join("")}<div class="ad-rail-label">ИНСТРУМЕНТЫ</div>${extrasNav.map(navBtn).join("")}${boot?.owner ? ownerNav.map(navBtn).join("") : ""}</aside><main class="ad-main"><div class="ad-wrap"><header class="ad-header"><div><div class="ad-eyebrow">Управление биржей</div><h1>${esc(title)}</h1></div><div class="ad-header-controls">${boot?.owner ? '<a class="ad-btn secondary" href="/owner">👑 Владелец</a>' : ""}${noticeBtn}${btn("search", "Поиск по CRM", "search", "", "secondary ad-iconbtn")}<span class="ad-label">${btn("page", "Чат" + unread, "chat", "chat")}</span>${btn("refresh", "Обновить", "check", "", "secondary ad-iconbtn")}</div></header><div id="adContent"></div></div></main><nav class="ad-bottom">${mobileNav.map(navBtn).join("")}</nav>`;
     await draw();
   }
 
@@ -624,7 +737,7 @@
       r.id + " · " + r.title,
       statusLabels[r.status] || r.status,
       detailBody(detailCache),
-      `${!r.managerId ? btn("assign", "Назначить менеджера", "transfer", rowId, "primary") : ""}${btn("chat", "Менеджеру", "chat", r.managerId || "")}${btn("orderChat", "Заказчик", "chat", rowId + "|customer")}${r.executor ? btn("orderChat", "Исполнитель", "chat", rowId + "|executor") : ""}${btn("closeDlg", "Закрыть")}`,
+      `${!r.closed ? btn("assign", r.managerId ? "Передать" : "Назначить менеджера", "transfer", rowId, "primary") : ""}${btn("chat", "Менеджеру", "chat", r.managerId || "")}${btn("orderChat", "Заказчик", "chat", rowId + "|customer")}${r.executor ? btn("orderChat", "Исполнитель", "chat", rowId + "|executor") : ""}${btn("closeDlg", "Закрыть")}`,
     );
   }
 
@@ -640,12 +753,101 @@
     );
   }
 
+  function handoffForm() {
+    const managers = boot?.managers || [];
+    if (managers.length < 2) return toast("Нужны минимум два действующих менеджера");
+    const fromOptions = managers
+      .map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`)
+      .join("");
+    openDlg(
+      "Новая передача смены",
+      "Сначала проверьте состав объектов, затем создайте передачу",
+      `<form class="ad-form" id="handoffForm"><label>Текущий ответственный<select id="handoffFrom">${fromOptions}</select></label><label>Получатель<select id="handoffTo">${managers.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label><label>Объекты<small id="handoffHint">Загрузка…</small><div id="handoffObjects" class="ad-transfer-list"></div></label><label>Причина<textarea id="handoffReason" rows="2" required maxlength="1000">Передача смены</textarea></label></form><div id="handoffPreview"></div>`,
+      btn("handoffPreview", "Проверить", "check", "", "primary") +
+        btn("handoffCreate", "Создать передачу", "transfer", "") +
+        btn("closeDlg", "Отмена"),
+    );
+    const syncTo = () => {
+      const from = $("handoffFrom")?.value;
+      for (const option of $("handoffTo")?.options || []) {
+        option.disabled = option.value === from;
+      }
+      if ($("handoffTo")?.value === from) {
+        const next = [...$("handoffTo").options].find((option) => !option.disabled);
+        if (next) $("handoffTo").value = next.value;
+      }
+    };
+    const loadObjects = async () => {
+      const from = $("handoffFrom")?.value;
+      if (!from) return;
+      $("handoffHint").textContent = "Загрузка…";
+      const data = await loadRows({ manager_id: from, limit: "200" });
+      const rows = data.rows || [];
+      $("handoffObjects").innerHTML =
+        rows
+          .map(
+            (row) =>
+              `<label class="ad-check"><input type="checkbox" class="handoffObject" value="${esc(row.id)}" checked><span>${esc(row.displayId || row.id)} · ${esc(row.title)} · ${esc(row.statusLabel || row.status)}${(boot.reconcileIds || []).includes(row.id) ? " · сверка" : ""}</span></label>`,
+          )
+          .join("") || empty("У ответственного нет открытых объектов");
+      $("handoffHint").textContent = `${rows.length} объектов. Снимите отметку с тех, что остаются.`;
+      dlg.dataset.handoffPayload = "";
+      $("handoffPreview").innerHTML = "";
+    };
+    $("handoffFrom").onchange = () => {
+      syncTo();
+      void loadObjects();
+    };
+    syncTo();
+    void loadObjects();
+  }
+
+  async function handoffPreview() {
+    const from = $("handoffFrom")?.value;
+    const to = $("handoffTo")?.value;
+    const reason = $("handoffReason")?.value.trim();
+    const objectIds = [...dlg.querySelectorAll(".handoffObject:checked")].map(
+      (input) => input.value,
+    );
+    if (!from || !to || !reason || !objectIds.length) {
+      return toast("Выберите объекты, получателя и причину");
+    }
+    const preview = await api().request("/api/admin/handoffs/preview", {
+      method: "POST",
+      body: { from_manager_id: +from, object_ids: objectIds },
+    });
+    $("handoffPreview").innerHTML = `<div class="ad-rule">Проверка: ${preview.counts.objects} объектов, ${preview.counts.openTasks} открытых задач, ${preview.counts.urgent} срочных, ${preview.counts.reconcile} на сверке.</div><div class="ad-list ad-panel">${preview.items.map((item) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(item.displayId || item.id)} · ${esc(item.title)}</b><small>${esc(item.statusLabel)} · задач ${item.openTasks}${item.reconcile ? " · сверка" : ""}${item.unread ? " · непрочитанных " + item.unread : ""}</small></div></div>`).join("")}</div>`;
+    dlg.dataset.handoffPayload = JSON.stringify({
+      from_manager_id: +from,
+      to_manager_id: +to,
+      reason,
+      object_ids: objectIds,
+    });
+  }
+
+  function handoffCancelForm(value) {
+    const [id, version] = value.split("|");
+    openDlg(
+      "Отменить передачу",
+      "Получатель не сможет принять этот список",
+      `<form class="ad-form"><label>Причина отмены<textarea id="handoffCancelReason" rows="3" required maxlength="1000">Передача отменена администратором</textarea></label></form>`,
+      btn("handoffCancelSave", "Отменить передачу", "", `${id}|${version}`, "primary") +
+        btn("closeDlg", "Назад"),
+    );
+  }
+
   function assignForm(id) {
-    const opts = boot.managers.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
+    const recommended = String(boot?.recommendedManagerId || "");
+    const opts = boot.managers
+      .map(
+        (m) =>
+          `<option value="${esc(m.id)}" ${String(m.id) === recommended ? "selected" : ""}>${esc(m.name)} · нагрузка ${esc(String(m.score ?? 0))}${String(m.id) === recommended ? " · рекомендация" : ""}</option>`,
+      )
+      .join("");
     openDlg(
       "Назначить менеджера",
       id,
-      `<form id="assignForm" class="ad-form"><label>Менеджер<select id="assignManager" required><option value="">Выберите</option>${opts}</select></label><label>Причина<textarea id="assignReason" rows="2" required maxlength="500">Назначение администратором</textarea></label></form>`,
+      `<form id="assignForm" class="ad-form"><label>Менеджер<select id="assignManager" required><option value="">Выберите</option>${opts}</select></label><p class="ad-hint">${esc(boot?.recommendedReason || "Рекомендация учитывает активные объекты и срочные задачи.")}</p><label>Причина<textarea id="assignReason" rows="2" required maxlength="500">Назначение администратором</textarea></label></form>`,
       btn("assignSubmit", "Подтвердить", "check", id, "primary") + btn("closeDlg", "Отмена"),
     );
   }
@@ -654,9 +856,14 @@
     const manager_id = +$("assignManager").value;
     const reason = $("assignReason").value.trim();
     if (!manager_id || !reason) return toast("Укажите менеджера и причину");
+    const expected = detailCache?.row?.id === id ? detailCache.version : null;
     await api().request("/requests/" + encodeURIComponent(id) + "/assign", {
       method: "POST",
-      body: { manager_id, reason },
+      body: {
+        manager_id,
+        reason,
+        ...(expected != null ? { expected_version: expected } : {}),
+      },
     });
     closeDlg(true);
     boot = await api().request("/bootstrap");
@@ -694,7 +901,7 @@
     const data = await loadRows(params);
     adBulk = {
       source,
-      kind: "all",
+      kind: source === "free" ? "app" : "all",
       q: "",
       ids: new Set(preIds.length ? preIds : selected.size ? [...selected] : []),
       map: {},
@@ -711,6 +918,12 @@
     if (!adBulk) return;
     captureBulkForm();
     const opts = boot.managers.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
+    const targetOpts = boot.managers
+      .map(
+        (m) =>
+          `<option value="${esc(m.id)}" ${String(m.id) === String(adBulk.default) ? "selected" : ""}>${esc(m.name)}</option>`,
+      )
+      .join("");
     const sourceChoices = [
       ["all", "Все активные объекты"],
       ["free", "Свободные заявки"],
@@ -719,7 +932,7 @@
     ];
     const rs = bulkRowsFiltered();
     const recon = new Set(boot.reconcileIds || []);
-    const body = `<SecureForm class="ad-form"><label>Текущий ответственный<select id="adBulkSource">${sourceChoices.map(([k, n]) => `<option value="${esc(k)}" ${adBulk.source === k ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label><div class="ad-toolbar"><select id="adBulkKind"><option value="all" ${adBulk.kind === "all" ? "selected" : ""}>Заявки и заказы</option><option value="app" ${adBulk.kind === "app" ? "selected" : ""}>Заявки</option><option value="order" ${adBulk.kind === "order" ? "selected" : ""}>Заказы</option></select><input id="adBulkQuery" value="${esc(adBulk.q)}" placeholder="Номер или название"></div><div class="ad-row"><label class="ad-check"><input type="checkbox" id="adBulkAll" ${rs.length && rs.every((r) => adBulk.ids.has(r.id)) ? "checked" : ""}>Выбрать все в списке</label><small>Выбрано: ${adBulk.ids.size}</small></div><div id="adBulkList" class="ad-transfer-list">${rs.map((r) => `<div class="ad-item"><input type="checkbox" data-bulkpick="${esc(r.id)}" ${adBulk.ids.has(r.id) ? "checked" : ""}><div class="ad-item-main"><b>${esc(r.id)}</b><small>${esc(r.title)} · ${esc(r.managerId ? mname(r.managerId) : "—")}${recon.has(r.id) ? " · сверка" : ""}</small></div>${adBulk.multi ? `<select data-bulkto="${esc(r.id)}"><option value="">Менеджер</option>${opts}</select>` : ""}</div>`).join("") || empty("Нет объектов")}</div><label class="ad-check"><input type="radio" name="bulkDest" value="one" ${adBulk.multi ? "" : "checked"}> Одному менеджеру</label><label class="ad-check"><input type="radio" name="bulkDest" value="multi" ${adBulk.multi ? "checked" : ""}> Разным менеджерам</label><label id="adBulkOneWrap">Новый ответственный<select id="adBulkTarget"><option value="">Выберите</option>${opts}</select></label><label>Причина<textarea id="adBulkWhy" required rows="2" maxlength="500">${esc(adBulk.why)}</textarea></label>${[...adBulk.ids].some((id) => recon.has(id)) ? `<label class="ad-check"><input type="checkbox" id="adBulkAck" ${adBulk.ack ? "checked" : ""}> Подтверждаю необходимость финансовой сверки по выбранным объектам</label>` : ""}</SecureForm>`.replace("<SecureForm", "<form").replace("</SecureForm>", "</form>");
+    const body = `<SecureForm class="ad-form"><label>Текущий ответственный<select id="adBulkSource">${sourceChoices.map(([k, n]) => `<option value="${esc(k)}" ${adBulk.source === k ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label><div class="ad-toolbar"><select id="adBulkKind"><option value="all" ${adBulk.kind === "all" ? "selected" : ""}>Заявки и заказы</option><option value="app" ${adBulk.kind === "app" ? "selected" : ""}>Заявки</option><option value="order" ${adBulk.kind === "order" ? "selected" : ""}>Заказы</option></select><input id="adBulkQuery" value="${esc(adBulk.q)}" placeholder="Номер или название"></div><div class="ad-row"><label class="ad-check"><input type="checkbox" id="adBulkAll" ${rs.length && rs.every((r) => adBulk.ids.has(r.id)) ? "checked" : ""}>Выбрать все в списке</label><small>Выбрано: ${adBulk.ids.size}</small></div><div id="adBulkList" class="ad-transfer-list">${rs.map((r) => `<div class="ad-item"><input type="checkbox" data-bulkpick="${esc(r.id)}" ${adBulk.ids.has(r.id) ? "checked" : ""}><div class="ad-item-main"><b>${esc(r.id)}</b><small>${esc(r.title)} · ${esc(r.managerId ? mname(r.managerId) : "—")}${recon.has(r.id) ? " · сверка" : ""}</small></div>${adBulk.multi ? `<select data-bulkto="${esc(r.id)}"><option value="">Менеджер</option>${opts}</select>` : ""}</div>`).join("") || empty("Нет объектов")}</div><label class="ad-check"><input type="radio" name="bulkDest" value="one" ${adBulk.multi ? "" : "checked"}> Одному менеджеру</label><label class="ad-check"><input type="radio" name="bulkDest" value="multi" ${adBulk.multi ? "checked" : ""}> Разным менеджерам</label><label id="adBulkOneWrap">Новый ответственный<select id="adBulkTarget"><option value="">Выберите</option>${targetOpts}</select></label><label>Причина<textarea id="adBulkWhy" required rows="2" maxlength="500">${esc(adBulk.why)}</textarea></label>${[...adBulk.ids].some((id) => recon.has(id)) ? `<label class="ad-check"><input type="checkbox" id="adBulkAck" ${adBulk.ack ? "checked" : ""}> Подтверждаю необходимость финансовой сверки по выбранным объектам</label>` : ""}</SecureForm>`.replace("<SecureForm", "<form").replace("</SecureForm>", "</form>");
     openDlg("Перераспределение", "Мастер передачи объектов", body, btn("bulkWizardReview", "Проверить", "check", "", "primary") + btn("closeDlg", "Отмена"));
     dlg.querySelectorAll('input[name=bulkDest]').forEach((r) => {
       r.onchange = () => {
@@ -840,7 +1053,9 @@
       body: { items: payload.items, reason: payload.reason, reconcile_ack: !!payload.reconcile_ack },
     });
     const ok = result.results.filter((r) => r.ok).length;
-    closeDlg();
+    closeDlg(true);
+    adBulk = null;
+    dlg.dataset.bulkPayload = "";
     selected.clear();
     bulkMode = false;
     bulkMulti = false;
@@ -934,37 +1149,70 @@
     );
   }
 
-  async function mgrProfileDlg(mid) {
-    const data = await api().request("/managers/" + encodeURIComponent(mid) + "/workspace");
-    const stats = `<div class="ad-mini-grid">${[["Заявки", data.stats.apps], ["Заказы", data.stats.orders], ["Проверка", data.stats.verify], ["Новых", data.unread]]
-      .map(([k, v]) => `<div><b>${esc(String(v))}</b><small>${esc(k)}</small></div>`)
-      .join("")}</div>`;
-    const tasks = `<div class="ad-list ad-panel">${data.tasks
-      .map(
-        (t) =>
-          `<div class="ad-item"><div class="ad-item-main"><b>${esc(t.id)}</b><small>${esc(t.statusLabel)} · ${esc(t.title)}</small></div>${btn("detail", "Открыть", "", t.id)}</div>`,
-      )
-      .join("") || empty("Нет горячих задач")}</div>`;
-    const recon = data.reconcile.length
-      ? `<p class="ad-hint">Сверки: ${data.reconcile.map((x) => esc(x)).join(", ")}</p>`
-      : "";
+  function mgrProfileBody(data) {
+    const tab = mgrProfileTab;
+    if (tab === "overview") {
+      return `<div class="ad-kpis">${kpi("Заявки", data.stats.apps, "Открытые")}${kpi("Заказы", data.stats.orders, "Активные")}${kpi("Срочные", data.stats.verify + data.stats.review + data.stats.payout, "Проверки и финансы")}${kpi("Просрочки", data.stats.late, "По сроку", "", "", data.stats.late ? "ad-danger" : "")}</div><div class="ad-rule">Нагрузка ${esc(String(data.score ?? 0))}: меньше — лучше. ${esc(data.reconcile.length ? "На сверке: " + data.reconcile.join(", ") : "Финансовых сверок нет.")}</div>`;
+    }
+    if (tab === "apps" || tab === "orders") {
+      const rows = data[tab] || [];
+      return `<div class="ad-list ad-panel">${rows.map((row) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(row.displayId || row.id)} · ${esc(row.title)}</b><small>${esc(row.statusLabel)}${row.closed ? " · закрыто" : ""}${row.late ? " · просрочено" : ""}</small></div>${btn("detail", "Открыть", "", row.id)}</div>`).join("") || empty(tab === "apps" ? "Заявок нет" : "Заказов нет")}</div>`;
+    }
+    if (tab === "tasks") {
+      return `<div class="ad-list ad-panel">${(data.tasks || []).map((row) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(row.displayId || row.id)} · ${esc(row.title)}</b><small>${esc(row.statusLabel)}</small></div>${btn("detail", "Открыть", "", row.id)}</div>`).join("") || empty("Нет горячих задач")}</div>`;
+    }
+    if (tab === "shifts") {
+      const labels = { scheduled: "Запланирована", active: "В работе", break: "Перерыв", ending: "Передача", closed: "Завершена", cancelled: "Отменена", missed: "Пропущена" };
+      return `<div class="ad-list ad-panel">${(data.shifts || []).map((shift) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(labels[shift.state] || shift.state)}</b><small>${esc(shift.starts_at)} — ${esc(shift.ends_at)} · ${esc(shift.reason)}</small></div></div>`).join("") || empty("Смены недоступны или не заданы")}</div>`;
+    }
+    if (tab === "transfers") {
+      return `<div class="ad-list ad-panel">${(data.transfers || []).map((item) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(item.title)}</b><small>${esc(String(item.from))} → ${esc(String(item.to))} · ${esc(item.time || "")}</small><p class="ad-text">${esc(item.reason || "")}</p></div></div>`).join("") || empty("Передач нет")}</div><h3>Handoff</h3><div class="ad-list ad-panel">${(data.handoffs || []).map((row) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(row.state)}</b><small>${esc(row.from_manager_id)} → ${esc(row.to_manager_id)} · ${esc(row.reason || "")}</small></div></div>`).join("") || empty("Handoff нет")}</div>`;
+    }
+    if (tab === "issues") {
+      return `<div class="ad-list ad-panel">${(data.issues || []).map((issue) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(issue.title)}</b><small>${esc(issue.state)}</small></div>${btn("issue", "Разобрать", "", issue.id)}</div>`).join("") || empty("Обращений нет")}</div>`;
+    }
+    return `<div class="ad-list ad-panel">${(data.audit || []).map((item) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(item.text || "")}</b><small>${esc(item.appId || "")} · ${esc(item.at || "")}</small></div></div>`).join("") || empty("История пуста")}</div>`;
+  }
+
+  function mgrProfileDraw(mid, data) {
+    const tabs = [
+      ["overview", "Обзор"],
+      ["apps", "Заявки"],
+      ["orders", "Заказы"],
+      ["tasks", "Задачи"],
+      ["shifts", "Смены"],
+      ["transfers", "Передачи"],
+      ["issues", "Обращения"],
+      ["history", "История"],
+    ];
+    dlg.classList.add("ad-wide");
     openDlg(
       mname(mid),
-      "Задачи и сверки",
-      stats + tasks + recon,
-      btn("ordersMgr", "Заказы менеджера", "", mid) +
+      "Карточка менеджера",
+      `<div class="ad-detail-nav">${tabs.map(([key, label]) => btn("mgrProfileTab", label, "", `${mid}|${key}`, mgrProfileTab === key ? "primary" : "secondary")).join("")}</div>${mgrProfileBody(data)}`,
+      btn("bulk", "Передать работу", "transfer", mid) +
         btn("chat", "Написать", "chat", mid) +
         btn("closeDlg", "Закрыть"),
     );
   }
 
+  async function mgrProfileDlg(mid, tab = "overview") {
+    const data = await api().request("/managers/" + encodeURIComponent(mid) + "/workspace");
+    mgrProfileCache = { mid, data };
+    mgrProfileTab = tab;
+    mgrProfileDraw(mid, data);
+  }
+
   async function execEditDlg(eid) {
     const data = await api().request("/executors/" + encodeURIComponent(eid));
+    const active = data.active || [];
+    const summary = `<div class="ad-mini-grid">${[["Активных", data.activeWorks], ["Выплачено", currency((data.paidKopecks || 0) / 100)], ["Лимит", data.workLimit || "—"], ["Офферы", data.paused ? "Пауза" : "Принимает"]].map(([label, value]) => `<div><b>${esc(String(value))}</b><small>${esc(label)}</small></div>`).join("")}</div>`;
+    const orders = `<h3>Активные задания</h3><div class="ad-list ad-panel">${active.map((row) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(row.displayId || row.id)} · ${esc(row.title)}</b><small>${esc(row.statusLabel)}${row.late ? " · просрочено" : ""}</small></div>${btn("detail", "Открыть", "", row.id)}</div>`).join("") || empty("Активных заданий нет")}</div>`;
     openDlg(
       "Исполнитель " + eid,
-      "Лимиты и специализация",
-      `<form class="ad-form"><label>Специализация<input id="execSpec" maxlength="200" value="${esc(data.special)}"></label><label>Лимит активных (0 = без лимита)<input id="execLimit" type="number" min="0" max="99" value="${esc(String(data.workLimit))}"></label><label class="ad-check"><input id="execPaused" type="checkbox" ${data.paused ? "checked" : ""}> Не принимает офферы</label></form>`,
-      btn("execSave", "Сохранить", "check", eid, "primary") + btn("closeDlg", "Отмена"),
+      "Карточка, лимиты и специализация",
+      `${summary}${orders}<form class="ad-form"><label>Специализация<input id="execSpec" maxlength="200" value="${esc(data.special)}"></label><label>Лимит активных (0 = без лимита)<input id="execLimit" type="number" min="0" max="99" value="${esc(String(data.workLimit))}"></label><label class="ad-check"><input id="execPaused" type="checkbox" ${data.paused ? "checked" : ""}> Не принимает офферы</label></form>`,
+      btn("execSave", "Сохранить", "check", eid, "primary") + btn("closeDlg", "Закрыть"),
     );
   }
 
@@ -1096,7 +1344,42 @@
         query = "";
         selected.clear();
         bulkMode = false;
+        if (value === "orders") {
+          orderStatus = "all";
+          orderArchive = false;
+        } else if (value === "apps") {
+          appTab = "free";
+        } else if (value === "finance") {
+          financeFilter = "all";
+        }
         await render();
+        break;
+      case "signal":
+        query = "";
+        selected.clear();
+        if (value === "free") {
+          page = "apps";
+          appTab = "free";
+        } else if (value === "late") {
+          page = "orders";
+          orderStatus = "late";
+          orderArchive = false;
+        } else {
+          page = "finance";
+          financeFilter = "check";
+        }
+        await render();
+        break;
+      case "archive":
+        orderArchive = !orderArchive;
+        await draw();
+        break;
+      case "finFilter":
+        financeFilter = value;
+        await draw();
+        break;
+      case "rowMenu":
+        rowMenuDlg(value);
         break;
       case "appTab":
         appTab = value;
@@ -1106,6 +1389,32 @@
         boot = await api().request("/bootstrap");
         await render();
         break;
+      case "notices":
+        page = "notices";
+        await render();
+        break;
+      case "noticeFilter":
+        noticeFilter = value;
+        await draw();
+        break;
+      case "noticeRead": {
+        const result = await api().request("/notices/read", {
+          method: "POST",
+          body: { ids: [value] },
+        });
+        boot.noticesUnread = Number(result.unread || 0);
+        await render();
+        break;
+      }
+      case "noticesReadAll": {
+        const result = await api().request("/notices/read", {
+          method: "POST",
+          body: { ids: notices.filter((notice) => !notice.read).map((notice) => notice.id) },
+        });
+        boot.noticesUnread = Number(result.unread || 0);
+        await render();
+        break;
+      }
       case "orderView":
         orderView = value;
         await draw();
@@ -1151,6 +1460,54 @@
         toast("Удалено");
         if (page === "macros") await draw();
         break;
+      case "paramSaveAll": {
+        if (!paramRegistry) return toast("Параметры не загружены");
+        const reason = ($("paramReason")?.value || "").trim() || "Корректировка параметров";
+        let saved = 0;
+        for (const p of paramRegistry.parameters || []) {
+          const el = document.getElementById("param_" + p.key.replace(/[^a-z0-9]/gi, "_"));
+          if (!el) continue;
+          const value = Number(el.value);
+          if (!Number.isFinite(value) || value === Number(p.value)) continue;
+          await api().request(`/settings/${encodeURIComponent(p.key)}`, {
+            method: "PATCH",
+            body: { value, reason },
+          });
+          saved += 1;
+        }
+        toast(saved ? `Сохранено параметров: ${saved}` : "Изменений нет");
+        await draw();
+        break;
+      }
+      case "settingsSave": {
+        const categories = $("setCategories").value.split("\n").map((x) => x.trim()).filter(Boolean);
+        const reasons = $("setReasons").value.split("\n").map((x) => x.trim()).filter(Boolean);
+        let tariffs;
+        try {
+          tariffs = JSON.parse($("setTariffs").value);
+        } catch {
+          return toast("Тарифы должны быть корректным JSON");
+        }
+        if (!Array.isArray(tariffs)) return toast("Тарифы должны быть массивом");
+        const reason = $("setReason").value.trim();
+        if (!reason) return toast("Укажите причину изменения");
+        const saved = await api().request("/settings", {
+          method: "PUT",
+          body: {
+            categories,
+            reasons,
+            tariffs,
+            threshold: +$("setThreshold").value,
+            bot_welcome: $("setWelcome").value.trim(),
+            expected_version: settingsVersion,
+            reason,
+          },
+        });
+        settingsVersion = Number(saved.version || settingsVersion + 1);
+        toast("Настройки сохранены · версия " + settingsVersion);
+        await draw();
+        break;
+      }
       case "assign":
         assignForm(value);
         break;
@@ -1165,9 +1522,27 @@
       case "bulk":
         bulkMode = true;
         selected.clear();
-        page = "apps";
-        appTab = "work";
-        await render();
+        query = "";
+        await beginBulk(value || "all");
+        break;
+      case "bulkBeginOne":
+        await beginBulk("all", [value]);
+        break;
+      case "bulkWizardReview":
+        bulkWizardReview();
+        break;
+      case "bulkWizardSubmit":
+        if (dlg.dataset.busy) break;
+        dlg.dataset.busy = "1";
+        try {
+          await bulkSubmit();
+        } finally {
+          delete dlg.dataset.busy;
+        }
+        break;
+      case "bulkWizardBack":
+        closeDlg();
+        bulkScreen();
         break;
       case "bulkSel":
         bulkForm();
@@ -1215,9 +1590,27 @@
       case "finDetail":
         await finDetailDlg(value);
         break;
+      case "finNoteSave":
+        {
+          const text = $("finNoteText").value.trim();
+          if (!text) return toast("Введите комментарий");
+          await api().request("/finance/" + encodeURIComponent(value) + "/note", {
+            method: "POST",
+            body: { text },
+          });
+          toast("Комментарий к сверке сохранён");
+        }
+        break;
       case "mgrProfile":
         await mgrProfileDlg(value);
         break;
+      case "mgrProfileTab": {
+        const [mid, tab] = value.split("|");
+        mgrProfileTab = tab;
+        if (mgrProfileCache?.mid === mid) mgrProfileDraw(mid, mgrProfileCache.data);
+        else await mgrProfileDlg(mid, tab);
+        break;
+      }
       case "execEdit":
         await execEditDlg(value);
         break;
@@ -1253,6 +1646,39 @@
       case "ownerInvite":
         ownerInviteForm();
         break;
+      case "handoffNew":
+        handoffForm();
+        break;
+      case "handoffPreview":
+        await handoffPreview();
+        break;
+      case "handoffCreate": {
+        const payload = JSON.parse(dlg.dataset.handoffPayload || "{}");
+        if (!payload.object_ids?.length) return toast("Сначала выполните проверку");
+        await api().request("/api/admin/handoffs", { method: "POST", body: payload });
+        closeDlg(true);
+        toast("Передача создана и ожидает принятия");
+        boot = await api().request("/bootstrap");
+        page = "handoffs";
+        await render();
+        break;
+      }
+      case "handoffCancel":
+        handoffCancelForm(value);
+        break;
+      case "handoffCancelSave": {
+        const [id] = value.split("|");
+        const reason = $("handoffCancelReason").value.trim();
+        if (!reason) return toast("Укажите причину");
+        await api().request("/api/admin/handoffs/" + encodeURIComponent(id) + "/cancel", {
+          method: "POST",
+          body: { reason },
+        });
+        closeDlg(true);
+        toast("Передача отменена");
+        await draw();
+        break;
+      }
       case "shiftView":
         shiftDays = Number(value);
         await draw();
@@ -1303,6 +1729,17 @@
           body: { name, role: $("ownerInviteRole").value, bound_id: rawId || null, ttl_hours: +$("ownerInviteTtl").value, note: $("ownerInviteNote").value.trim() },
         });
         invitationResult(result);
+        break;
+      }
+      case "ownerThreadSend": {
+        const text = $("ownerThreadText")?.value.trim();
+        if (!text) return toast("Введите сообщение");
+        await api().request("/owner-thread", {
+          method: "POST",
+          body: { text, row: $("ownerThreadRow")?.value.trim() || "" },
+        });
+        toast("Сообщение отправлено");
+        await draw();
         break;
       }
       case "ownerApprove":
@@ -1430,10 +1867,20 @@
         await api().request("/reconcile", { method: "POST", body: { row: value } });
         toast("Запрошена сверка у менеджера");
         break;
+      case "dlgBack":
+        if (adBulk && dlg.dataset.bulkPayload) {
+          closeDlg();
+          dlg.dataset.bulkPayload = "";
+          bulkScreen();
+        } else {
+          closeDlg();
+        }
+        break;
       case "closeDlg":
         dlg.classList.remove("ad-wide", "ad-chat-dialog");
         detailCache = null;
-        closeDlg();
+        dlg.dataset.bulkPayload = "";
+        closeDlg(true);
         break;
       default:
         break;
@@ -1444,13 +1891,17 @@
     const b = e.target.closest("[data-ad]");
     if (!b) return;
     e.preventDefault();
-    void dispatch(b.dataset.ad, b.dataset.av || "");
+    void dispatch(b.dataset.ad, b.dataset.av || "").catch((err) =>
+      toast(err?.message || "Не удалось выполнить действие"),
+    );
   });
   dlg.addEventListener("click", (e) => {
     const b = e.target.closest("[data-ad]");
     if (!b) return;
     e.preventDefault();
-    void dispatch(b.dataset.ad, b.dataset.av || "");
+    void dispatch(b.dataset.ad, b.dataset.av || "").catch((err) =>
+      toast(err?.message || "Не удалось выполнить действие"),
+    );
   });
   root.addEventListener("change", (e) => {
     const t = e.target;

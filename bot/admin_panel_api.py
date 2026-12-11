@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -10,6 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from bot import admin_panel_list, global_macros, manager_panel as panel, storage
+from bot import manager_handoffs
 from bot.config import settings
 from bot.manager_workspace_api import workspace
 from bot.storage import utc_now_iso
@@ -75,6 +77,7 @@ def _manager_stats(mid: int) -> dict:
     verify = 0
     review = 0
     payout = 0
+    late = 0
     for app in storage.store.applications.values():
         assigned = panel.owner(storage.store, app)
         if assigned != mid:
@@ -91,10 +94,12 @@ def _manager_stats(mid: int) -> dict:
             review += 1
         if row["status"] in ("payout", "refund"):
             payout += 1
+        if row.get("late"):
+            late += 1
     return {
         "apps": apps,
         "orders": orders,
-        "late": 0,
+        "late": late,
         "verify": verify,
         "review": review,
         "payout": payout,
@@ -145,6 +150,11 @@ def admin_reassign(
 class AssignIn(BaseModel):
     manager_id: int = Field(ge=1)
     reason: str = Field(default="Назначение администратором", max_length=1000)
+    expected_version: int | None = Field(default=None, ge=1)
+
+
+class NoticeReadIn(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=500)
 
 
 class BulkPlanItem(BaseModel):
@@ -191,7 +201,22 @@ class EscalateIn(BaseModel):
 class ExecutorMetaIn(BaseModel):
     special: str = Field(default="", max_length=200)
     work_limit: int = Field(default=0, ge=0, le=99)
+    competence: int = Field(default=3, ge=1, le=5)
+    rating: float = Field(default=3.0, ge=1.0, le=5.0)
+    disciplines: list[str] = Field(default_factory=list, max_length=100)
     paused: bool = False
+
+
+class PayoutAdjustmentIn(BaseModel):
+    kind: str = Field(pattern="^(checks|penalties|paid_edits|bonuses|compensations|adjustment)$")
+    amount_kopecks: int = Field(ge=-100_000_000, le=100_000_000)
+    reason: str = Field(min_length=3, max_length=1000)
+    payout_id: str | None = Field(default=None, max_length=64)
+
+
+class PayoutStatusIn(BaseModel):
+    status: str = Field(pattern="^(pending_manager_review|approved_by_admin|ready_for_payment|rejected|cancelled|correction_required)$")
+    reason: str = Field(default="", max_length=1000)
 
 
 class ExecutorInviteIn(BaseModel):
@@ -239,6 +264,80 @@ def _manager_unread_for_admin(mid: int) -> int:
     )
 
 
+def _admin_notices(user_id: int) -> list[dict]:
+    """Derived operational signal centre; read state never resolves a signal."""
+    st = storage.store
+    reads = set((getattr(st, "admin_notice_reads", {}) or {}).get(str(user_id)) or [])
+    data = admin_panel_list.list_admin_rows(st, limit=500)
+    notices: list[dict] = []
+    for row in data.get("rows") or []:
+        signals = row.get("signals") or []
+        if not signals:
+            continue
+        codes = [str(signal.get("code")) for signal in signals]
+        kind = "finance" if "fin" in codes else "late" if "late" in codes else "unassigned" if "free" in codes or "orphan" in codes else "attention"
+        notice_id = f"row:{row['id']}:{row.get('status')}:{','.join(sorted(codes))}"
+        labels = [str(signal.get("label")) for signal in signals]
+        notices.append(
+            {
+                "id": notice_id,
+                "type": kind,
+                "title": labels[0] if labels else "Требует внимания",
+                "text": " · ".join(labels),
+                "row": row["id"],
+                "object": row.get("displayId") or row["id"],
+                "managerId": row.get("managerId"),
+                "time": st.applications[row["id"]].created_at if row["id"] in st.applications else "",
+                "due": row.get("due") or "",
+                "priority": 0 if kind in {"finance", "late"} else 1,
+                "action": "detail",
+                "read": notice_id in reads,
+            }
+        )
+    for issue in _all_issues():
+        if issue.get("state") in {"Решено", "Закрыто"}:
+            continue
+        last = (issue.get("messages") or [{}])[-1]
+        notice_id = f"issue:{issue['id']}:{issue.get('state')}"
+        notices.append(
+            {
+                "id": notice_id,
+                "type": "dispute",
+                "title": f"Обращение {issue.get('id', '')[:8]}: {issue.get('title') or 'без темы'}",
+                "text": last.get("text") or issue.get("state") or "",
+                "row": issue.get("row") or "",
+                "object": issue.get("id") or "",
+                "managerId": "",
+                "time": last.get("time") or "",
+                "due": "",
+                "priority": 1,
+                "action": "issue",
+                "read": notice_id in reads,
+            }
+        )
+    for handoff in manager_handoffs.pending_admin(st):
+        notice_id = f"handoff:{handoff['id']}:{handoff.get('version', 1)}"
+        notices.append(
+            {
+                "id": notice_id,
+                "type": "handoff",
+                "title": "Передача ожидает принятия",
+                "text": f"{handoff['from_manager_id']} → {handoff['to_manager_id']}. {handoff.get('reason') or ''}",
+                "row": "",
+                "object": handoff["id"],
+                "managerId": handoff.get("to_manager_id") or "",
+                "time": handoff.get("created_at") or "",
+                "due": "",
+                "priority": 1,
+                "action": "handoffs",
+                "read": notice_id in reads,
+            }
+        )
+    notices.sort(key=lambda item: str(item.get("time") or ""), reverse=True)
+    notices.sort(key=lambda item: int(item.get("priority") or 9))
+    return notices
+
+
 @router.get("/bootstrap")
 async def get_bootstrap(user: WebAppUser = Depends(admin_user)):
     st = storage.store
@@ -250,7 +349,19 @@ async def get_bootstrap(user: WebAppUser = Depends(admin_user)):
         }
         for mid in _manager_ids()
     ]
+    for manager in managers:
+        urgent = manager["verify"] + manager["review"] + manager["payout"]
+        manager["urgent"] = urgent
+        manager["score"] = manager["apps"] + manager["orders"] + 2 * urgent + 3 * manager["late"]
+        manager["scoreReason"] = (
+            f"{manager['apps']} заявок + {manager['orders']} заказов, "
+            f"{urgent} срочных задач, {manager['late']} просрочек"
+        )
+    recommended = min(
+        managers, key=lambda item: (item["score"], int(item["id"])), default=None
+    )
     unread = sum(_manager_unread_for_admin(int(mid["id"])) for mid in managers)
+    notices = _admin_notices(user.telegram_id)
     summary = admin_panel_list.list_admin_rows(st, limit=1)
     reconcile = 0
     for uid in managers:
@@ -261,8 +372,12 @@ async def get_bootstrap(user: WebAppUser = Depends(admin_user)):
         "owner": is_owner(user.telegram_id),
         "botUsername": settings.bot_username.lstrip("@"),
         "managers": managers,
+        "recommendedManagerId": recommended["id"] if recommended else "",
+        "recommendedReason": recommended["scoreReason"] if recommended else "",
         "executors": _executor_stats(),
         "adminUnread": unread,
+        "noticesUnread": sum(1 for notice in notices if not notice.get("read")),
+        "handoffsPending": len(manager_handoffs.pending_admin(st)),
         "reconcilePending": reconcile,
         "reconcileIds": sorted(admin_panel_list._reconcile_ids(st)),
         "counts": {
@@ -327,6 +442,7 @@ async def admin_request_detail(app_id: str, user: WebAppUser = Depends(admin_use
     admin_notes = list(app.manager_panel.get("notes", []))
     return {
         "row": row,
+        "version": panel.revision(storage.store, app),
         "notes": notes,
         "adminNotes": admin_notes,
         "files": file_refs,
@@ -343,6 +459,8 @@ async def admin_assign(app_id: str, body: AssignIn, user: WebAppUser = Depends(a
         app = storage.store.applications.get(app_id)
         if not app:
             raise HTTPException(404, "Заявка не найдена")
+        if body.expected_version is not None and panel.revision(storage.store, app) != body.expected_version:
+            raise HTTPException(409, "Запись изменилась. Обновите карточку перед повтором")
         from_id = panel.owner(storage.store, app)
         if from_id is not None and from_id == body.manager_id:
             raise HTTPException(409, "Менеджер уже назначен")
@@ -537,6 +655,41 @@ async def admin_delete_macro(macro_id: str, user: WebAppUser = Depends(admin_use
     return {"ok": True}
 
 
+class OwnerThreadIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    row: str = Field(default="", max_length=80)
+
+
+@router.get("/owner-thread")
+async def admin_owner_thread(user: WebAppUser = Depends(admin_user)):
+    rows = []
+    for row in storage.store.admin_owner_thread:
+        rows.append({
+            "id": f"admin:{row.get('time')}:{row.get('issueId') or ''}",
+            "sender": "owner" if row.get("who") == "owner" else "administrator",
+            "text": row.get("text") or "", "time": row.get("time") or "",
+            "row": row.get("row") or "",
+        })
+    rows.sort(key=lambda row: str(row.get("time") or ""))
+    return {"messages": rows, "owner": is_owner(user.telegram_id)}
+
+
+@router.post("/owner-thread")
+async def admin_send_owner_thread(
+    body: OwnerThreadIn, user: WebAppUser = Depends(admin_user),
+):
+    row = {
+        "issueId": f"admin-{uuid4().hex}",
+        "who": "administrator",
+        "text": body.text.strip(),
+        "time": utc_now_iso(),
+        "row": body.row,
+    }
+    storage.store.admin_owner_thread.append(row)
+    storage.store.save()
+    return {"message": row}
+
+
 @router.get("/health")
 async def admin_health(user: WebAppUser = Depends(admin_user)):
     items = [
@@ -553,6 +706,41 @@ async def admin_health(user: WebAppUser = Depends(admin_user)):
         except Exception as exc:
             items[2] = {"name": "UFS", "status": "error", "detail": str(exc)[:200]}
     return {"items": items}
+
+
+@router.get("/notices")
+async def admin_notices(
+    unread_only: bool = False, user: WebAppUser = Depends(admin_user)
+):
+    notices = _admin_notices(user.telegram_id)
+    if unread_only:
+        notices = [notice for notice in notices if not notice.get("read")]
+    return {
+        "notices": notices,
+        "unread": sum(1 for notice in notices if not notice.get("read")),
+    }
+
+
+@router.post("/notices/read")
+async def admin_notices_read(
+    body: NoticeReadIn, user: WebAppUser = Depends(admin_user)
+):
+    st = storage.store
+    if not hasattr(st, "admin_notice_reads"):
+        st.admin_notice_reads = {}
+    allowed = {notice["id"] for notice in _admin_notices(user.telegram_id)}
+    previous = set((st.admin_notice_reads.get(str(user.telegram_id)) or []))
+    st.admin_notice_reads[str(user.telegram_id)] = list(
+        (previous | (set(body.ids) & allowed))
+    )[-2000:]
+    st.save()
+    return {
+        "ok": True,
+        "unread": sum(
+            1 for notice in _admin_notices(user.telegram_id) if not notice.get("read")
+        ),
+    }
+
 
 
 @router.get("/journal")
@@ -654,6 +842,12 @@ async def admin_manager_workspace(
 ):
     if manager_id not in _manager_ids():
         raise HTTPException(404, "Менеджер не найден")
+    all_data = admin_panel_list.list_admin_rows(
+        storage.store,
+        manager_id=str(manager_id),
+        include_closed=True,
+        limit=500,
+    )
     data = admin_panel_list.list_admin_rows(
         storage.store,
         manager_id=str(manager_id),
@@ -665,10 +859,46 @@ async def admin_manager_workspace(
         status = row["status"]
         if status in ("verify", "review", "payout", "refund", "progress"):
             tasks.append(row)
+    transfers = []
+    audit = []
+    for app in storage.store.applications.values():
+        for item in app.manager_panel.get("transfers", []):
+            if manager_id in (item.get("from"), item.get("to")):
+                transfers.append({**item, "title": app.topic or app.id})
+        for item in app.manager_panel.get("audit", []):
+            if item.get("manager_id") == manager_id:
+                audit.append({**item, "appId": app.id})
+    issues = [
+        issue
+        for issue in _all_issues()
+        if issue.get("manager") in {manager_id, str(manager_id)}
+    ]
+    shifts = []
+    try:
+        from bot.manager_shifts import list_shifts
+
+        now = datetime.now(timezone.utc)
+        shifts = list_shifts(
+            start=now - timedelta(days=7),
+            end=now + timedelta(days=21),
+            manager_id=manager_id,
+        )
+    except Exception:
+        shifts = []
+    stats = _manager_stats(manager_id)
+    urgent = stats["verify"] + stats["review"] + stats["payout"]
     return {
         "managerId": str(manager_id),
-        "stats": _manager_stats(manager_id),
+        "stats": stats,
+        "score": stats["apps"] + stats["orders"] + 2 * urgent + 3 * stats["late"],
         "tasks": tasks[:20],
+        "applications": [row for row in all_data["rows"] if row["kind"] == "app"],
+        "orders": [row for row in all_data["rows"] if row["kind"] == "order"],
+        "transfers": transfers[:50],
+        "handoffs": manager_handoffs.list_handoffs(storage.store, manager_id=manager_id)[:30],
+        "shifts": shifts,
+        "issues": issues,
+        "audit": audit[:50],
         "reconcile": list(prefs.get("reconcile") or []),
         "unread": _manager_unread_for_admin(manager_id),
     }
@@ -678,13 +908,46 @@ async def admin_manager_workspace(
 async def admin_get_executor(executor_id: int, user: WebAppUser = Depends(admin_user)):
     if storage.store.get_role(executor_id) != "executor":
         raise HTTPException(404, "Исполнитель не найден")
+    from bot.audit import record_login_view
+
+    record_login_view(
+        storage.store,
+        actor_id=user.telegram_id,
+        actor_role="administrator",
+        target_user_id=executor_id,
+        reason="Просмотр профиля исполнителя",
+        source="admin_panel",
+    )
+    storage.store.save()
     meta = storage.store.admin_executor_meta.get(str(executor_id)) or {}
     paused = executor_id in storage.store.executor_paused
+    active = []
+    for app in storage.store.applications.values():
+        order = storage.store.order_for_application(app.id)
+        if not order or order.executor_telegram_id != executor_id:
+            continue
+        if panel.row_status(storage.store, app, order) == "closed":
+            continue
+        active.append(admin_panel_list.admin_summary_row(storage.store, app))
+    paid_kopecks = sum(
+        int(item.get("amount_kopecks") or 0)
+        for item in storage.store.executor_payouts
+        if int(item.get("executor_id") or 0) == executor_id and item.get("status") == "paid"
+    )
     return {
         "id": str(executor_id),
         "special": meta.get("special") or "",
         "workLimit": int(meta.get("work_limit") or 0),
+        "competence": int(meta.get("competence") or 3),
+        "rating": float(meta.get("rating") or 3.0),
+        "disciplines": list(meta.get("disciplines") or []),
         "paused": paused,
+        "pausedUntil": meta.get("paused_until"),
+        "pauseReason": meta.get("pause_reason") or "",
+        "offerStats": dict(meta.get("offer_stats") or {}),
+        "activeWorks": len(active),
+        "active": active,
+        "paidKopecks": paid_kopecks,
     }
 
 
@@ -694,16 +957,55 @@ async def admin_put_executor(
 ):
     if storage.store.get_role(executor_id) != "executor":
         raise HTTPException(404, "Исполнитель не найден")
-    storage.store.admin_executor_meta[str(executor_id)] = {
-        "special": body.special.strip(),
-        "work_limit": body.work_limit,
+    meta = dict(storage.store.admin_executor_meta.get(str(executor_id)) or {})
+    before = {
+        "paused": executor_id in storage.store.executor_paused,
+        "work_limit": meta.get("work_limit"),
+        "competence": meta.get("competence"),
+        "rating": meta.get("rating"),
+        "disciplines": list(meta.get("disciplines") or []),
     }
+    meta.update(
+        {
+            "special": body.special.strip(),
+            "work_limit": body.work_limit,
+            "competence": body.competence,
+            "rating": body.rating,
+            "disciplines": [value.strip() for value in body.disciplines if value.strip()],
+        }
+    )
     paused = set(storage.store.executor_paused)
     if body.paused:
         paused.add(executor_id)
     else:
         paused.discard(executor_id)
+        meta.pop("paused_until", None)
+        meta.pop("pause_reason", None)
+        stats = dict(meta.get("offer_stats") or {})
+        stats["consecutive_misses"] = 0
+        meta["offer_stats"] = stats
+    storage.store.admin_executor_meta[str(executor_id)] = meta
     storage.store.executor_paused = sorted(paused)
+    from bot.audit import record_audit
+
+    record_audit(
+        storage.store,
+        action="executor.settings_changed",
+        entity_type="executor",
+        entity_id=str(executor_id),
+        actor_id=user.telegram_id,
+        actor_role="administrator",
+        old_value=before,
+        new_value={
+            "paused": executor_id in paused,
+            "work_limit": meta.get("work_limit"),
+            "competence": meta.get("competence"),
+            "rating": meta.get("rating"),
+            "disciplines": list(meta.get("disciplines") or []),
+        },
+        reason="Изменение настроек исполнителя",
+        source="admin_panel",
+    )
     storage.store.save()
     return await admin_get_executor(executor_id, user)
 
@@ -781,6 +1083,14 @@ class SettingsIn(BaseModel):
     tariffs: list[dict] = Field(default_factory=list, max_length=20)
     threshold: int = Field(default=30, ge=1, le=1440)
     bot_welcome: str = Field(default="", max_length=2000)
+    parameters: dict[str, int] = Field(default_factory=dict)
+    expected_version: int | None = Field(default=None, ge=0)
+    reason: str = Field(default="Рабочие настройки", max_length=500)
+
+
+class SettingsPatchIn(BaseModel):
+    value: int
+    reason: str = Field(default="Изменение параметра", max_length=500)
 
 
 @router.get("/finance/operations")
@@ -853,27 +1163,187 @@ async def admin_get_settings(user: WebAppUser = Depends(admin_user)):
             "Другое",
         ],
         "tariffs": [
-            {"name": "Консультация", "price": 3000},
-            {"name": "Проектная работа", "price": 5000},
+            {"code": "lab", "name": "Лабораторная", "price": 1500},
+            {"code": "practice", "name": "Практика", "price": 2000},
+            {"code": "coursework", "name": "Курсовая", "price": 5000, "page_price_rub": 0},
+            {"code": "thesis_higher", "name": "Диплом ВО", "price": 15000},
+            {"code": "article_rinc", "name": "Статья РИНЦ", "price": 6000},
+            {"code": "formatting", "name": "Оформление", "price": 800, "page_price_rub": 20},
         ],
         "threshold": 30,
         "bot_welcome": "Добро пожаловать! Выберите режим работы.",
     }
-    stored = storage.store.admin_settings or {}
-    return {**defaults, **stored}
+    stored = dict(storage.store.admin_settings or {})
+    version = int(stored.pop("_version", 0) or 0)
+    public = {key: value for key, value in stored.items() if not key.startswith("_")}
+    audit = list(reversed((getattr(storage.store, "admin_settings_audit", []) or [])[-20:]))
+    return {**defaults, **public, "version": version, "audit": audit}
 
 
 @router.put("/settings")
 async def admin_put_settings(body: SettingsIn, user: WebAppUser = Depends(admin_user)):
-    storage.store.admin_settings = {
+    st = storage.store
+    current = dict(st.admin_settings or {})
+    version = int(current.get("_version", 0) or 0)
+    if body.expected_version is not None and body.expected_version != version:
+        raise HTTPException(409, "Настройки изменились. Обновите экран перед повтором")
+    before = {key: value for key, value in current.items() if not key.startswith("_")}
+    payload = {
         "categories": body.categories[:50],
         "reasons": body.reasons[:50],
         "tariffs": body.tariffs[:20],
         "threshold": body.threshold,
         "bot_welcome": body.bot_welcome.strip(),
+        "parameters": dict(body.parameters or (current.get("parameters") or {})),
+        "_version": version + 1,
     }
+    st.admin_settings = payload
+    if not hasattr(st, "admin_settings_audit"):
+        st.admin_settings_audit = []
+    st.admin_settings_audit.append(
+        {
+            "at": utc_now_iso(),
+            "actor_id": str(user.telegram_id),
+            "version": version + 1,
+            "reason": body.reason.strip(),
+            "before": before,
+            "after": {
+                "categories": payload["categories"],
+                "reasons": payload["reasons"],
+                "tariffs": payload["tariffs"],
+                "threshold": payload["threshold"],
+                "bot_welcome": payload["bot_welcome"],
+            },
+        }
+    )
+    st.admin_settings_audit = st.admin_settings_audit[-500:]
+    versions = getattr(st, "settings_versions", None)
+    if versions is None:
+        versions = []
+        st.settings_versions = versions
+    versions.append(
+        {
+            "id": uuid4().hex,
+            "version": version + 1,
+            "at": utc_now_iso(),
+            "actor_id": str(user.telegram_id),
+            "reason": body.reason.strip(),
+            "before": before,
+            "after": {
+                key: value for key, value in payload.items() if not key.startswith("_")
+            },
+        }
+    )
+    st.settings_versions = versions[-500:]
+    st.save()
+    return {**{key: value for key, value in payload.items() if not key.startswith("_")}, "version": version + 1}
+
+
+@router.get("/settings/registry")
+async def admin_settings_registry(user: WebAppUser = Depends(admin_user)):
+    from bot.pricing import registry
+
+    return registry(storage.store)
+
+
+@router.patch("/settings/{key}")
+async def admin_patch_setting(
+    key: str,
+    body: SettingsPatchIn,
+    user: WebAppUser = Depends(admin_user),
+):
+    from bot.pricing import update_parameters
+
+    try:
+        snapshot = update_parameters(
+            storage.store, {key: body.value},
+            actor_id=user.telegram_id, reason=body.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
     storage.store.save()
-    return storage.store.admin_settings
+    return {"ok": True, "key": key, "snapshot": snapshot}
+
+
+@router.get("/audit")
+async def admin_audit(
+    entity_type: str = "",
+    entity_id: str = "",
+    action: str = "",
+    limit: int = 200,
+    user: WebAppUser = Depends(admin_user),
+):
+    from bot.audit import audit_rows, verify_audit_chain
+
+    ok, message = verify_audit_chain(storage.store)
+    return {
+        "rows": audit_rows(
+            storage.store, entity_type=entity_type, entity_id=entity_id,
+            action=action, limit=limit,
+        ),
+        "status_history": list(getattr(storage.store, "status_history", [])[-limit:][::-1]),
+        "login_view_log": list(getattr(storage.store, "login_view_log", [])[-limit:][::-1]),
+        "file_access_logs": list(getattr(storage.store, "file_access_logs", [])[-limit:][::-1]),
+        "task_events": list(getattr(storage.store, "task_events", [])[-limit:][::-1]),
+        "integrity": {"ok": ok, "message": message},
+    }
+
+
+@router.get("/payouts")
+async def admin_payouts(user: WebAppUser = Depends(admin_user)):
+    rows = []
+    for payout in reversed(storage.store.executor_payouts[-200:]):
+        statement = payout.get("statement_payload") or payout.get("statement") or {}
+        rows.append(
+            {
+                "payout_id": payout.get("id"),
+                "order_id": payout.get("order_id"),
+                "executor_id": payout.get("executor_id"),
+                "status": payout.get("status"),
+                "amount_kopecks": payout.get("amount_kopecks"),
+                "statement": statement,
+            }
+        )
+    return {"rows": rows}
+
+
+@router.get("/payouts/{order_id}")
+async def admin_payout_statement(order_id: str, user: WebAppUser = Depends(admin_user)):
+    statement = storage.store.payout_statement(order_id)
+    if not statement:
+        raise HTTPException(404, "Ведомость не найдена")
+    return statement
+
+
+@router.post("/payouts/{order_id}/adjustments")
+async def admin_payout_adjustment(
+    order_id: str,
+    body: PayoutAdjustmentIn,
+    user: WebAppUser = Depends(admin_user),
+):
+    statement, error = storage.store.add_payout_adjustment(
+        order_id, body.kind, body.amount_kopecks, body.reason,
+        actor_id=user.telegram_id, actor_role="administrator",
+        payout_id=body.payout_id,
+    )
+    if not statement:
+        raise HTTPException(409, error or "Корректировка недоступна")
+    return statement
+
+
+@router.post("/payouts/{order_id}/status")
+async def admin_payout_status(
+    order_id: str,
+    body: PayoutStatusIn,
+    user: WebAppUser = Depends(admin_user),
+):
+    statement, error = storage.store.set_payout_statement_status(
+        order_id, body.status, actor_id=user.telegram_id,
+        actor_role="administrator", reason=body.reason,
+    )
+    if not statement:
+        raise HTTPException(409, error or "Смена статуса недоступна")
+    return statement
 
 
 @router.get("/announcements")
@@ -939,6 +1409,7 @@ async def admin_request_finance(app_id: str, user: WebAppUser = Depends(admin_us
         "stages": stages,
         "orderStatus": order.status if order else None,
         "verifyOpen": storage.store.has_open_payment_verify(app.id),
+        "financeNote": (getattr(storage.store, "admin_finance_notes", {}) or {}).get(app.id, ""),
     }
 
 
@@ -1034,6 +1505,18 @@ async def admin_download_file(
     from bot.manager_panel_api import resolve_file_entry, serve_catalog_file
 
     app, item = resolve_file_entry(file_id)
+    from bot.audit import record_file_access
+
+    record_file_access(
+        storage.store,
+        actor_id=user.telegram_id,
+        actor_role="administrator",
+        file_id=file_id,
+        application_id=getattr(app, "id", ""),
+        action="download",
+        source="admin_panel",
+    )
+    storage.store.save()
     inline = request.query_params.get("inline") == "1"
     return await serve_catalog_file(app, item, request, inline=inline)
 
@@ -1044,6 +1527,18 @@ async def admin_preview_file(file_id: str, user: WebAppUser = Depends(admin_user
     from bot.manager_panel_api import resolve_file_entry
 
     app, item = resolve_file_entry(file_id)
+    from bot.audit import record_file_access
+
+    record_file_access(
+        storage.store,
+        actor_id=user.telegram_id,
+        actor_role="administrator",
+        file_id=file_id,
+        application_id=getattr(app, "id", ""),
+        action="preview",
+        source="admin_panel",
+    )
+    storage.store.save()
     ufs_version = item.get("ufs_version_id")
     from bot.file_service_client import FileServiceError, build_preview_from_ufs, ufs_enabled
 

@@ -23,12 +23,29 @@ jobs:
           pip install -r requirements.txt -r requirements-dev.txt
           playwright install chromium
 
-      - name: Run manager test suite
+      - name: Run admin and manager test suite
         env:
           CI: "true"
         run: |
           python scripts/test_crm_audit_fixes.py
+          python scripts/test_doc_gaps.py
+          python scripts/test_api_contract.py
+          python scripts/test_payment_flow.py
+          python scripts/test_staged_payments.py
+          python scripts/test_lifecycle.py
+          python scripts/test_executor_offer_recipients.py
+          python scripts/test_admin_panel.py
+          python scripts/test_admin_manager_completion.py
+          python scripts/test_admin_ui_handlers.py
+          python scripts/test_admin_ui_actions.py
+          python scripts/test_superuser_api.py
+          python scripts/test_superuser_ui.py
+          python scripts/test_owner_data_integrity.py
+          python scripts/test_owner_access_api.py
+          python scripts/test_owner_access_ui.py
+          python scripts/test_role_access.py
           python scripts/test_manager_panel_v2.py
+          python scripts/test_manager_handoff_ui.py
           python scripts/test_staged_payment_entrypoints.py
           python scripts/test_manager_list_api.py
           python scripts/test_manager_message_templates_js.py

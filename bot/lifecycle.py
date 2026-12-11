@@ -23,9 +23,8 @@ APP_PAYMENT_REMINDERS = (
     ("pay_72h", timedelta(hours=72)),
     ("pay_6d", timedelta(days=6)),
 )
-QUOTE_WAIT_NUDGE = timedelta(hours=4)
-OFFER_TTL = timedelta(hours=6)
-ORDER_MATCH_NUDGE = timedelta(hours=6)
+QUOTE_WAIT_NUDGE = timedelta(minutes=10)
+ORDER_MATCH_NUDGE = timedelta(hours=2)
 REVIEW_ENDING_BEFORE = timedelta(hours=24)
 
 
@@ -112,20 +111,32 @@ def resend_kb(order_id: str) -> InlineKeyboardMarkup:
     )
 
 
-def expire_stale_offers(st: MemoryStore, now: datetime) -> int:
-    """Pending-офферы старше OFFER_TTL переводятся в expired."""
-    n = 0
-    for o in st.executor_offers:
-        if o.get("status") != "pending":
-            continue
-        created = _parse(o.get("created_at"))
-        if created and now - created >= OFFER_TTL:
-            o["status"] = "expired"
-            o["responded_at"] = now.isoformat()
-            n += 1
-    if n:
+def expire_stale_offers(st: MemoryStore, now: datetime) -> list[dict]:
+    """Expire timed-out offers and promote the next ranked candidate."""
+    from bot.matching import expire_pending_offers
+
+    changed = expire_pending_offers(st, now=now)
+    if changed:
         st.save()
-    return n
+    return changed
+
+
+def expire_payment_deadlines(st: MemoryStore, now: datetime) -> int:
+    changed = 0
+    for app in st.applications.values():
+        schedule = app.payment_schedule or app.payment_stages
+        if not schedule:
+            continue
+        stage = schedule[min(max(0, app.current_stage), len(schedule) - 1)]
+        if stage.get("payment_status") not in {"awaiting_payment", "partially_paid", "created"}:
+            continue
+        due = _parse(stage.get("due_at"))
+        if due and due < now:
+            stage["payment_status"] = "expired"
+            changed += 1
+    if changed:
+        st.save()
+    return changed
 
 
 def _offers_state(st: MemoryStore, order: OrderDraft) -> tuple[int, int]:
@@ -133,7 +144,7 @@ def _offers_state(st: MemoryStore, order: OrderDraft) -> tuple[int, int]:
     for o in st.executor_offers:
         if o.get("order_id") != order.id:
             continue
-        if o.get("status") == "pending":
+        if o.get("status") in {"pending", "queued"}:
             pending += 1
         elif o.get("status") in ("rejected", "expired"):
             rejected_or_expired += 1
@@ -141,9 +152,10 @@ def _offers_state(st: MemoryStore, order: OrderDraft) -> tuple[int, int]:
 
 
 async def cancel_inactive_applications(bot, st: MemoryStore, now: datetime) -> None:
-    """Заявка без активности 7 суток в ожидании оплаты → отменена."""
+    """Ранняя заявка без активности 7 суток → отменена."""
+    early = {"awaiting_price", "quote_sent", "needs_materials", "awaiting_requisites", "awaiting_payment"}
     for app in list(st.applications.values()):
-        if app.status != "awaiting_payment" or st.has_open_payment_verify(app.id):
+        if app.status not in early or st.has_open_payment_verify(app.id):
             continue
         if app.payment_stages and app.current_stage > 0:
             continue
@@ -156,8 +168,8 @@ async def cancel_inactive_applications(bot, st: MemoryStore, now: datetime) -> N
         await _send(
             bot,
             app.customer_telegram_id,
-            f"Заявка <code>{app.id[:8]}</code> отменена: вы не оплатили её больше 7 дней. "
-            "Если работа ещё нужна, создайте новую заявку.",
+            f"Заявка <code>{app.customer_number or app.id[:8]}</code> отменена: "
+            "по ней не было действий больше 7 дней. Если работа ещё нужна, создайте новую заявку.",
         )
 
 
@@ -215,7 +227,7 @@ async def nudge_managers(bot, st: MemoryStore, now: datetime) -> None:
         reason = (
             "все исполнители отказались или не ответили"
             if all_declined
-            else "никто не принял заказ больше 6 часов"
+            else "никто не ответил и не принял заказ больше 2 часов"
         )
         text = (
             f"⚠️ Заказ <code>{order.id[:8]}</code> ({escape_html(order.work_type_name)}): {reason}.\n"
@@ -304,9 +316,22 @@ async def deliver_cancel_and_refund_notices(bot, st: MemoryStore) -> None:
 
 async def run_lifecycle_tick(bot, st: MemoryStore = store, now: datetime | None = None) -> None:
     now = now or datetime.now(timezone.utc)
-    expire_stale_offers(st, now)
+    expire_payment_deadlines(st, now)
+    from bot.matching import release_expired_pauses
+
+    if release_expired_pauses(st, now=now):
+        st.save()
+    changed = expire_stale_offers(st, now)
+    promoted = [row for row in changed if row.get("status") == "pending" and not row.get("notified_at")]
+    if promoted:
+        from bot.executor_offers import notify_pending_offers
+
+        await notify_pending_offers(bot, promoted)
     await cancel_inactive_applications(bot, st, now)
     await remind_unpaid_applications(bot, st, now)
     await nudge_managers(bot, st, now)
     await remind_review_ending(bot, st, now)
     await deliver_cancel_and_refund_notices(bot, st)
+    from bot.sla import run_sla_tick
+
+    await run_sla_tick(bot, st, now)

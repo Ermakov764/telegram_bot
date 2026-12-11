@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     """Telegram IDs for administrator chat in manager workspace (fallback without CRM staff DB)."""
     admin_telegram_ids: str = ""
     superuser_telegram_id: str = ""
+    owner_analytics_secret: str = ""
+    """Separate HMAC key for pseudonymous visitor analytics. Never use BOT_TOKEN."""
     """When set, CRM outbox + command journal are mirrored to PostgreSQL (CRM-06/08)."""
     crm_database_url: str = ""
     """Mirror full store.json payload to CRM PostgreSQL on each save."""

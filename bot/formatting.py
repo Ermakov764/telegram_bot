@@ -7,6 +7,9 @@ from datetime import datetime
 STATUS_RU = {
     "draft": "черновик",
     "awaiting_price": "ждёт цену",
+    "quote_sent": "цена отправлена — нужно согласие",
+    "needs_materials": "нужны материалы",
+    "awaiting_requisites": "ожидает реквизитов",
     "awaiting_payment": "ждёт оплату",
     "payment_verification": "на проверке оплаты",
     "in_progress": "оплата подтверждена",
@@ -16,8 +19,11 @@ STATUS_RU = {
 
 ORDER_STATUS_RU = {
     "awaiting_stage_payment": "ожидается оплата следующей части",
+    "awaiting_final_payment": "ожидает финального платежа",
+    "final_payment_verification": "проверка финального платежа",
     "awaiting_executor": "ждёт исполнителя",
     "in_progress": "в работе",
+    "revision": "на доработке",
     "quality_review": "на проверке",
     "reassignment_pending": "требуется переназначение",
     "quality_accepted": "работа принята менеджером",
@@ -56,6 +62,9 @@ def status_next_step(status: str) -> str:
             "Пока цены нет, заявку можно уточнить кнопкой «✏️ Редактировать». "
             "Вопросы — «Диалог с менеджером»."
         ),
+        "quote_sent": "Проверьте цену и график платежей и нажмите «Принять цену».",
+        "needs_materials": "Менеджер запросил материалы — приложите их и отправьте заявку снова.",
+        "awaiting_requisites": "Цена принята. Ожидайте реквизиты от менеджера.",
         "awaiting_payment": (
             "Согласована цена — нажмите «💳 Оплатить» (реквизиты, чек, отправка). "
             "Без Mini App: «Я оплатил» в карточке. Менеджер проверит перевод."

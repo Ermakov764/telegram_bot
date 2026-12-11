@@ -37,9 +37,14 @@ def test_payment_confirm_requires_bank_and_amount():
             return 1200
 
     app = App()
+    assert validate_manager_payment_confirm(
+        app, {"receiptVersion": "abc", "actualAmount": 999, "bankConfirmed": True}
+    ) == 999
     try:
-        validate_manager_payment_confirm(app, {"receiptVersion": "abc", "actualAmount": 999, "bankConfirmed": True})
-        raise AssertionError("expected amount mismatch")
+        validate_manager_payment_confirm(
+            app, {"receiptVersion": "abc", "actualAmount": 1200, "bankConfirmed": False}
+        )
+        raise AssertionError("expected bank confirmation requirement")
     except HTTPException:
         pass
     validate_manager_payment_confirm(app, {"receiptVersion": "abc", "actualAmount": 1200, "bankConfirmed": True})

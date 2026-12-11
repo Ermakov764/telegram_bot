@@ -130,11 +130,29 @@ async def refuse_application(
     return True, None
 
 
-async def confirm_payment(bot: Bot, app, *, manager_id: int) -> tuple[object | None, str | None]:
-    updated, err = store.confirm_payment(app.id)
+async def confirm_payment(
+    bot: Bot,
+    app,
+    *,
+    manager_id: int,
+    actual_amount: int | None = None,
+    comment: str = "",
+) -> tuple[object | None, str | None]:
+    updated, err = store.confirm_payment(
+        app.id,
+        actual_amount=actual_amount,
+        manager_id=manager_id,
+        manager_comment=comment,
+    )
     if not updated:
         return None, err
-    line = "Оплата подтверждена — заявка в работе."
+    if updated.status == "awaiting_payment":
+        line = (
+            "Поступление зафиксировано частично. "
+            f"Осталось доплатить {updated.amount_due()} ₽."
+        )
+    else:
+        line = "Оплата подтверждена — заявка в работе."
     store.log_manager_out(
         updated.id,
         f"Менеджер: {line}",

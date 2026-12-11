@@ -281,6 +281,27 @@ def _require_customer_user(user_id: int) -> bool:
     return store.get_role(user_id) == "customer"
 
 
+def _track_product(
+    uid: int,
+    event_name: str,
+    *,
+    attempt_id: str | None = None,
+    screen_id: str | None = None,
+    properties: dict | None = None,
+) -> None:
+    """Best-effort UX telemetry; never affects the customer flow."""
+    try:
+        from bot.owner_events import track_product_event
+
+        track_product_event(
+            store, telegram_id=uid, event_name=event_name,
+            attempt_id=attempt_id, session_id=attempt_id, screen_id=screen_id,
+            properties=properties,
+        )
+    except Exception:
+        log.debug("Customer telemetry failed", exc_info=True)
+
+
 async def _deny_unless_customer(callback: CallbackQuery) -> bool:
     if not _require_customer_user(callback.from_user.id):
         await callback.answer(
@@ -299,6 +320,11 @@ async def _abort_new_application_draft(
     if app_id and app_id in store.applications:
         app = store.applications[app_id]
         if app.status == "draft":
+            _track_product(
+                callback.from_user.id, "application_cancelled",
+                attempt_id=app.id, screen_id="new_application",
+                properties={"reason_code": "user_cancel"},
+            )
             del store.applications[app_id]
             store.save()
     msg = callback.message
@@ -332,6 +358,11 @@ async def _discard_new_application_draft_on_menu(
     if not in_new and not has_tracked and not has_draft_app:
         return False
     if has_draft_app:
+        _track_product(
+            message.from_user.id, "application_cancelled",  # type: ignore[union-attr]
+            attempt_id=app_id, screen_id="new_application",
+            properties={"reason_code": "navigate_away"},
+        )
         del store.applications[app_id]
         store.save()
     if message.bot:
@@ -349,6 +380,11 @@ async def _abort_new_application_draft_message(
     if app_id and app_id in store.applications:
         app = store.applications[app_id]
         if app.status == "draft":
+            _track_product(
+                uid, "application_cancelled",
+                attempt_id=app.id, screen_id="new_application",
+                properties={"reason_code": "user_cancel"},
+            )
             del store.applications[app_id]
             store.save()
     if message.bot:
@@ -383,6 +419,12 @@ async def new_application(message: Message, state: FSMContext) -> None:
     app = store.create_application(message.from_user.id)  # type: ignore[union-attr]
     app.detailed_form = True
     store.save()
+    _track_product(
+        uid, "application_started",
+        attempt_id=app.id, screen_id="new_application",
+        properties={"surface": "telegram_bot"},
+    )
+    _track_product(uid, "screen_opened", attempt_id=app.id, screen_id="new_application")
     await state.set_state(NewApplication.work_type)
     await state.update_data(app_id=app.id, draft_cleanup_ids=[])
     sent = await message.answer("Выберите вид работы:", reply_markup=work_types_kb())
@@ -406,6 +448,12 @@ async def on_work_type(callback: CallbackQuery, state: FSMContext) -> None:
         app.work_type_code = wt[0]
         app.work_type_name = wt[1]
         store.save()
+        _track_product(
+            callback.from_user.id, "category_selected",
+            attempt_id=app.id, screen_id="work_type",
+            properties={"category_id": wt[0], "step_id": "work_type"},
+        )
+        _track_product(callback.from_user.id, "screen_opened", attempt_id=app.id, screen_id="topic")
     await state.update_data(requires_parts=wt[2])
     await state.set_state(NewApplication.topic)
     await callback.message.edit_text(f"Услуга: {wt[1]}")
@@ -455,6 +503,15 @@ async def on_topic(message: Message, state: FSMContext) -> None:
     if app:
         app.topic = topic[:500]
         store.save()
+        _track_product(
+            message.from_user.id, "form_step_completed",  # type: ignore[union-attr]
+            attempt_id=app.id, screen_id="topic",
+            properties={"step_id": "topic", "field_id": "topic"},
+        )
+        _track_product(
+            message.from_user.id, "screen_opened",  # type: ignore[union-attr]
+            attempt_id=app.id, screen_id="details",
+        )
     if app and app.detailed_form:
         await state.set_state(NewApplication.discipline)
         prompt = await message.answer("Укажите дисциплину или предмет:", reply_markup=draft_flow_cancel_kb())
@@ -671,6 +728,13 @@ async def on_attachments_done(callback: CallbackQuery, state: FSMContext) -> Non
     await callback.answer()
     if not callback.message:
         return
+    if app:
+        _track_product(
+            callback.from_user.id, "form_step_completed",
+            attempt_id=app.id, screen_id="attachments",
+            properties={"step_id": "attachments", "field_id": "attachments"},
+        )
+        _track_product(callback.from_user.id, "screen_opened", attempt_id=app.id, screen_id="confirm")
     chat_id = callback.message.chat.id
     await dismiss_attachments_prompt(callback.bot, chat_id, state)
     await _show_confirm(callback.message, state)
@@ -1519,6 +1583,26 @@ async def customer_msg_legacy(callback: CallbackQuery, state: FSMContext) -> Non
     await customer_chat_start(callback, state)
 
 
+@router.callback_query(F.data.startswith("cust:quote:ok:"))
+async def customer_accept_quote(callback: CallbackQuery) -> None:
+    if not await _deny_unless_customer(callback):
+        return
+    prefix = callback.data.split(":", 3)[3]
+    app = store.find_by_id_prefix(prefix)
+    if not app or app.customer_telegram_id != callback.from_user.id:
+        await callback.answer("Не найдено", show_alert=True)
+        return
+    updated, error = store.accept_quote(app.id, callback.from_user.id)
+    if not updated:
+        await callback.answer(error or "Цена недоступна", show_alert=True)
+        return
+    await callback.answer("Цена принята")
+    if callback.message:
+        await callback.message.answer(
+            "✅ Цена принята. Менеджер отправит реквизиты для первого платежа."
+        )
+
+
 @router.callback_query(F.data.startswith("cust:pay:req:"))
 async def customer_pay_requisites(callback: CallbackQuery) -> None:
     if not await _deny_unless_customer(callback):
@@ -2203,6 +2287,8 @@ async def customer_work_file(callback: CallbackQuery) -> None:
     opened = set(order.review_opened_slots or [])
     opened.add(slot)
     order.review_opened_slots = sorted(opened)
+    # Legacy field used by older cards/tests; keep it in sync with delivery slots.
+    order.review_opened_indices = sorted(opened)
     delivered = {row["slot"] for row in slots}
     order.review_opened_token = parts[3] if delivered and delivered.issubset(set(order.review_opened_slots or [])) else None
     store.save()

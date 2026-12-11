@@ -32,7 +32,7 @@ async def main():
         assert st.review_executor_work(order.id, 9, "revise", "ошибка")[0] is None
         assert st.review_executor_work(order.id, 2, "revise", "")[0] is None
         assert st.review_executor_work(order.id, 2, "revise", "Исправить введение")[0]
-        assert order.status == "in_progress" and first["status"] == "revision"
+        assert order.status == "revision" and first["status"] == "revision"
         second, _ = st.submit_executor_work(order.id, 3, files, "исправлено")
         assert second["version"] == 2
         assert st.review_executor_work(order.id, 2, "accept", "")[0]

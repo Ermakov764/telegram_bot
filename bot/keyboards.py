@@ -46,6 +46,10 @@ def main_menu_kb(role: str, *, customer_unread: int = 0, customer_review_pending
                 KeyboardButton(text="Новые заявки"),
                 KeyboardButton(text="Заявки в работе"),
             ],
+            [
+                KeyboardButton(text="Мои задачи"),
+                KeyboardButton(text="Написать администратору"),
+            ],
         ]
         pub = (settings.webapp_public_url or "").strip().rstrip("/")
         if pub:
@@ -54,7 +58,13 @@ def main_menu_kb(role: str, *, customer_unread: int = 0, customer_review_pending
         if admin_panel and pub:
             rows.append([KeyboardButton(text="🛡 Админ-панель")])
         rows.append([KeyboardButton(text="Сменить роль")])
-    elif role in {"administrator", "superuser"}:
+    elif role == "superuser":
+        rows = []
+        if (settings.webapp_public_url or "").strip():
+            rows.append([KeyboardButton(text="👑 Кабинет владельца")])
+            rows.append([KeyboardButton(text="🛡 Админ-панель")])
+        rows.append([KeyboardButton(text="Сменить роль")])
+    elif role == "administrator":
         rows = []
         if (settings.webapp_public_url or "").strip():
             rows.append([KeyboardButton(text="🛡 Админ-панель")])
@@ -164,7 +174,8 @@ def customer_app_list_label(app) -> str:
     wt = app.work_type_name or "Заявка"
     topic = (app.topic or "без темы")[:26]
     tail = "…" if len(app.topic or "") > 26 else ""
-    return f"{wt}: {topic}{tail}{badge}{' · 🔔 проверить работу' if ready else ''}"
+    number = f"{app.customer_number} · " if getattr(app, "customer_number", "") else ""
+    return f"{number}{wt}: {topic}{tail}{badge}{' · 🔔 проверить работу' if ready else ''}"
 
 
 def customer_order_list_label(order) -> str:
@@ -179,7 +190,8 @@ def customer_order_list_label(order) -> str:
         mark = " ✓"
     elif order.status == "cancelled":
         mark = " ✗"
-    return f"{wt}: {topic}{tail}{mark} ({st})"
+    number = f"{order.number} · " if getattr(order, "number", "") else ""
+    return f"{number}{wt}: {topic}{tail}{mark} ({st})"
 
 
 def customer_apps_list_kb(apps: list) -> InlineKeyboardMarkup:

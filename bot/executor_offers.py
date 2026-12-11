@@ -47,8 +47,10 @@ def offer_format(order, app, offer: dict) -> str:
             materials = app.manager_panel.get("materials", {})
             approved = sum(1 for meta in materials.values() if meta.get("status") == "accepted" and meta.get("selected"))
     files = f"\nОдобренные материалы к заданию: <b>{approved}</b> файл(ов)" if approved else ""
+    from bot.identifiers import order_display
+
     return (
-        f"📋 <b>Предложение по заказу</b> <code>{order.id[:8]}</code>\n"
+        f"📋 <b>Предложение по заказу</b> <code>{order_display(order)}</code>\n"
         f"{escape_html(order.work_type_name)} — {escape_html(order.topic[:80])}\n"
         f"Статус: {escape_html(order_status_label(order.status))}"
         f"{price}{parts}{subject}"
@@ -78,35 +80,46 @@ def offer_keyboard(offer_id: str) -> InlineKeyboardMarkup:
 
 
 def create_offers_for_order(st: MemoryStore, order_id: str, *, save: bool = True) -> list[dict]:
+    """Rank candidates and create a sequential queue; only the best is pending."""
+    from bot.matching import activate_next_offer, rank_candidates
+
     order = st.orders.get(order_id)
     if not order or order.status != "awaiting_executor":
         return []
-    executors = settings.executor_ids()
-    if not executors:
+    if not settings.executor_ids():
         return []
+    ranked = rank_candidates(st, order)
+    if not ranked:
+        return []
+    existing = {
+        int(row.get("executor_telegram_id") or 0)
+        for row in st.executor_offers
+        if row.get("order_id") == order_id and row.get("status") not in {"archived", "expired", "rejected"}
+    }
     created: list[dict] = []
     now = utc_now_iso()
-    for eid in sorted(executors):
-        if eid in st.executor_paused or eid in order.previous_executor_ids or not st.executor_has_capacity(eid):
-            continue
-        if not settings.allow_self_assignment and eid in {order.customer_telegram_id, order.manager_telegram_id}:
-            continue
-        if any(
-            o.get("order_id") == order_id
-            and o.get("executor_telegram_id") == eid
-            and o.get("status") in ("pending", "rejected", "accepted")
-            for o in st.executor_offers
-        ):
+    for rank, candidate in enumerate(ranked, start=1):
+        eid = int(candidate["executor_id"])
+        if eid in existing:
             continue
         row = {
             "id": uuid4().hex[:12],
             "order_id": order_id,
             "executor_telegram_id": eid,
-            "status": "pending",
+            "status": "queued",
+            "rank": rank,
+            "score": candidate["score"],
+            "score_factors": candidate["factors"],
+            "complexity": candidate["required_complexity"],
             "created_at": now,
         }
         st.executor_offers.append(row)
         created.append(row)
+    if not any(
+        row.get("order_id") == order_id and row.get("status") == "pending"
+        for row in st.executor_offers
+    ):
+        activate_next_offer(st, order_id)
     if created and save:
         st.save()
     return created
@@ -135,7 +148,7 @@ async def _notify_pending_offers_locked(bot: Bot, offers: list[dict]) -> None:
             continue
         app = store.applications.get(order.application_id)
         eid = int(offer["executor_telegram_id"])
-        if eid in store.executor_paused or eid in order.previous_executor_ids or not store.executor_has_capacity(eid) or (not settings.allow_self_assignment and eid in {order.customer_telegram_id, order.manager_telegram_id}) or store.get_role(eid) != "executor":
+        if eid in store.executor_paused or eid in order.previous_executor_ids or not store.executor_has_capacity(eid) or (not settings.allow_self_assignment and eid in {order.customer_telegram_id, order.manager_telegram_id}) or store.get_role(eid) not in {None, "executor"}:
             continue
         text = offer_format(order, app, offer)
         try:

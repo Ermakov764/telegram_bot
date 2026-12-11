@@ -159,7 +159,7 @@ async def test_quote_nudge_and_stuck_offers(st):
     order = storage.OrderDraft(
         id="stuck" * 2, application_id="x", customer_telegram_id=1,
         manager_telegram_id=2, status="awaiting_executor",
-        work_type_name="Статья", created_at=iso(-timedelta(hours=1)),
+        work_type_name="Статья", created_at=iso(-timedelta(hours=3)),
     )
     st.orders[order.id] = order
     created = storage.__dict__  # noqa
@@ -168,11 +168,13 @@ async def test_quote_nudge_and_stuck_offers(st):
     assert len(offers) == 2
     for o in offers:
         o["created_at"] = iso(-timedelta(hours=7))
+        o["expires_at"] = iso(-timedelta(hours=6))
 
     await lifecycle.run_lifecycle_tick(bot, st, NOW)
-    assert all(o["status"] == "expired" for o in offers)
+    assert sum(o["status"] == "expired" for o in offers) == 1
+    assert sum(o["status"] == "pending" for o in offers) == 1
     assert any("ждёт цену" in t for t in bot.to(2))
-    assert any("отказались или не ответили" in t for t in bot.to(2))
+    assert any("не ответил" in t or "отказались" in t for t in bot.to(2))
     n = len(bot.sent)
     await lifecycle.run_lifecycle_tick(bot, st, NOW)
     assert len(bot.sent) == n, "алерт по зависшим офферам не дублируется"
@@ -181,7 +183,8 @@ async def test_quote_nudge_and_stuck_offers(st):
     fresh, err = st.resend_offers(order.id, 2)
     assert not err and len(fresh) == 2
     assert all(o["status"] == "archived" for o in offers)
-    assert all(o["status"] == "pending" for o in fresh)
+    assert sum(o["status"] == "pending" for o in fresh) == 1
+    assert sum(o["status"] == "queued" for o in fresh) == 1
     # отказ всех → снова алерт (другая версия состояния)
     for o in fresh:
         o["status"] = "rejected"

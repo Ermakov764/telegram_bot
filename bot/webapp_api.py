@@ -15,10 +15,13 @@ from aiogram.types import BufferedInputFile, InputMediaDocument, InputMediaPhoto
 
 from bot.bot_client import make_bot
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from bot.config import settings
 from bot.application_status import application_status_key, application_status_label
@@ -30,7 +33,7 @@ from bot.manager_chat import (
     deliver_to_customer,
     resolve_content_mime,
 )
-from bot.storage import store
+from bot.storage import store, utc_now_iso
 from bot.file_download_token import make_file_download_token, verify_file_download_token
 from bot.webapp_auth import (
     WebAppUser,
@@ -41,6 +44,7 @@ from bot.webapp_auth import (
     parse_init_data,
 )
 from bot.customer_payment_view import customer_payment_payload
+from bot.payment_schedule import schedule_summary
 from bot.customer_payment_report import finalize_payment_report, make_receipt_record
 from bot.payment_receipt_util import (
     make_receipt_bundle,
@@ -107,6 +111,119 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+_API_IDEMPOTENCY: dict[str, tuple[int, bytes, str]] = {}
+
+
+@app.middleware("http")
+async def api_contract_idempotency(request: Request, call_next):
+    """Repeat safe POST/PATCH/PUT/DELETE for /api/v1 by Idempotency-Key."""
+    key = (request.headers.get("Idempotency-Key") or "").strip()
+    if (
+        not key
+        or not request.url.path.startswith("/api/v1/")
+        or request.method not in {"POST", "PUT", "PATCH", "DELETE"}
+    ):
+        return await call_next(request)
+    identity = (
+        request.headers.get("X-Dev-Customer-Id")
+        or request.headers.get("X-Dev-Manager-Id")
+        or request.headers.get("X-Dev-Admin-Id")
+        or request.headers.get("X-Dev-User-Id")
+        or ""
+    ).strip()
+    if not identity:
+        init_data = request.headers.get("X-Telegram-Init-Data") or ""
+        identity = hashlib.sha256(init_data.encode()).hexdigest()[:16] if init_data else "anonymous"
+    cache_key = f"{identity}:{request.method}:{request.url.path}:{key}"
+    cached = _API_IDEMPOTENCY.get(cache_key)
+    if cached:
+        status, body, media_type = cached
+        return Response(
+            content=body,
+            status_code=status,
+            media_type=media_type,
+            headers={"X-Idempotent-Replay": "1"},
+        )
+    response = await call_next(request)
+    media_type = response.headers.get("content-type", "")
+    if response.status_code >= 400 or not media_type.startswith("application/json"):
+        return response
+    body = b""
+    async for chunk in response.body_iterator:
+        body += chunk if isinstance(chunk, bytes) else str(chunk).encode()
+    if len(_API_IDEMPOTENCY) >= 512:
+        for stale_key in list(_API_IDEMPOTENCY)[:128]:
+            _API_IDEMPOTENCY.pop(stale_key, None)
+    _API_IDEMPOTENCY[cache_key] = (response.status_code, body, media_type)
+    headers = {
+        name: value
+        for name, value in response.headers.items()
+        if name.lower() not in {"content-length", "content-type"}
+    }
+    return Response(
+        content=body,
+        status_code=response.status_code,
+        media_type=media_type,
+        headers=headers,
+    )
+
+
+_API_CONTRACT_ERROR_CODES = {
+    400: "BAD_REQUEST",
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    409: "CONFLICT",
+    410: "GONE",
+    413: "PAYLOAD_TOO_LARGE",
+    422: "VALIDATION_ERROR",
+    429: "RATE_LIMITED",
+}
+
+
+@app.exception_handler(StarletteHTTPException)
+async def api_contract_http_error(request: Request, exc: StarletteHTTPException):
+    if request.url.path.startswith("/api/v1"):
+        return JSONResponse(
+            {
+                "success": False,
+                "data": None,
+                "error": {
+                    "code": _API_CONTRACT_ERROR_CODES.get(exc.status_code, f"HTTP_{exc.status_code}"),
+                    "message": str(exc.detail),
+                },
+            },
+            status_code=exc.status_code,
+            headers=getattr(exc, "headers", None),
+        )
+    return JSONResponse(
+        {"detail": exc.detail},
+        status_code=exc.status_code,
+        headers=getattr(exc, "headers", None),
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def api_contract_validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/api/v1"):
+        details = [
+            {"loc": list(error.get("loc") or []), "msg": error.get("msg"), "type": error.get("type")}
+            for error in exc.errors()
+        ]
+        return JSONResponse(
+            {
+                "success": False,
+                "data": None,
+                "error": {
+                    "code": "VALIDATION_ERROR",
+                    "message": "Проверьте параметры запроса",
+                    "details": details,
+                },
+            },
+            status_code=422,
+        )
+    return await request_validation_exception_handler(request, exc)
+
 
 @app.middleware("http")
 async def webapp_http_middleware(request: Request, call_next):
@@ -118,7 +235,7 @@ async def webapp_http_middleware(request: Request, call_next):
     p = request.url.path
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
-    if p.startswith(("/manager-v2", "/manager", "/admin", "/customer", "/materials", "/api")):
+    if p.startswith(("/manager-v2", "/manager", "/admin", "/owner", "/superuser", "/customer", "/materials", "/api")):
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "script-src 'self' https://telegram.org; "
@@ -130,7 +247,7 @@ async def webapp_http_middleware(request: Request, call_next):
             "base-uri 'none'"
         )
     # Mini App entry pages must work inside client and tunnel wrapper frames.
-    if p not in {"/", "/manager-v2", "/manager/chat", "/manager/staff-inbox", "/admin", "/customer/payment"}:
+    if p not in {"/", "/manager-v2", "/manager/chat", "/manager/staff-inbox", "/admin", "/owner", "/superuser", "/customer/payment"}:
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
     if p == "/" or p.startswith(("/static", "/manager-static", "/api", "/materials")):
         response.headers["Cache-Control"] = "no-store, must-revalidate"
@@ -372,8 +489,13 @@ class ConfirmPaymentIn(BaseModel):
     receipt_version: str = ""
     actual_amount: int | None = Field(default=None, alias="actualAmount")
     bank_confirmed: bool | None = Field(default=None, alias="bankConfirmed")
+    manager_comment: str = Field(default="", alias="managerComment")
 
     model_config = {"populate_by_name": True}
+
+
+class CustomerCommentIn(BaseModel):
+    comment: str = Field(default="", max_length=2000)
 
 
 def _resolve_app(app_id: str):
@@ -460,6 +582,9 @@ def _app_item(
         "order_id": order.id if order_allowed else None,
         "executor_telegram_id": order.executor_telegram_id if order_allowed else None,
         "id_short": a.id[:8],
+        "display_id": a.customer_number or a.id[:8],
+        "customer_number": a.customer_number,
+        "order_number": getattr(order, "number", "") if order else "",
         "work_type": a.work_type_name,
         "work_type_code": a.work_type_code,
         "topic": a.topic,
@@ -482,7 +607,7 @@ def _app_item(
                 or not (a.payment_requisites or "").strip()
             )
         ),
-        "customer_label": f"Заказчик · #{a.id[:8]}",
+        "customer_label": f"Заказчик {a.customer_number or '#' + a.id[:8]}",
         "parts_count": a.parts_count,
         "discipline": a.discipline,
         "customer_deadline_at": a.customer_deadline_at,
@@ -527,8 +652,17 @@ def _app_item(
             for pr in receipt_file_entries(receipt)
         ],
         "price_rub": a.amount_due(),
+        "amount_due": a.amount_due(),
         "total_price_rub": a.price_rub,
         "payment_stages": a.payment_stages,
+        "payment_schedule": a.payment_schedule,
+        "payment_schedule_summary": schedule_summary(a),
+        "schedule_mode": a.schedule_mode,
+        "quote_status": a.status,
+        "quote_sent_at": a.quote_sent_at,
+        "quote_accepted_at": a.quote_accepted_at,
+        "quote_acceptance_required": a.quote_acceptance_required,
+        "quote_snapshot": a.quote_snapshot,
         "current_stage": a.current_stage,
         "payment_requisites": (a.payment_requisites or "").strip() or None,
         "attachments_count": len(a.draft_attachments or []),
@@ -2049,6 +2183,7 @@ async def post_payment_confirm(
             "receiptVersion": body.receipt_version or app.payment_receipt_version,
             "actualAmount": body.actual_amount,
             "bankConfirmed": body.bank_confirmed,
+            "managerComment": body.manager_comment,
         }
         await verify_manager_payment(store, app, user, payload)
         updated = store.applications.get(app.id)
@@ -2224,6 +2359,18 @@ async def get_application_file_content(
     download_user = _user_for_file_download(request, app.id, file_id)
     from bot.manager_panel import accessible
     accessible(store, app, download_user.telegram_id)
+    from bot.audit import record_file_access
+
+    record_file_access(
+        store,
+        actor_id=download_user.telegram_id,
+        actor_role=store.get_role(download_user.telegram_id) or "",
+        file_id=file_id,
+        application_id=app.id,
+        order_id=(order.id if (order := store.order_for_application(app.id)) else ""),
+        action="download",
+        source="manager_webapp",
+    )
     from bot.file_service_client import FileServiceError, fetch_original, ufs_enabled
     from bot.ufs_file_ref import resolve_ufs_version_for_application_file, ufs_version_from_file_id
 
@@ -2361,6 +2508,57 @@ async def get_customer_payment_view(
     if not app or app.customer_telegram_id != user.telegram_id:
         raise HTTPException(404, "Заявка не найдена")
     return customer_payment_payload(app)
+
+
+@app.post("/api/customer/applications/{app_id}/quote/accept")
+async def post_customer_accept_quote(
+    app_id: str,
+    user: WebAppUser = Depends(get_customer_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app or app.customer_telegram_id != user.telegram_id:
+        raise HTTPException(404, "Заявка не найдена")
+    updated, error = store.accept_quote(app.id, user.telegram_id)
+    if not updated:
+        raise HTTPException(409, error or "Цена недоступна")
+    return {"application": customer_payment_payload(updated)}
+
+
+@app.post("/api/customer/applications/{app_id}/materials/submit")
+async def post_customer_submit_materials(
+    app_id: str,
+    user: WebAppUser = Depends(get_customer_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app or app.customer_telegram_id != user.telegram_id:
+        raise HTTPException(404, "Заявка не найдена")
+    updated, error = store.submit_materials(app.id, user.telegram_id)
+    if not updated:
+        raise HTTPException(409, error or "Материалы сейчас не ожидаются")
+    return {"application_id": updated.id, "status": updated.status}
+
+
+@app.post("/api/customer/applications/{app_id}/payment/extend-request")
+async def post_customer_payment_extend_request(
+    app_id: str,
+    body: CustomerCommentIn,
+    user: WebAppUser = Depends(get_customer_webapp_user),
+) -> dict:
+    app = _resolve_app(app_id)
+    if not app or app.customer_telegram_id != user.telegram_id:
+        raise HTTPException(404, "Заявка не найдена")
+    if app.status != "awaiting_payment":
+        raise HTTPException(409, "Оплата сейчас не ожидается")
+    store._create_work_task(
+        "payment_extend",
+        "application",
+        app.id,
+        priority=6,
+        preview=f"Заказчик просит продлить срок оплаты: {body.comment[:300]}",
+    )
+    app.reminder_flags["payment_extend_requested"] = utc_now_iso()
+    store.save()
+    return {"ok": True, "application_id": app.id}
 
 
 @app.post("/api/customer/applications/{app_id}/report-paid")
@@ -2531,13 +2729,19 @@ async def manager_index() -> HTMLResponse:
 
 from bot.admin_panel_api import router as admin_panel_router
 from bot.owner_access_api import router as owner_access_router
+from bot.superuser_api import public_router as owner_public_router
+from bot.superuser_api import router as owner_router
 from bot.manager_shifts_api import router as manager_shifts_router
+from bot.manager_handoffs_api import router as manager_handoffs_router
 from bot.manager_panel_api import router as manager_panel_router
 from bot.ufs_admin_api import router as ufs_admin_router
 
 app.include_router(admin_panel_router)
 app.include_router(owner_access_router)
+app.include_router(owner_router)
+app.include_router(owner_public_router)
 app.include_router(manager_shifts_router)
+app.include_router(manager_handoffs_router)
 app.include_router(manager_panel_router)
 app.include_router(ufs_admin_router)
 from bot.manager_material_links import router as material_links_router
@@ -2546,6 +2750,9 @@ app.mount("/manager-static", StaticFiles(directory=WEBAPP_DIR.parent / "manager_
 ADMIN_DIR = WEBAPP_DIR.parent / "admin_v1"
 if ADMIN_DIR.is_dir():
     app.mount("/admin-static", StaticFiles(directory=ADMIN_DIR), name="admin_panel_static")
+OWNER_DIR = WEBAPP_DIR.parent / "superuser_v1"
+if OWNER_DIR.is_dir():
+    app.mount("/owner-static", StaticFiles(directory=OWNER_DIR), name="owner_panel_static")
 
 # /static/customer — раньше общего /static (иначе 404 на app.js у заказчика)
 if CUSTOMER_PAYMENT_DIR.is_dir():
@@ -2559,6 +2766,8 @@ if WEBAPP_DIR.is_dir():
 
 from bot.manager_workspace_api import router as manager_workspace_router
 app.include_router(manager_workspace_router)
+from bot.contract_api import router as contract_router
+app.include_router(contract_router)
 
 
 @app.get("/admin")
@@ -2580,6 +2789,35 @@ async def admin_panel_index() -> HTMLResponse:
     prod = "1" if settings.webapp_production else "0"
     html = html.replace("</head>", f'<meta name="webapp-production" content="{prod}"></head>', 1)
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+def _owner_index_html() -> str:
+    directory = WEBAPP_DIR.parent / "superuser_v1"
+    html = (directory / "index.html").read_text(encoding="utf-8")
+    build = max(int(path.stat().st_mtime) for path in directory.iterdir() if path.is_file())
+    html = html.replace("__BUILD__", str(build))
+    if settings.webapp_dev_bypass and not settings.webapp_production:
+        from bot.staff_registry import staff_ids_for_role
+
+        owner_ids = sorted(staff_ids_for_role("superuser"))
+        if not owner_ids and settings.superuser_telegram_id.strip().isdigit():
+            owner_ids = [int(settings.superuser_telegram_id.strip())]
+        if owner_ids:
+            html = html.replace(
+                "</head>", f'<meta name="dev-admin-id" content="{owner_ids[0]}"></head>', 1
+            )
+    prod = "1" if settings.webapp_production else "0"
+    return html.replace("</head>", f'<meta name="webapp-production" content="{prod}"></head>', 1)
+
+
+@app.get("/owner")
+async def owner_panel_index() -> HTMLResponse:
+    return HTMLResponse(_owner_index_html(), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/superuser")
+async def superuser_panel_index() -> HTMLResponse:
+    return HTMLResponse(_owner_index_html(), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/manager/staff-inbox")

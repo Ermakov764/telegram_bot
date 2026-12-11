@@ -15,6 +15,7 @@ from fastapi import HTTPException
 
 from bot.config import settings
 from bot.payment_receipt_util import receipt_file_entries
+from bot.payment_schedule import schedule_summary
 from bot.storage import ApplicationDraft, MemoryStore, utc_now_iso
 
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -151,6 +152,12 @@ def row_status(st, app, order):
         return "closed"
     if app.status == "awaiting_price":
         return "quote" if owner(st, app) else "new"
+    if app.status == "quote_sent":
+        return "wait"
+    if app.status == "needs_materials":
+        return "wait"
+    if app.status == "awaiting_requisites":
+        return "agree"
     if app.status == "awaiting_payment":
         return "verify" if st.has_open_payment_verify(app.id) else "wait"
     if not order:
@@ -163,9 +170,11 @@ def row_status(st, app, order):
         if st.submissions_for_order(order.id)[-1].get("status") == "revision":
             return "revision"
     return {
-        "in_progress": "work", "quality_review": "review",
+        "in_progress": "work", "revision": "revision", "quality_review": "review",
         "quality_accepted": "ready", "delivered": "delivered", "payout_pending": "payout",
-        "refund_pending": "refund", "awaiting_stage_payment": "wait", "reassignment_pending": "agree",
+        "refund_pending": "refund", "awaiting_stage_payment": "wait",
+        "awaiting_final_payment": "wait", "final_payment_verification": "verify",
+        "reassignment_pending": "agree",
     }.get(order.status, "work")
 
 
@@ -244,7 +253,10 @@ def row_projection(st, app, manager_id, *, admin_view: bool = False):
         "person": meta.get("customer_name") or f"Заказчик {app.customer_telegram_id}",
         "due": local_time(app.customer_deadline_at).replace("T", " "),
         "customerDeadline": local_time(app.customer_deadline_at), "createdAt": app.created_at,
-        "amount": app.price_rub or 0, "desc": app.description if own else "",
+        "amount": app.price_rub or 0,
+        "amountDue": app.amount_due(),
+        "paymentSchedule": schedule_summary(app),
+        "desc": app.description if own else "",
         "files": [], "events": [], "unread": 0,
     }
     if not own:
@@ -287,6 +299,14 @@ def row_projection(st, app, manager_id, *, admin_view: bool = False):
         "approvedMaterialPackage": meta.get("package", {"version": 1, "files": []}),
         "events": [event["text"] for event in meta.get("audit", [])],
         "requisites": app.payment_requisites, "paymentComment": meta.get("payment_comment", ""),
+        "displayId": getattr(order, "number", "") or app.customer_number or app.id[:8],
+        "customerNumber": app.customer_number,
+        "orderNumber": getattr(order, "number", "") if order else "",
+        "quoteStatus": app.status,
+        "quoteSentAt": app.quote_sent_at,
+        "quoteAcceptedAt": app.quote_accepted_at,
+        "quoteAcceptanceRequired": app.quote_acceptance_required,
+        "paymentSchedule": schedule_summary(app),
         "receiptVersion": app.payment_receipt_version,
         "receiptIds": [],
         "resultVersions224": result_versions(st, order, catalog, 0),
@@ -296,6 +316,11 @@ def row_projection(st, app, manager_id, *, admin_view: bool = False):
         "payouts": payouts,
         "eligibleCount": sum(1 for offer in st.executor_offers if order and offer.get("order_id") == order.id and offer.get("status") == "pending"),
     })
+    from bot.sla import sla_payload
+
+    base["sla"] = sla_payload(st, "application", app.id) + (
+        sla_payload(st, "order", order.id) if order else []
+    )
     current_receipts = {item.get("file_id") for item in receipt_file_entries(app.payment_receipt)}
     seen_receipts = set()
     for key, item in catalog.items():
@@ -375,7 +400,7 @@ def row_lite(st: MemoryStore, app, manager_id: int):
     base = {
         "id": app.id,
         "requestKey": app.id,
-        "displayId": meta.get("number", app.id[:8]),
+        "displayId": getattr(order, "number", "") or app.customer_number or meta.get("number", app.id[:8]),
         "version": revision(st, app),
         "applicationId": app.id,
         "orderId": order.id if order else None,
@@ -390,6 +415,8 @@ def row_lite(st: MemoryStore, app, manager_id: int):
         "customerDeadline": local_time(app.customer_deadline_at),
         "createdAt": app.created_at,
         "amount": app.price_rub or 0 if own else 0,
+        "amountDue": app.amount_due() if own else 0,
+        "paymentSchedule": schedule_summary(app) if own else [],
         "desc": app.description if own else "",
         "files": [],
         "events": [],
@@ -516,6 +543,9 @@ def bootstrap(
         "files": {},
         "quoteDrafts": {},
         "closeReasons": st.admin_settings.get("reasons") or [],
+        "tariffs": list((st.admin_settings or {}).get("tariffs") or []),
+        "parameters": dict((st.admin_settings or {}).get("parameters") or {}),
+        "settingsVersion": int((st.admin_settings or {}).get("_version", 0) or 0),
     }
     for app in sorted(st.applications.values(), key=lambda value: value.created_at, reverse=True):
         assigned = owner(st, app)

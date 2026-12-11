@@ -11,12 +11,16 @@ import bot.storage as storage
 import bot.menu_kb as menu
 import bot.executor_notify as notify
 import bot.handlers.executor as executor
+from bot.config import settings
 
 async def main():
     with tempfile.TemporaryDirectory() as tmp:
         storage.DATA_DIR = Path(tmp)
         storage.DATA_FILE = Path(tmp) / "store.json"
+        settings.executor_telegram_ids = "3"
+        settings.manager_telegram_ids = "2"
         st = storage.MemoryStore()
+        storage.store = st
         menu.store = notify.store = executor.store = st
         order = storage.OrderDraft(id="order", application_id="app", customer_telegram_id=1,
                                    manager_telegram_id=2, executor_telegram_id=3, status="in_progress")

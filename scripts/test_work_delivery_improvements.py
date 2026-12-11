@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import bot.storage as storage
 import bot.handlers.executor as executor
 import bot.webapp_api as api
+from bot.config import settings
 from bot.executor_notify import retry_work_notifications
 from bot.webapp_auth import WebAppUser
 from fastapi import HTTPException
@@ -15,7 +16,9 @@ from fastapi import HTTPException
 async def main():
     with tempfile.TemporaryDirectory() as tmp:
         storage.DATA_DIR=Path(tmp); storage.DATA_FILE=Path(tmp)/'store.json'
-        st=storage.MemoryStore(); api.store=st; executor.store=st
+        settings.executor_telegram_ids = '3'
+        settings.manager_telegram_ids = '2'
+        st=storage.MemoryStore(); storage.store=st; api.store=st; executor.store=st
         app=storage.ApplicationDraft(id='app', customer_telegram_id=1, status='in_progress')
         order=storage.OrderDraft(id='order', application_id='app', customer_telegram_id=1, manager_telegram_id=2, executor_telegram_id=3, status='in_progress')
         st.applications['app']=app; st.orders['order']=order; st.roles[3]='executor'
@@ -67,9 +70,13 @@ async def main():
         api._with_bot=with_bot
         async def download(bot, fid): return b'data', 'application/pdf', fid+'.pdf'
         api.download_telegram_file=download
+        import bot.catalog_file_bytes as catalog_file_bytes
+        catalog_file_bytes.download_telegram_file=download
         delivered=[]
         async def deliver(bot, **kw): delivered.append(kw['filename']); return True, True
         api.deliver_attachment_to_customer=deliver
+        import bot.manager_chat as manager_chat
+        manager_chat.deliver_attachment_to_customer=deliver
         body=api.WorkDeliveryIn(submission_id=row['id'],indices=[0,1]); manager=WebAppUser(2,None)
         try: await api.deliver_work_files('order',body,WebAppUser(4,None))
         except HTTPException as e: assert e.status_code==403

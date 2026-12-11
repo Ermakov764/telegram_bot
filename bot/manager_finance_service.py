@@ -34,12 +34,18 @@ def payment_payload_for_telegram_confirm(app) -> dict:
 
 
 async def verify_manager_payment(st, app, user, payload: dict):
-    validate_manager_payment_confirm(app, payload)
+    actual_amount = validate_manager_payment_confirm(app, payload)
     from bot.webapp_api import _with_bot
     from bot.webapp_manager_actions import confirm_payment
 
     async def run(bot):
-        updated, error = await confirm_payment(bot, app, manager_id=user.telegram_id)
+        updated, error = await confirm_payment(
+            bot,
+            app,
+            manager_id=user.telegram_id,
+            actual_amount=actual_amount,
+            comment=str(payload.get("managerComment") or ""),
+        )
         if not updated:
             raise _payment_mutation_http(error, fallback="Подтверждение оплаты недоступно")
 

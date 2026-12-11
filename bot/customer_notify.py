@@ -218,10 +218,10 @@ async def notify_customer_manager_reply(
         return False
 
     body = _notify_body(app, kind=kind, n=n, hint=hint, test_mode=test_mode)
-    if kind == "quote" and app.status == "awaiting_payment":
+    if kind == "quote" and app.status in {"awaiting_payment", "quote_sent"}:
         from bot.customer_payment_webapp import customer_quote_notify_kb
 
-        kb = customer_quote_notify_kb(app.id)
+        kb = customer_quote_notify_kb(app.id, accept_quote=app.status == "quote_sent")
     else:
         kb = customer_open_kb(app.id)
     return await _upsert_notify_plaque(bot, app, body, kb)

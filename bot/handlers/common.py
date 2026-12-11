@@ -62,6 +62,16 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
             ]),
         )
         return
+    try:
+        from bot.owner_events import resolve_start
+
+        start_payload = payload[1] if len(payload) == 2 else ""
+        resolve_start(
+            store, telegram_id=message.from_user.id, payload=start_payload,
+            update_id=message.message_id,
+        )
+    except Exception:
+        pass
     await state.clear()
     from bot.executor_notify import active_executor_sessions
     active_executor_sessions.discard(message.from_user.id)

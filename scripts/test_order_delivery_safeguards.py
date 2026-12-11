@@ -30,6 +30,8 @@ class Bot:
 async def main():
     with tempfile.TemporaryDirectory() as tmp:
         storage.DATA_DIR=Path(tmp); storage.DATA_FILE=Path(tmp)/'store.json'
+        settings.executor_telegram_ids = '3'
+        settings.manager_telegram_ids = '2'
         st=storage.MemoryStore(); customer.store=st; offers.store=st
         order=storage.OrderDraft(id='order', application_id='app', customer_telegram_id=1, manager_telegram_id=2, executor_telegram_id=3, status='quality_accepted')
         st.orders['order']=order; st.roles={1:'customer',2:'manager',3:'executor'}
@@ -50,7 +52,8 @@ async def main():
         await customer.customer_work_file(unauthorized)
         assert order.review_opened_token is None
         await customer.customer_work_file(Callback(f'cust:workfile:order:{old_token}:0',bot))
-        assert order.review_opened_token is None and order.review_opened_indices==[0]
+        assert order.review_opened_token is None and order.review_opened_slots==[0]
+        assert order.review_opened_indices==[0]
         await customer.customer_work_file(Callback(f'cust:workfile:order:{old_token}:1',bot))
         assert order.review_opened_token==old_token
         bot.sent.clear(); bot.fail=True

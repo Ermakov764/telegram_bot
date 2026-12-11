@@ -27,6 +27,10 @@ def order_action_hint(
         return "Ожидается ответ исполнителя" if eligible else "Нет доступных исполнителей для этого заказа"
     if order.status == "awaiting_stage_payment" and can_act:
         return "Ожидается оплата следующей части. Чек появится в разделе заявок."
+    if order.status == "awaiting_final_payment" and can_act:
+        return "Работа принята. Ожидается финальный платёж заказчика."
+    if order.status == "revision" and can_act:
+        return "Работа на доработке у исполнителя"
     if order.status == "quality_review" and can_act:
         return ORDER_ATTENTION_LABEL["quality"]
     if order.status == "in_progress" and can_act:
@@ -90,6 +94,10 @@ def manager_order_attention_entries(
             add(order, 110, "executor_message")
         elif order.status == "quality_review":
             add(order, 95, "quality")
+        elif order.status == "revision":
+            add(order, 70, "in_progress")
+        elif order.status == "awaiting_final_payment":
+            add(order, 80, "in_progress")
         elif order.status == "in_progress":
             add(order, 100 if order.review_requested_at else 60, "in_progress")
         elif order.status in ("delivered", "quality_accepted"):

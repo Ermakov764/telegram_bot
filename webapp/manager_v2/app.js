@@ -1127,6 +1127,13 @@ function renderDetail() {
   }
   if (tab === "chat") tab = "overview";
   let i = info[r.status];
+  if (r.quoteStatus === "awaiting_requisites") {
+    i = {
+      0: "Цена принята",
+      1: "Отправить реквизиты",
+      2: "Заказчик принял цену. Отправьте реквизиты для первого платежа.",
+    };
+  }
   let tabs = [
     ["overview", "Обзор"],
     ...(r.owner ? [["finance", "Оплата"]] : []),
@@ -1135,7 +1142,7 @@ function renderDetail() {
   if (!tabs.some((t) => t[0] === tab)) tab = "overview";
   if (chatRole === "executor" && !r.executor) chatRole = "customer";
   $("detail").innerHTML =
-    `<button class="back" id="back">← К списку</button><div class="line"><small>${esc(r.displayId || r.id)} · ${r.kind === "app" ? "Заявка" : "Заказ"}</small><span class="tag ${hot(r) ? "hot" : ""}">${i[0]}</span></div><h2>${esc(r.title)}</h2><small>${esc(r.person)} · ${esc(ownerText(r))}</small><div class="facts"><div><small>Стоимость</small><b>${money(r.amount)}</b></div><div><small>Срок (МСК)</small><b>${esc(r.due)}</b></div></div>${chatEntry(r)}${deadlineHTML(r)}${r.paymentStages ? stagePanel(r) : ""}<div class="next"><small>СЛЕДУЮЩИЙ ШАГ</small><h3>${i[1] || i[0]}</h3><p>${i[2]}</p>${i[1] ? `<button class="primary" id="next">${i[1]}</button>` : ""}${editTermsButton(r)}${ordinaryDelivery(r)}${r.status === "agree" ? "" : ""}${["work", "revision"].includes(r.status) ? `` : ""}${r.status === "revision" && r.revisionNote ? `<p>Замечания: ${esc(r.revisionNote)}</p>` : ""}</div><div class="tabs">${tabs.map(([k, t]) => `<button data-tab="${k}" class="${tab === k ? "active" : ""}">${t}</button>`).join("")}</div><div class="body" id="body"></div>`;
+    `<button class="back" id="back">← К списку</button><div class="line"><small>${esc(r.displayId || r.id)} · ${r.kind === "app" ? "Заявка" : "Заказ"}</small><span class="tag ${hot(r) ? "hot" : ""}">${i[0]}</span></div><h2>${esc(r.title)}</h2><small>${esc(r.person)} · ${esc(ownerText(r))}</small><div class="facts"><div><small>Стоимость</small><b>${money(r.amount)}</b></div><div><small>Срок (МСК)</small><b>${esc(r.due)}</b></div></div>${chatEntry(r)}${deadlineHTML(r)}${r.paymentStages ? stagePanel(r) : ""}<div class="next"><small>СЛЕДУЮЩИЙ ШАГ</small><h3>${i[1] || i[0]}</h3><p>${i[2]}</p>${i[1] ? `<button class="primary" id="${r.quoteStatus === "awaiting_requisites" ? "sendRequisites" : "next"}">${i[1]}</button>` : ""}${editTermsButton(r)}${ordinaryDelivery(r)}${r.status === "agree" ? "" : ""}${["work", "revision"].includes(r.status) ? `` : ""}${r.status === "revision" && r.revisionNote ? `<p>Замечания: ${esc(r.revisionNote)}</p>` : ""}</div><div class="tabs">${tabs.map(([k, t]) => `<button data-tab="${k}" class="${tab === k ? "active" : ""}">${t}</button>`).join("")}</div><div class="body" id="body"></div>`;
   if (tab === "overview")
     $("body").innerHTML =
       `<h3>Техническое задание</h3><p>${esc(r.desc)}</p>${r.kind === "order" ? `<div class="file"><div><small>Исполнитель</small><br><b>${esc(r.executor || "Не назначен")}</b></div>${r.executor && r.status !== "closed" ? '<button class="secondary" id="exchat">Написать</button>' : ""}</div>` : ""}<h3>Материалы · ${r.files.length}</h3>${r.files.map((f) => `<div class="file"><span>▤ ${esc(f)}</span><small>Имя файла</small></div>`).join("") || '<p class="muted">Нет вложений</p>'}${paymentFileLibrary(r)}`;
@@ -1391,6 +1398,7 @@ const quoteIds = [
   "fee",
   "req",
   "paymentComment",
+  "requireAcceptance",
 ];
 function persistQuoteDrafts() {
   return false;
@@ -1542,7 +1550,7 @@ function fmtDue(d) {
   return `${Number(day)} ${["янв.", "фев.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сен.", "окт.", "ноя.", "дек."][Number(m) - 1]} ${y}, ${time}`;
 }
 function quoteFields(r) {
-  return `<div class="quote-draft-state" id="quoteDraftState" aria-live="polite"></div><div class="quote-grid"><div class="quote-col"><section class="quote-group"><h3><i>01</i> Данные заказа</h3><div class="quote-meta"><div><small>Заказчик</small><b>${esc(r.person)}</b></div><div><small>Тип работы · из заявки</small><b>${esc(r.workType || "Не указан")}</b></div></div><label for="orderTitle">Название заказа *</label><input id="orderTitle" required value="${esc(r.title)}"><label for="orderDesc">Техническое задание *</label><textarea id="orderDesc" rows="3" required>${esc(r.desc)}</textarea><label for="orderFiles">Материалы заказчика</label>${r.files.map((f) => `<div class="file">▤ ${esc(f)}</div>`).join("") || '<p class="muted">Файлы пока не добавлены</p>'}<div id="draftFiles" class="field-note"></div><input id="orderFiles" type="file" multiple></section><section class="quote-group"><h3><i>02</i> Сроки выполнения</h3><div class="quote-dates"><div><label for="customerDeadline">Срок для заказчика *</label><input id="customerDeadline" type="datetime-local" value="${esc(demoDue(r))}" required></div><div><label for="executorDeadline">Срок для исполнителя</label><input id="executorDeadline" type="datetime-local" value="${esc(r.executorDeadline || "")}"><p class="field-note" id="deadlineHint">Если не указан — совпадает со сроком заказчика.</p></div></div><small>Часовой пояс: МСК</small></section></div><div class="quote-col"><section class="quote-group"><h3><i>03</i> Финансовые условия</h3><div class="quote-fin-fields"><div><label for="price">Платит заказчик, ₽ *</label><input id="price" type="number" min="1" step="1" placeholder="0" value="${r.amount || ""}" required></div><div><label for="fee">Получит исполнитель, ₽ *</label><input id="fee" type="number" min="0" step="1" placeholder="0" value="${r.payout || ""}" required disabled></div></div><p class="field-note" id="feeHint">Сначала укажите цену заказчика.</p><div class="receipt" id="marginPreview"><small>Маржа до расходов</small><strong>—</strong></div><p id="lowMargin" class="low-margin" hidden></p></section><section class="quote-group"><h3><i>04</i> Оплата</h3><div id="stageModeHost"></div><div class="req-macro-head"><label for="req">Реквизиты для заказчика *</label><button type="button" class="secondary" id="manageReqMacros" aria-expanded="false" aria-controls="reqMacroPanel">⚙ Макросы</button></div><div class="req-macro-list" id="reqMacroList" aria-label="Шаблоны реквизитов"></div><div id="reqMacroPanel" hidden></div><textarea id="req" required placeholder="Выберите макрос или введите реквизиты вручную">${esc(r.requisites || "")}</textarea><p class="req-macro-hint">Проверьте реквизиты перед отправкой. После перевода заказчик прикладывает чек.</p></section><section class="quote-group"><h3><i>06</i> Комментарий к оплате</h3><label for="paymentComment">Сообщение заказчику (необязательно)</label><textarea id="paymentComment" rows="3" maxlength="2000" placeholder="Например: после оплаты приложите чек. Первый этап включает анализ материалов.">${esc(r.paymentComment || "")}</textarea><p class="field-note">Клиент увидит этот комментарий в форме оплаты. Он добавляется и к последующим платежам. Это не внутренняя заметка.</p></section></div><section class="quote-group stage-plan" id="stagePlan" hidden></section></div>`;
+  return `<div class="quote-draft-state" id="quoteDraftState" aria-live="polite"></div><div class="quote-grid"><div class="quote-col"><section class="quote-group"><h3><i>01</i> Данные заказа</h3><div class="quote-meta"><div><small>Заказчик</small><b>${esc(r.person)}</b></div><div><small>Тип работы · из заявки</small><b>${esc(r.workType || "Не указан")}</b></div></div><label for="orderTitle">Название заказа *</label><input id="orderTitle" required value="${esc(r.title)}"><label for="orderDesc">Техническое задание *</label><textarea id="orderDesc" rows="3" required>${esc(r.desc)}</textarea><label for="orderFiles">Материалы заказчика</label>${r.files.map((f) => `<div class="file">▤ ${esc(f)}</div>`).join("") || '<p class="muted">Файлы пока не добавлены</p>'}<div id="draftFiles" class="field-note"></div><input id="orderFiles" type="file" multiple></section><section class="quote-group"><h3><i>02</i> Сроки выполнения</h3><div class="quote-dates"><div><label for="customerDeadline">Срок для заказчика *</label><input id="customerDeadline" type="datetime-local" value="${esc(demoDue(r))}" required></div><div><label for="executorDeadline">Срок для исполнителя</label><input id="executorDeadline" type="datetime-local" value="${esc(r.executorDeadline || "")}"><p class="field-note" id="deadlineHint">Если не указан — совпадает со сроком заказчика.</p></div></div><small>Часовой пояс: МСК</small></section></div><div class="quote-col"><section class="quote-group"><h3><i>03</i> Финансовые условия</h3><div class="quote-fin-fields"><div><label for="price">Платит заказчик, ₽ *</label><input id="price" type="number" min="1" step="1" placeholder="0" value="${r.amount || ""}" required></div><div><label for="fee">Получит исполнитель, ₽ *</label><input id="fee" type="number" min="0" step="1" placeholder="0" value="${r.payout || ""}" required disabled></div></div><p class="field-note" id="feeHint">Сначала укажите цену заказчика.</p><div class="receipt" id="marginPreview"><small>Маржа до расходов</small><strong>—</strong></div><p id="lowMargin" class="low-margin" hidden></p></section><section class="quote-group"><h3><i>04</i> Оплата</h3><div id="stageModeHost"></div><label class="verify-check"><input id="requireAcceptance" type="checkbox" checked><span>Заказчик должен принять цену и график до отправки реквизитов</span></label><div class="req-macro-head"><label for="req">Реквизиты для заказчика *</label><button type="button" class="secondary" id="manageReqMacros" aria-expanded="false" aria-controls="reqMacroPanel">⚙ Макросы</button></div><div class="req-macro-list" id="reqMacroList" aria-label="Шаблоны реквизитов"></div><div id="reqMacroPanel" hidden></div><textarea id="req" required placeholder="Выберите макрос или введите реквизиты вручную">${esc(r.requisites || "")}</textarea><p class="req-macro-hint">Проверьте реквизиты перед отправкой. После перевода заказчик прикладывает чек.</p></section><section class="quote-group"><h3><i>06</i> Комментарий к оплате</h3><label for="paymentComment">Сообщение заказчику (необязательно)</label><textarea id="paymentComment" rows="3" maxlength="2000" placeholder="Например: после оплаты приложите чек. Первый этап включает анализ материалов.">${esc(r.paymentComment || "")}</textarea><p class="field-note">Клиент увидит этот комментарий в форме оплаты. Он добавляется и к последующим платежам. Это не внутренняя заметка.</p></section></div><section class="quote-group stage-plan" id="stagePlan" hidden></section></div>`;
 }
 function updateMargin() {
   const priceEl = $("price"),
@@ -1676,7 +1684,7 @@ function refreshQuoteSections() {
       ? `${rub(p)} · исполнителю ${rub(f)} · маржа ${rub(p - f)}`
       : "Цена и вознаграждение",
     pay:
-      (multi ? "По этапам" : "Единовременно") +
+      (multi ? "По этапам" : $("paymentMode").value === "fifty_fifty" ? "50% / 50%" : "Единовременно") +
       (checks.pay ? " · реквизиты заполнены" : " · нужны реквизиты"),
     stages: `${readStagePlan().length} этапов · ${checks.stages ? "график готов" : "проверьте сроки и суммы"}`,
     comment: $("paymentComment").value.trim()
@@ -1723,7 +1731,7 @@ function sendCustomerDemo(r, text) {
 function sendInitialInvoice(r, edit) {
   const st = currentStage(r),
     id = r.pendingOrderId || r.id;
-  const text = `Заказ ${id} · ${r.title}${st ? "\nЭтап 1/" + r.paymentStages.length + ": " + st.name : ""}\nК оплате: ${rub(st?.price ?? r.amount)}\n${r.requisites}${r.paymentComment ? "\nКомментарий менеджера: " + r.paymentComment : ""}\nПосле оплаты приложите чек.`;
+  const text = `Заказ ${id} · ${r.title}${st ? "\nЭтап 1/" + r.paymentStages.length + ": " + st.name : ""}\nК оплате: ${rub(st?.price ?? r.amountDue ?? r.amount)}\n${r.requisites}${r.paymentComment ? "\nКомментарий менеджера: " + r.paymentComment : ""}\nПосле оплаты приложите чек.`;
   if (st) st.invoiceText = text;
   sendCustomerDemo(
     r,
@@ -1781,9 +1789,10 @@ function refreshVerify() {
   if (!$("verifyAccept") || !verifyRow) return false;
   const r = verifyRow,
     accept = $("decision").value === "accept",
-    expected = currentStage(r)?.price ?? r.amount,
+    expected = currentStage(r)?.price ?? r.amountDue ?? r.amount,
     actual = Number($("actualAmount").value),
-    same = $("actualAmount").value !== "" && actual === expected;
+    actualEntered = $("actualAmount").value !== "" && Number.isFinite(actual) && actual > 0,
+    same = actualEntered && actual === expected;
   $("verifyAccept").hidden = !accept;
   $("verifyReject").hidden = accept;
   $("actualAmount").disabled = !accept;
@@ -1796,14 +1805,16 @@ function refreshVerify() {
     b.classList.toggle("chosen", active);
     b.setAttribute("aria-pressed", String(active));
   });
-  $("verifyDifference").textContent = !$("actualAmount").value
+  $("verifyDifference").textContent = !actualEntered
     ? "Сверьте с фактическим поступлением."
     : same
       ? "Сумма совпадает."
-      : `Сумма не совпадает: разница ${rub(actual - expected)}.`;
+      : actual < expected
+        ? `Недоплата ${rub(expected - actual)}. Платёж будет частичным, заказчику уйдёт сумма доплаты.`
+        : `Переплата ${rub(actual - expected)}. Излишек будет учтён отдельно.`;
   $("verifyDifference").classList.toggle(
     "bad",
-    !!$("actualAmount").value && !same,
+    !actualEntered && $("actualAmount").value !== "",
   );
   $("verifyHint").textContent = accept
     ? r.kind === "app"
@@ -1811,7 +1822,7 @@ function refreshVerify() {
       : "После подтверждения откроется выполнение или поиск исполнителя этапа."
     : "Карточка вернётся в ожидание оплаты. Причина будет видна заказчику.";
   let valid = accept
-    ? same && $("verifyBank").checked
+    ? actualEntered && $("verifyBank").checked
     : !!$("reason").value.trim();
   $("confirm").disabled = !valid;
   $("confirm").textContent = accept ? "Подтвердить оплату" : "Отклонить чек";
@@ -1888,7 +1899,16 @@ function showModal(edit = false) {
     if (saved && saved.edit === quoteEdit) {
       quoteFileNames = saved.files || [];
       for (const id of quoteIds)
-        if (id in saved.values) $(id).value = saved.values[id];
+        if (id in saved.values) {
+          if (id === "requireAcceptance") {
+            $(id).checked =
+              saved.values[id] === true ||
+              saved.values[id] === "on" ||
+              saved.values[id] === "true";
+          } else {
+            $(id).value = saved.values[id];
+          }
+        }
       $("quoteDraftState").textContent = "Восстановлен черновик";
     } else
       $("quoteDraftState").textContent = "Черновик сохраняется автоматически";
@@ -2376,12 +2396,12 @@ function defaultStage(i) {
   };
 }
 function initStageForm(r, saved) {
-  const mode = saved?.stageMode || (r.paymentStages ? "stages" : "single"),
+  const mode = saved?.stageMode || (r.paymentStages ? "stages" : "fifty_fifty"),
     initial = saved?.stagePlan?.length
       ? saved.stagePlan
       : r.paymentStages || [];
   $("stageModeHost").innerHTML =
-    `<div class="stage-mode"><label for="paymentMode">Режим оплаты</label><select id="paymentMode"><option value="single">Единовременно</option><option value="stages">По этапам</option></select></div><p class="field-note" id="firstPayHint"></p>`;
+    `<div class="stage-mode"><label for="paymentMode">Режим оплаты</label><select id="paymentMode"><option value="single">Единовременно</option><option value="fifty_fifty">50% / 50%</option><option value="stages">По этапам</option></select></div><p class="field-note" id="firstPayHint"></p>`;
   $("paymentMode").value = mode;
   $("stagePlan").innerHTML =
     `<h3><i>05</i> График этапов</h3><p class="field-note">Один заказ, отдельные этапы и расчёты. Первый этап оплачивается до поиска, каждый следующий — до начала выполнения. Укажите конкретный результат, а не только процент.</p><div class="stage-controls"><label>Количество этапов<br><input id="stageCount" type="number" min="2" max="30" step="1" value="${initial.length >= 2 ? initial.length : 3}"></label><button type="button" class="secondary" id="stageResize">Применить количество</button><button type="button" class="secondary" id="stageSplit">Разделить суммы поровну</button></div><div id="stageEditors"></div><div id="stageTotals" class="stage-totals"></div><p id="stageError" class="stage-error" aria-live="polite"></p>`;
@@ -2464,7 +2484,10 @@ function validateStagePlan() {
   if (!mode) return true;
   const hint = $("firstPayHint");
   if (mode.value !== "stages") {
-    hint.textContent = "Один платёж на полную стоимость заказа.";
+    hint.textContent =
+      mode.value === "fifty_fifty"
+        ? "50% до начала работы и 50% до выдачи. Заказчик сначала принимает цену."
+        : "Один платёж на полную стоимость заказа.";
     return true;
   }
   const plan = readStagePlan(),

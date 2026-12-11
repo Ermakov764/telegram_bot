@@ -20,3 +20,4 @@ body.ad-mode>.shell,body.ad-mode>#connectionBanner,body.ad-mode>#v230Offline{dis
 .ad-preview-thumbnails img{width:100%;height:auto}
 .ad-chat-search{display:grid;gap:6px;padding:12px;color:var(--sub);font-size:12px}
 .ad-chat-search input{width:100%;min-width:0}
+.ad-item.ad-unread{background:var(--soft);box-shadow:inset 3px 0 var(--blue)}

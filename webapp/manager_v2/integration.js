@@ -1376,7 +1376,10 @@ window.addEventListener("submit", async event => {
 window.addEventListener("click", async event => {
   const button = event.target.closest("button,a");
   if (!button) return;
-  if (button.hasAttribute("data-mark-unread")) {
+  if (button.id === "sendRequisites") {
+    stopLocal(event);
+    await runServerCommand(get(), "order.send_requisites", {});
+  } else if (button.hasAttribute("data-mark-unread")) {
     stopLocal(event);
     await runServerCommand(get(), "conversation.mark_unread", {role:chatRole}, () => {tab="overview";mobileDetail=false;});
   } else if (button.matches("[data-mat-upload]")) {

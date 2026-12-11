@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import bot.storage as storage
 import bot.handlers.executor as executor
 import bot.webapp_api as api
+from bot.config import settings
 from bot.webapp_auth import WebAppUser
 from fastapi import HTTPException
 
@@ -17,7 +18,10 @@ async def main():
     with tempfile.TemporaryDirectory() as tmp:
         storage.DATA_DIR = Path(tmp)
         storage.DATA_FILE = Path(tmp) / "store.json"
+        settings.executor_telegram_ids = "3"
+        settings.manager_telegram_ids = "2"
         st = storage.MemoryStore()
+        storage.store = st
         order = storage.OrderDraft(id="order", application_id="app", customer_telegram_id=1,
                                    manager_telegram_id=2, status="awaiting_executor")
         st.orders[order.id] = order
