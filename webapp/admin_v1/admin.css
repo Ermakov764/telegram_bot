@@ -21,3 +21,20 @@ body.ad-mode>.shell,body.ad-mode>#connectionBanner,body.ad-mode>#v230Offline{dis
 .ad-chat-search{display:grid;gap:6px;padding:12px;color:var(--sub);font-size:12px}
 .ad-chat-search input{width:100%;min-width:0}
 .ad-item.ad-unread{background:var(--soft);box-shadow:inset 3px 0 var(--blue)}
+
+/* Theme-aware native controls and action buttons for Admin V1. */
+:root{color-scheme:light;--accent:#245ad1;--accent2:#1b49ad}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--accent:#3b6fd6;--accent2:#2f63cf}}
+#adRoot .ad-btn,#adDialog .ad-btn{border:1px solid var(--line);border-radius:9px;padding:9px 13px;background:var(--surface);color:var(--ink);font-weight:650;cursor:pointer}
+#adRoot .ad-btn:hover,#adDialog .ad-btn:hover{border-color:var(--blue);color:var(--blue)}
+#adRoot .ad-btn.primary,#adDialog .ad-btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+#adRoot .ad-btn.primary:hover,#adDialog .ad-btn.primary:hover{background:var(--accent2);border-color:var(--accent2);color:#fff}
+#adRoot .ad-btn.danger,#adDialog .ad-btn.danger{border-color:var(--red);color:var(--red)}
+#adRoot .ad-btn:disabled,#adDialog .ad-btn:disabled{opacity:.5;cursor:default}
+#adRoot .ad-btn:focus-visible,#adDialog .ad-btn:focus-visible,#adRoot select:focus-visible,#adDialog select:focus-visible,#adRoot input:focus-visible,#adDialog input:focus-visible{outline:3px solid #6d9cff;outline-offset:2px}
+#adRoot select,#adDialog select{appearance:none;-webkit-appearance:none;padding-right:38px;cursor:pointer;background-color:var(--surface);background-image:linear-gradient(45deg,transparent 50%,var(--sub) 50%),linear-gradient(135deg,var(--sub) 50%,transparent 50%);background-position:calc(100% - 18px) calc(50% - 2px),calc(100% - 13px) calc(50% - 2px);background-size:5px 5px,5px 5px;background-repeat:no-repeat}
+#adRoot select option,#adDialog select option{background:var(--surface);color:var(--ink)}
+#adRoot select::-ms-expand,#adDialog select::-ms-expand{display:none}
+#adRoot input[type=checkbox],#adDialog input[type=checkbox],#adDialog input[type=radio]{accent-color:var(--accent)}
+#adRoot input[type=date],#adRoot input[type=datetime-local],#adDialog input[type=date],#adDialog input[type=datetime-local]{color-scheme:inherit}
+#adRoot input[type=date]::-webkit-calendar-picker-indicator,#adRoot input[type=datetime-local]::-webkit-calendar-picker-indicator,#adDialog input[type=date]::-webkit-calendar-picker-indicator,#adDialog input[type=datetime-local]::-webkit-calendar-picker-indicator{opacity:.85;cursor:pointer}

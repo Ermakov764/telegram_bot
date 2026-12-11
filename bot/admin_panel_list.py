@@ -115,7 +115,7 @@ def admin_summary_row(st: MemoryStore, app) -> dict:
     assigned = panel.owner(st, app)
     status = panel.row_status(st, app, order)
     meta = app.manager_panel
-    amount = app.price_rub or (order.price_rub if order else 0) or 0
+    amount = int(app.price_rub or 0)
     return {
         "id": app.id,
         "displayId": meta.get("number", app.id[:8]),

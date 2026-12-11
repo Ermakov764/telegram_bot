@@ -150,6 +150,16 @@ def main() -> None:
             navigate("reports")
             page.get_by_text("История отчётов").wait_for()
             page.locator('[data-ow="reportNew"]').click()
+            select_style = page.eval_on_selector(
+                "#owReportMode",
+                """el => { const s = getComputedStyle(el); return {
+                  appearance: s.appearance, backgroundImage: s.backgroundImage,
+                  color: s.color, backgroundColor: s.backgroundColor,
+                }; }""",
+            )
+            assert select_style["appearance"] == "none", select_style
+            assert select_style["backgroundImage"] != "none", select_style
+            assert select_style["color"] != select_style["backgroundColor"], select_style
             page.locator("#owReportName").fill("Тестовый отчёт")
             page.locator('[data-ow="reportSave"]').click()
             page.wait_for_function(
@@ -174,7 +184,9 @@ def main() -> None:
             page.get_by_text("Что означает «н/д»").wait_for()
 
             page.locator('[data-ow="theme"]').first.click()
-            assert page.evaluate("document.documentElement.dataset.theme") in {"dark", "light"}
+            theme = page.evaluate("document.documentElement.dataset.theme")
+            assert theme in {"dark", "light"}
+            assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == theme
             page.wait_for_function(
                 "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
             )

@@ -45,6 +45,17 @@ async def main():
             )
             assert assign.status_code == 200, assign.text
             assert storage.store.application_claimed_by(app.id) == 2
+            app_with_order = st.create_application(2)
+            order = st._create_order_from_application(
+                app_with_order,
+                manager_id=2,
+                actor_id=4,
+                actor_role="administrator",
+                source="test",
+            )
+            assert order.application_id == app_with_order.id
+            boot_with_order = await client.get("/api/admin/bootstrap", headers=headers)
+            assert boot_with_order.status_code == 200, boot_with_order.text
             st.roles[6] = "manager"
             denied_assignment = await client.post(
                 f"/api/admin/requests/{app.id}/assign", headers=headers,
