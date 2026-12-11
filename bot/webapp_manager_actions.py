@@ -142,6 +142,7 @@ async def confirm_payment(
         app.id,
         actual_amount=actual_amount,
         manager_id=manager_id,
+        actor_id=manager_id,
         manager_comment=comment,
     )
     if not updated:

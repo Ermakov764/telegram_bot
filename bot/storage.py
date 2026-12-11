@@ -12,6 +12,7 @@ from uuid import uuid4
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 DATA_FILE = DATA_DIR / "store.json"
+_ADMINISTRATION_ROLES = frozenset({"administrator", "superuser"})
 
 
 def utc_now_iso() -> str:
@@ -1199,12 +1200,18 @@ class MemoryStore:
         *,
         actual_amount: int | None = None,
         manager_id: int | None = None,
+        actor_id: int | None = None,
         manager_comment: str = "",
         payment_index: int | None = None,
         actor_role: str = "manager",
         source: str = "manager_panel",
     ) -> tuple[ApplicationDraft | None, str | None]:
-        """Confirm a bank receipt, supporting full, partial and overpayment."""
+        """Confirm a bank receipt, supporting full, partial and overpayment.
+
+        ``manager_id`` is the application's responsible manager and owns the
+        created order. ``actor_id`` is the user who performed the confirmation;
+        administration may confirm a payment without becoming responsible.
+        """
         from bot.audit import record_audit, record_status_change
         from bot.payment_schedule import apply_confirmed_amount, is_confirmed
 
@@ -1218,6 +1225,7 @@ class MemoryStore:
         if not app.payment_receipt:
             return None, "NO_RECEIPT"
         manager_id = manager_id or self.application_claimed_by(app_id)
+        actor_id = actor_id or manager_id
         schedule = app.payment_schedule or app.payment_stages
         stage = None
         result = None
@@ -1238,12 +1246,12 @@ class MemoryStore:
             due_before = app.amount_due() or 0
             amount = due_before if actual_amount is None else max(0, int(actual_amount))
             result = apply_confirmed_amount(
-                app, amount, manager_id=manager_id, stage_index=current
+                app, amount, manager_id=actor_id, stage_index=current
             )
             record_audit(
                 self, action="payment.confirmed", entity_type="payment",
                 entity_id=str(stage.get("payment_code") or stage.get("id")),
-                actor_id=manager_id, actor_role=actor_role,
+                actor_id=actor_id, actor_role=actor_role,
                 old_value={"payment_status": "customer_reported_paid",
                            "confirmed_amount_rub": max(0, int(stage.get("confirmed_amount_rub") or 0) - min(due_before, amount))},
                 new_value={"payment_status": stage.get("payment_status"),
@@ -1280,7 +1288,7 @@ class MemoryStore:
                 record_status_change(
                     self, entity_type="order", entity_id=order.id,
                     old_status=old_order_status, new_status=order.status,
-                    actor_id=manager_id, actor_role=actor_role,
+                    actor_id=actor_id, actor_role=actor_role,
                     reason="Финальный платёж подтверждён", source=source,
                 )
                 self.push_customer_message(
@@ -1315,7 +1323,7 @@ class MemoryStore:
                 stage_id=str(app.current_stage),
                 occurred_at=app.first_paid_at,
                 amount_kopecks=int(round(float(stage.get("confirmed_amount_rub") or stage.get("amount_rub") or app.price_rub or 0) * 100)),
-                actor_role="manager", external_id=f"payment:{app.id}:{app.current_stage}",
+                actor_role=actor_role, external_id=f"payment:{app.id}:{app.current_stage}",
             )
         except Exception:
             pass
@@ -1325,10 +1333,17 @@ class MemoryStore:
             record_status_change(
                 self, entity_type="application", entity_id=app.id,
                 old_status=old_status, new_status=app.status,
-                actor_id=manager_id, actor_role=actor_role,
+                actor_id=actor_id, actor_role=actor_role,
                 reason="Первый/очередной платёж подтверждён", source=source,
             )
-        self._create_order_from_application(app, manager_id=manager_id, save=False)
+        self._create_order_from_application(
+            app,
+            manager_id=manager_id,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            source=source,
+            save=False,
+        )
         self.save()
         from bot.panel_feed import touch_manager_panel_feed
 
@@ -1487,6 +1502,9 @@ class MemoryStore:
         app: ApplicationDraft,
         *,
         manager_id: int | None = None,
+        actor_id: int | None = None,
+        actor_role: str = "manager",
+        source: str = "backend",
         save: bool = True,
     ) -> OrderDraft:
         existing = self.order_for_application(app.id)
@@ -1528,9 +1546,10 @@ class MemoryStore:
 
         record_audit(
             self, action="order.created", entity_type="order", entity_id=order.id,
-            actor_id=manager_id, actor_role="manager",
+            actor_id=actor_id if actor_id is not None else manager_id,
+            actor_role=actor_role if actor_id is not None else "manager",
             new_value={"number": order.number, "status": order.status, "application_id": app.id},
-            reason="Создан после подтверждения первого платежа", source="backend",
+            reason="Создан после подтверждения первого платежа", source=source,
         )
         task = self._create_work_task(
             "assignment_sla",
@@ -2295,10 +2314,19 @@ class MemoryStore:
         self.save()
         return payout["statement_payload"], None
 
-    def complete_executor_payout(self, order_id: str, manager_id: int, *, payout_id: str | None = None) -> tuple[OrderDraft | None, str | None]:
+    def complete_executor_payout(
+        self,
+        order_id: str,
+        manager_id: int,
+        *,
+        payout_id: str | None = None,
+        actor_role: str = "manager",
+    ) -> tuple[OrderDraft | None, str | None]:
         order = self.orders.get(order_id)
         payout = next((p for p in self.executor_payouts if p.get("order_id") == order_id and (p["id"] == payout_id if payout_id else p.get("status") != "paid")), None)
-        allowed, _ = self.manager_may_act_on_order(order_id, manager_id)
+        allowed = actor_role in _ADMINISTRATION_ROLES
+        if not allowed:
+            allowed, _ = self.manager_may_act_on_order(order_id, manager_id)
         if not order or not allowed or not payout or (order.status != "payout_pending" and "stage" not in payout):
             return None, "Выплата недоступна"
         if any(d.get("status") == "open" for d in order.disputes):

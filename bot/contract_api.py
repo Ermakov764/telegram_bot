@@ -889,7 +889,8 @@ async def confirm_paid(
     updated, error = store.confirm_payment(
         app.id,
         actual_amount=int(round(body.confirmed_amount / 100)),
-        manager_id=user.telegram_id,
+        manager_id=store.application_claimed_by(app.id),
+        actor_id=user.telegram_id,
         manager_comment=body.manager_comment,
         payment_index=index,
         actor_role=role,
@@ -957,7 +958,17 @@ async def create_order_from_application(
         return envelope(order_payload(existing))
     if not app.first_paid_at:
         raise HTTPException(409, "Первый платёж ещё не подтверждён")
-    order = store._create_order_from_application(app, manager_id=user.telegram_id)
+    role = _role(user)
+    manager_id = store.application_claimed_by(app.id)
+    if manager_id is None and role == "manager":
+        manager_id = user.telegram_id
+    order = store._create_order_from_application(
+        app,
+        manager_id=manager_id,
+        actor_id=user.telegram_id,
+        actor_role=role,
+        source="api",
+    )
     return envelope(order_payload(order))
 
 
@@ -1395,7 +1406,7 @@ async def confirm_payout(
     if not body.payment_reference.strip():
         raise HTTPException(422, "Укажите номер или ссылку банковского перевода")
     updated, error = store.complete_executor_payout(
-        order.id, user.telegram_id, payout_id=payout_id
+        order.id, user.telegram_id, payout_id=payout_id, actor_role=role
     )
     if not updated:
         raise HTTPException(409, error or "Подтверждение выплаты недоступно")

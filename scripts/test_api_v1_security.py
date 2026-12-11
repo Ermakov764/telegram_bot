@@ -430,11 +430,62 @@ def main() -> None:
         assert admin_audit
         assert admin_audit[-1]["actor_role"] == "administrator"
         assert admin_audit[-1]["source"] == "api"
+        admin_order = st.order_for_application(admin_app_id)
+        assert admin_order and admin_order.manager_telegram_id == 2
+        assert admin_order.manager_telegram_id != 5
+        order_created_audit = [
+            row for row in st.audit_log
+            if row.get("action") == "order.created"
+            and row.get("entity_id") == admin_order.id
+        ]
+        assert order_created_audit
+        assert order_created_audit[-1]["actor_id"] == "5"
+        assert order_created_audit[-1]["actor_role"] == "administrator"
+        assert order_created_audit[-1]["source"] == "api"
         expect(
             client.get(f"/api/v1/orders/{order_id}/payout", headers=administrator),
             200,
             "administrator reads order payout",
         )
+
+        # Administration may complete a payout of another manager's order.
+        payout_app = storage.ApplicationDraft(
+            id="admin-payout-app", customer_telegram_id=1, status="in_progress"
+        )
+        payout_order = storage.OrderDraft(
+            id="admin-payout-order",
+            application_id=payout_app.id,
+            customer_telegram_id=1,
+            manager_telegram_id=2,
+            executor_telegram_id=3,
+            executor_payout_kopecks=42000,
+            status="payout_pending",
+        )
+        st.applications[payout_app.id] = payout_app
+        st.orders[payout_order.id] = payout_order
+        admin_payout = {
+            "id": "admin-payout",
+            "order_id": payout_order.id,
+            "executor_id": 3,
+            "amount_kopecks": 42000,
+            "status": "requisites_confirmed",
+            "requisites": "СБП +79990000000",
+            "requisites_version": "v1",
+            "receipt": {"kind": "document", "file_id": "payout-receipt-file", "name": "payout.pdf"},
+            "statement": new_statement(42000),
+            "created_at": storage.utc_now_iso(),
+        }
+        st.executor_payouts.append(admin_payout)
+        admin_payout_confirm = client.post(
+            "/api/v1/payouts/admin-payout/confirm",
+            headers=administrator,
+            json={"payment_reference": "ADMIN-BANK-OK", "comment": "Проверено администратором"},
+        )
+        expect(admin_payout_confirm, 200, "administrator confirms foreign payout")
+        assert admin_payout["status"] == "paid"
+        assert admin_payout["paid_by"] == 5
+        assert payout_order.status == "closed"
+        assert payout_order.manager_telegram_id == 2
 
         # Replaying an idempotent response must revalidate resource ownership.
         st.applications[app_id].manager_panel["owner_id"] = 4
