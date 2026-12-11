@@ -263,18 +263,7 @@
             offset,
             Math.max(0, Math.floor((Math.max(total, 1) - 1) / laneLim) * laneLim),
           );
-          return `<section class="lane" id="lane-${esc(x.id)}" data-lane="${esc(x.id)}" style="--stage:${x.color}"><div class="lane-head"><b>${x.name}</b><span class="lane-count">${total}</span></div><small class="lane-value">${items
-            .reduce(
-              (sum, r) =>
-                sum +
-                (x.id === "pay"
-                  ? currentStage(r)?.price ?? r.amount ?? 0
-                  : r.amount || 0),
-              0,
-            )
-            .toLocaleString("ru-RU")} ₽ · ${
-            x.id === "pay" ? "к оплате / на проверке" : "сумма карточек на странице"
-          }</small>${lanePager(x.id, total, laneOffsets[key], laneLim)}${items
+          return `<section class="lane" id="lane-${esc(x.id)}" data-lane="${esc(x.id)}" style="--stage:${x.color}"><div class="lane-head"><b>${x.name}</b><span class="lane-count">${total}</span></div>${lanePager(x.id, total, laneOffsets[key], laneLim)}${items
             .map(boardCard)
             .join("")}${["assign", "work"].includes(x.id) ? futureSearchCards(merged) : ""}${
             !items.length &&

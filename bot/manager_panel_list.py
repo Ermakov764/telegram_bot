@@ -155,6 +155,7 @@ def list_requests(
         ui_filter = "active"
     quick_filters = set(quick.split(",")) - {""}
     pinned_ids = set(pinned.split(",")) - {""}
+    status_filter = {item.strip() for item in (statuses or "").split(",") if item.strip()}
     rows_out: list[dict] = []
     status_counts: dict[str, int] = {}
     search_l = (search or "").strip().lower()
@@ -197,6 +198,8 @@ def list_requests(
         st_key = row.get("status") or "unknown"
         status_counts[st_key] = status_counts.get(st_key, 0) + 1
         if status not in ("all", "") and st_key != status:
+            continue
+        if status_filter and st_key not in status_filter:
             continue
         if search_l:
             hay = " ".join(

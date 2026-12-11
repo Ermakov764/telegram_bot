@@ -1027,7 +1027,7 @@ function renderBoard() {
             Math.max(0, Math.floor((items.length - 1) / lim) * lim),
           );
         laneOffsets[key] = offset;
-        return `<section class="lane" id="lane-${esc(x.id)}" data-lane="${esc(x.id)}" style="--stage:${x.color}"><div class="lane-head"><b>${x.name}</b><span class="lane-count">${items.length}</span></div><small class="lane-value">${items.reduce((sum, r) => sum + (x.id === "pay" ? (currentStage(r)?.price ?? r.amount ?? 0) : r.amount || 0), 0).toLocaleString("ru-RU")} ₽ · ${x.id === "pay" ? "к оплате / на проверке" : "сумма карточек"}</small>${lanePager(x.id, items.length, offset, lim)}${items
+        return `<section class="lane" id="lane-${esc(x.id)}" data-lane="${esc(x.id)}" style="--stage:${x.color}"><div class="lane-head"><b>${x.name}</b><span class="lane-count">${items.length}</span></div>${lanePager(x.id, items.length, offset, lim)}${items
           .slice(offset, offset + lim)
           .map(boardCard)
           .join(
@@ -3536,21 +3536,6 @@ function refreshLaneCounts() {
     if (strip) strip.textContent = n;
     if (el) {
       el.querySelector(".lane-count").textContent = n;
-      const v = el.querySelector(".lane-value");
-      if (v)
-        v.textContent =
-          items
-            .reduce(
-              (sum, r) =>
-                sum +
-                (lane.id === "pay"
-                  ? (currentStage(r)?.price ?? r.amount ?? 0)
-                  : r.amount || 0),
-              0,
-            )
-            .toLocaleString("ru-RU") +
-          " ₽ · " +
-          (lane.id === "pay" ? "к оплате / на проверке" : "сумма карточек");
     }
   }
 }
@@ -5884,19 +5869,13 @@ function cueHTML226(r) {
     .map(([k, t]) => `<div class="cue226 ${k}">${esc(t)}</div>`)
     .join("");
 }
-let moneyDetails226 = false;
 const controls226 = boardControls;
 boardControls = function (n) {
   let el = controls226(n);
-  return el
-    .replace(
-      /(<button[^>]*data-stress[^>]*>.*?<\/button>)/,
-      '<details class="demo226"><summary>Тестирование</summary>$1</details>',
-    )
-    .replace(
-      "</div>",
-      `<button type="button" class="secondary" data-money226 aria-pressed="${moneyDetails226}">${moneyDetails226 ? "Скрыть расчёты" : "Финансовые детали"}</button></div>`,
-    );
+  return el.replace(
+    /(<button[^>]*data-stress[^>]*>.*?<\/button>)/,
+    '<details class="demo226"><summary>Тестирование</summary>$1</details>',
+  );
 };
 boardCard = function (r) {
   const act = actor226(r),
@@ -5905,7 +5884,7 @@ boardCard = function (r) {
     managerAction =
       act[0] === "manager" && action && !r.customerFeedbackPending;
   const price = isContinuation(r) ? st?.price : r.amount;
-  return `<article class="board-card quiet226 ${selected === r.id && mobileDetail ? "selected" : ""}" ${canAct(r) && managerAction && !["assign", "found", "agree"].includes(r.status) ? 'draggable="true"' : ""} data-drag-row="${esc(r.id)}"><button class="item" data-row="${esc(r.id)}"><div class="line"><small>${esc(r.displayId || r.id)} · ${esc(r.person)}${draftMark(r)}</small><span class="item-arrow">›</span></div><h3>${esc(r.title)}</h3><div class="line"><small>${esc(r.due)}</small>${price ? `<b style="font-size:12px">${rub(price)}</b>` : ""}</div><div class="state226"><span class="state-dot226 ${act[0]}"></span>${esc(info[r.status][0])}</div>${!r.owner ? '<small class="muted">Свободная заявка</small>' : ""}${r.paymentStages ? `<div class="stage-mini226"><small>${isContinuation(r) ? "Продолжение · " : ""}Этап ${(r.stageIndex || 0) + 1}/${r.paymentStages.length} · принято ${r.paymentStages.filter((x) => x.accepted).length}</small><div class="stage-bars">${r.paymentStages.map((x, i) => `<i class="${x.accepted ? "complete" : i === (r.stageIndex || 0) ? "current" : ""}"></i>`).join("")}</div></div>` : ""}<div data-cue226>${cueHTML226(r)}</div>${r.status === "assign" ? `<small class="search-pool" data-pool="${esc(r.id)}">${r.eligibleCount || 0} предложений ожидают ответа</small>` : ""}${moneyDetails226 && Number.isFinite(r.payout) && r.amount ? `<div class="money226"><small>Исп. ${rub(r.payout)}</small><small>Маржа ${rub(r.amount - r.payout)}</small></div>` : ""}</button>${
+  return `<article class="board-card quiet226 ${selected === r.id && mobileDetail ? "selected" : ""}" ${canAct(r) && managerAction && !["assign", "found", "agree"].includes(r.status) ? 'draggable="true"' : ""} data-drag-row="${esc(r.id)}"><button class="item" data-row="${esc(r.id)}"><div class="line"><small>${esc(r.displayId || r.id)} · ${esc(r.person)}${draftMark(r)}</small><span class="item-arrow">›</span></div><h3>${esc(r.title)}</h3><div class="line"><small>${esc(r.due)}</small>${price ? `<b style="font-size:12px">${rub(price)}</b>` : ""}</div><div class="state226"><span class="state-dot226 ${act[0]}"></span>${esc(info[r.status][0])}</div>${!r.owner ? '<small class="muted">Свободная заявка</small>' : ""}${r.paymentStages?.length ? `<div class="stage-mini226"><small>${isContinuation(r) ? "Продолжение · " : ""}Этап ${(r.stageIndex || 0) + 1}/${r.paymentStages.length} · принято ${r.paymentStages.filter((x) => x.accepted).length}</small><div class="stage-bars">${r.paymentStages.map((x, i) => `<i class="${x.accepted ? "complete" : i === (r.stageIndex || 0) ? "current" : ""}"></i>`).join("")}</div></div>` : ""}<div data-cue226>${cueHTML226(r)}</div>${r.status === "assign" ? `<small class="search-pool" data-pool="${esc(r.id)}">${r.eligibleCount || 0} предложений ожидают ответа</small>` : ""}</button>${
     isMine(r) && r.status !== "closed"
       ? `<div class="record-actions">${["customer", "executor"]
           .filter((role) => roleName(r, role))
@@ -6104,13 +6083,6 @@ document.addEventListener(
   (e) => {
     const b = e.target.closest("button");
     if (!b) return;
-    if (b.hasAttribute("data-money226")) {
-      moneyDetails226 = !moneyDetails226;
-      const x = $("boardScroll")?.scrollLeft || 0;
-      render();
-      if ($("boardScroll")) $("boardScroll").scrollLeft = x;
-      return;
-    }
     if (b.dataset.reviewMaterial226) {
       const r = rows.find((x) => x.id === b.dataset.reviewMaterial226);
       if (!isMine(r)) return;

@@ -1270,10 +1270,6 @@ main:not(.task-home) .header {
   padding: 2px 7px;
   border-radius: 7px;
 }
-.lane-value {
-  display: block;
-  margin: 0 2px 10px;
-}
 .board-card {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -4555,22 +4551,10 @@ main.chat-mode .chat-shell {
 .stage-mini226 {
   margin: 7px 0 2px;
 }
-.money226 {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 4px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
-  margin-top: 6px;
-}
 .quiet226 .search-pool {
   display: block;
   color: var(--sub);
   font-size: 11px;
-}
-.lane-value {
-  opacity: 0.8;
 }
 .team226,
 .stage-details226 {

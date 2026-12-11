@@ -78,9 +78,29 @@ async def main() -> None:
                 },
             )
             assert multi.status_code == 200
+            multi_data = multi.json()
             assert all(
-                r["status"] in ("new", "quote") for r in multi.json()["rows"]
+                r["status"] in ("new", "quote") for r in multi_data["rows"]
             )
+            assert multi_data["total"] == (
+                multi_data["statusCounts"].get("new", 0)
+                + multi_data["statusCounts"].get("quote", 0)
+            )
+
+            quote_only = await client.get(
+                "/api/manager/requests",
+                params={
+                    "panel": "apps",
+                    "ui_filter": "all",
+                    "statuses": "quote",
+                    "limit": 50,
+                },
+            )
+            assert quote_only.status_code == 200
+            quote_data = quote_only.json()
+            assert quote_data["total"] > 0
+            assert quote_data["total"] == quote_data["statusCounts"].get("quote", 0)
+            assert all(r["status"] == "quote" for r in quote_data["rows"])
 
             stale = await client.put(
                 f"/api/manager/requests/{data1['rows'][0]['id']}/quote-draft",
