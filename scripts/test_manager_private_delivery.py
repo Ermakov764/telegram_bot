@@ -22,7 +22,6 @@ from bot.manager_delivery import (  # noqa: E402
     manager_recipients_for_application,
 )
 from bot.payment_receipt_delivery import send_payment_receipt_to_managers  # noqa: E402
-from bot.storage import ApplicationDraft  # noqa: E402
 
 
 class FakeBot:
@@ -170,19 +169,19 @@ async def main() -> None:
             customer_messaging.store = old_messaging_store
             application_attachments.store = old_attachments_store
 
-    # Старые forum_* поля не мешают загрузке заявки и нигде не используются.
-    legacy = ApplicationDraft(
-        id="legacy",
-        customer_telegram_id=1,
-        forum_chat_id=-100123,
-        forum_thread_id=999,
-        forum_topic_closed=True,
-        forum_inbox_message_id=10,
-    )
-    assert legacy.forum_thread_id == 999
+    # Старые forum_* ключи в store.json не мешают загрузке и больше не
+    # попадают в модель/новые снимки состояния.
+    runtime = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (ROOT / "bot").rglob("*.py")
+    ).lower()
+    assert "forum" not in runtime
+    assert "manager_forum_chat_id" not in runtime
+    assert not hasattr(settings, "manager_forum_chat_id")
     assert not (ROOT / "bot" / "forum_topics.py").exists()
     assert not (ROOT / "bot" / "handlers" / "forum.py").exists()
-    print("OK: private manager delivery and legacy forum data compatibility")
+    assert not (ROOT / "scripts" / "test_forum_policy.py").exists()
+    print("OK: private manager delivery and no forum runtime dependencies")
 
 
 if __name__ == "__main__":

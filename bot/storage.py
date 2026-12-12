@@ -39,11 +39,6 @@ class ApplicationDraft:
     status: str = "draft"
     customer_number: str = ""
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    # Legacy forum IDs: kept only so old store.json files still load; unused by the product.
-    forum_chat_id: int | None = None
-    forum_thread_id: int | None = None
-    forum_topic_closed: bool = False
-    forum_inbox_message_id: int | None = None
     customer_unread_manager: int = 0
     customer_notify_message_id: int | None = None
     draft_attachments: list[dict[str, Any]] = field(default_factory=list)

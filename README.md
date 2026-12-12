@@ -90,6 +90,7 @@ API и статика: `http://127.0.0.1:8787` (при `WEBAPP_LISTEN=1`). То�
 pip install -r requirements-dev.txt
 python scripts/test_manager_panel_v2.py
 python scripts/test_manager_list_api.py
+python scripts/test_manager_notification_queue.py
 python scripts/test_doc_gaps.py
 python scripts/test_api_contract.py
 python scripts/test_manager_responsive_e2e.py   # нужен playwright + chromium

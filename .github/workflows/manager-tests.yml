@@ -48,6 +48,8 @@ jobs:
           python scripts/test_manager_handoff_ui.py
           python scripts/test_staged_payment_entrypoints.py
           python scripts/test_manager_list_api.py
+          python scripts/test_manager_private_delivery.py
+          python scripts/test_manager_notification_queue.py
           python scripts/test_manager_message_templates_js.py
           python scripts/test_manager_responsive_e2e.py
           python scripts/test_manager_file_preview.py

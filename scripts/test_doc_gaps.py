@@ -59,6 +59,7 @@ def run() -> None:
         st = storage.MemoryStore()
         st.roles[2] = "manager"
         settings.manager_telegram_ids = "2"
+        settings.developer_telegram_ids = ""
         settings.executor_telegram_ids = "31,32"
         candidate(st, 31, 4.8)
         candidate(st, 32, 4.0)

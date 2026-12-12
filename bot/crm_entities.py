@@ -12,6 +12,7 @@ log = logging.getLogger(__name__)
 AUX_KEYS = (
     "roles",
     "manager_inbox",
+    "manager_notifications",
     "customer_inbox",
     "customer_active_dialog",
     "customer_chat_panel",

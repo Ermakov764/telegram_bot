@@ -32,12 +32,23 @@ def main() -> int:
         "orders": [],
         "work_tasks": [],
         "manager_inbox": [],
+        "manager_notifications": [
+            {
+                "id": "event-1",
+                "key": "customer:app-test-1:msg-1",
+                "application_id": "app-test-1",
+                "text": "Клиент написал",
+                "sent_to": [7],
+            }
+        ],
         "customer_inbox": {},
     }
     sync_payload(sample)
     loaded = load_payload()
     assert loaded and len(loaded["applications"]) == 1
     assert loaded["applications"][0]["id"] == "app-test-1"
+    assert loaded["manager_notifications"][0]["key"] == "customer:app-test-1:msg-1"
+    assert loaded["manager_notifications"][0]["sent_to"] == [7]
     print("OK crm normalized roundtrip")
     return 0
 

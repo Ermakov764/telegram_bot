@@ -23,6 +23,7 @@ async def main() -> None:
         storage.store = storage.MemoryStore()
         common.store = storage.store
         settings.crm_staff_from_db = False
+        settings.crm_database_url = ""
         settings.manager_telegram_ids = "200"
         settings.executor_telegram_ids = "300"
         settings.admin_telegram_ids = "400"

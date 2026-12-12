@@ -181,6 +181,20 @@ def _editable_app(prefix: str, user_id: int):
     return store.customer_can_edit_application(app.id, user_id)
 
 
+async def _notify_managers_new_application(bot, app) -> None:
+    queue_manager_event(
+        app,
+        key=f"new:{app.id}",
+        text=(
+            f"<b>Новая заявка</b> <code>{app.id[:8]}</code>\n"
+            f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:80])}\n"
+            f"Заказчик tg:<code>{app.customer_telegram_id}</code>\n"
+            f"Вложений: {len(app.draft_attachments)}"
+        ),
+    )
+    await flush_manager_events(bot, application_id=app.id)
+
+
 async def _notify_managers_application_edited(bot, app, note: str) -> None:
     store.touch_application_after_customer_edit(app.id, note=note)
     queue_manager_event(
@@ -815,17 +829,7 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
         success_text,
         reply_markup=submit_success_kb(app.id),
     )
-    queue_manager_event(
-        app,
-        key=f"new:{app.id}",
-        text=(
-            f"<b>Новая заявка</b> <code>{app.id[:8]}</code>\n"
-            f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:80])}\n"
-            f"Заказчик tg:<code>{app.customer_telegram_id}</code>\n"
-            f"Вложений: {len(app.draft_attachments)}"
-        ),
-    )
-    await flush_manager_events(callback.bot, application_id=app.id)
+    await _notify_managers_new_application(callback.bot, app)
 
 
 @router.callback_query(F.data == "app:resume_draft")
