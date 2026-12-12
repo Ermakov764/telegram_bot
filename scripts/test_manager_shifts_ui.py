@@ -19,6 +19,7 @@ from bot.staff_registry import upsert_staff_role
 
 async def main():
     with tempfile.TemporaryDirectory() as directory:
+        settings.manager_shifts_enabled = True
         settings.crm_database_url = "sqlite:///" + str(Path(directory) / "shifts.sqlite")
         settings.crm_staff_from_db = True
         settings.crm_use_pg_store = settings.crm_store_primary = settings.crm_normalized_store = False

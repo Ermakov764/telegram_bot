@@ -73,8 +73,11 @@ async def main() -> None:
     reminder_task = asyncio.create_task(reminder_loop(bot))
     from bot.executor_notify import notification_retry_loop
     notification_task = asyncio.create_task(notification_retry_loop(bot))
-    from bot.manager_shifts import shift_timer_loop
-    shift_task = asyncio.create_task(shift_timer_loop())
+    shift_task = None
+    if settings.manager_shifts_enabled:
+        from bot.manager_shifts import shift_timer_loop
+
+        shift_task = asyncio.create_task(shift_timer_loop())
     if settings.webapp_listen:
         import uvicorn
 
@@ -109,8 +112,11 @@ async def main() -> None:
     finally:
         reminder_task.cancel()
         notification_task.cancel()
-        shift_task.cancel()
-        await asyncio.gather(reminder_task, notification_task, shift_task, return_exceptions=True)
+        tasks = [reminder_task, notification_task]
+        if shift_task is not None:
+            shift_task.cancel()
+            tasks.append(shift_task)
+        await asyncio.gather(*tasks, return_exceptions=True)
         if server and api_task:
             server.should_exit = True
             await api_task

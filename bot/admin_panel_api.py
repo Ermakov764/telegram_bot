@@ -874,17 +874,18 @@ async def admin_manager_workspace(
         if issue.get("manager") in {manager_id, str(manager_id)}
     ]
     shifts = []
-    try:
-        from bot.manager_shifts import list_shifts
+    if settings.manager_shifts_enabled:
+        try:
+            from bot.manager_shifts import list_shifts
 
-        now = datetime.now(timezone.utc)
-        shifts = list_shifts(
-            start=now - timedelta(days=7),
-            end=now + timedelta(days=21),
-            manager_id=manager_id,
-        )
-    except Exception:
-        shifts = []
+            now = datetime.now(timezone.utc)
+            shifts = list_shifts(
+                start=now - timedelta(days=7),
+                end=now + timedelta(days=21),
+                manager_id=manager_id,
+            )
+        except Exception:
+            shifts = []
     stats = _manager_stats(manager_id)
     urgent = stats["verify"] + stats["review"] + stats["payout"]
     return {

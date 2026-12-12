@@ -1,5 +1,6 @@
 (() => {
   "use strict";
+  const shiftsEnabled = document.querySelector('meta[name="manager-shifts-enabled"]')?.content === "1";
   const api = () => window.AdminAPI;
   const $ = (id) => document.getElementById(id);
   const esc = (s) =>
@@ -21,11 +22,11 @@
   ];
   const extrasNav = [
     ["attention", "Центр внимания", "activity"],
-    ["handoffs", "Передачи смен", "transfer"],
+    ["handoffs", "Передачи заявок", "transfer"],
     ["executors", "Исполнители", "usercheck"],
     ["notices", "Уведомления", "bell"],
     ["disputes", "Жалобы и споры", "flag"],
-    ["shifts", "Смены", "calendar"],
+    ...(shiftsEnabled ? [["shifts", "Смены", "calendar"]] : []),
     ["analytics", "Операционная аналитика", "chart"],
     ["audit", "Журнал действий", "audit"],
     ["macros", "Общие макросы", "file"],
@@ -581,7 +582,7 @@
     health: pageHealth,
     access: pageAccess,
     ownerChat: pageOwnerChat,
-    shifts: pageShifts,
+    ...(shiftsEnabled ? { shifts: pageShifts } : {}),
     more: () => Promise.resolve(`<div class="ad-list ad-panel">${nav
       .filter((item) => !["access", "ownerChat"].includes(item[0]) || boot?.owner)
       .map((item) => btn("page", item[1], item[2], item[0])).join("")}</div>`),
@@ -777,9 +778,9 @@
       .map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`)
       .join("");
     openDlg(
-      "Новая передача смены",
+      "Новая передача заявок",
       "Сначала проверьте состав объектов, затем создайте передачу",
-      `<form class="ad-form" id="handoffForm"><label>Текущий ответственный<select id="handoffFrom">${fromOptions}</select></label><label>Получатель<select id="handoffTo">${managers.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label><label>Объекты<small id="handoffHint">Загрузка…</small><div id="handoffObjects" class="ad-transfer-list"></div></label><label>Причина<textarea id="handoffReason" rows="2" required maxlength="1000">Передача смены</textarea></label></form><div id="handoffPreview"></div>`,
+      `<form class="ad-form" id="handoffForm"><label>Текущий ответственный<select id="handoffFrom">${fromOptions}</select></label><label>Получатель<select id="handoffTo">${managers.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label><label>Объекты<small id="handoffHint">Загрузка…</small><div id="handoffObjects" class="ad-transfer-list"></div></label><label>Причина<textarea id="handoffReason" rows="2" required maxlength="1000">Передача заявок</textarea></label></form><div id="handoffPreview"></div>`,
       btn("handoffPreview", "Проверить", "check", "", "primary") +
         btn("handoffCreate", "Создать передачу", "transfer", "") +
         btn("closeDlg", "Отмена"),
@@ -1197,7 +1198,7 @@
       ["apps", "Заявки"],
       ["orders", "Заказы"],
       ["tasks", "Задачи"],
-      ["shifts", "Смены"],
+      ...(shiftsEnabled ? [["shifts", "Смены"]] : []),
       ["transfers", "Передачи"],
       ["issues", "Обращения"],
       ["history", "История"],

@@ -71,7 +71,7 @@ async def main():
                 await page.goto("http://test/manager-v2", wait_until="networkidle")
                 await page.locator('[data-v230="profile"]').first.click()
                 await page.locator('[data-v230="p31Handoffs"]').click()
-                await page.locator("#v230Dialog").get_by_text("Передача смены").first.wait_for()
+                await page.locator("#v230Dialog").get_by_text("Передача заявок").first.wait_for()
                 await page.locator('[data-v230="p31HandoffCreate"]').click()
                 await page.locator("#workspaceHandoff").wait_for()
                 await page.locator('input[name="handoffObject"]').first.check()
