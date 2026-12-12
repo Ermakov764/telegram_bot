@@ -43,7 +43,7 @@ async def main():
         assert [b.text for b in buttons[:3]] == ['📂 Открыть файлы работы', '✅ Принять работу', '✏️ Отправить на доработку']
         assert all(order.review_delivery_token in b.callback_data for b in buttons[:3])
         assert 'проверить работу' in customer_app_list_label(app)
-        assert '🔴' in menu_kb.main_menu_for_user(1).keyboard[0][1].text
+        assert any(button.text == 'Мои заказы · проверить' for row in menu_kb.main_menu_for_user(1).keyboard for button in row)
         order.disputes.append({'status':'open'})
         assert 'открыт спор' in dialogue.customer_application_screen('app')
         assert not any(b.callback_data.startswith(('cust:acceptwork:', 'cust:revwork:')) for row in dialogue.customer_app_kb('app').inline_keyboard for b in row)

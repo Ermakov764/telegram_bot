@@ -23,13 +23,10 @@ def role_choice_kb() -> InlineKeyboardMarkup:
 
 def main_menu_kb(role: str, *, customer_unread: int = 0, customer_review_pending: bool = False, executor_offers: int = 0, executor_unread: int = 0, executor_paused: bool = False, admin_panel: bool = False) -> ReplyKeyboardMarkup:
     if role == "customer":
-        my_apps = "Мои заявки"
-        if customer_unread > 0:
-            my_apps = f"🔴 Мои заявки ({customer_unread})"
-        elif customer_review_pending:
-            my_apps = "🔴 Мои заявки"
         rows = [
-            [KeyboardButton(text="Новая заявка"), KeyboardButton(text=my_apps)],
+            [KeyboardButton(text="Новая заявка")],
+            [KeyboardButton(text="Мои заявки"), KeyboardButton(text="Мои заказы · проверить" if customer_review_pending else "Мои заказы")],
+            [KeyboardButton(text=f"Сообщения ({customer_unread})" if customer_unread else "Сообщения")],
             [KeyboardButton(text="Написать менеджеру")],
             [KeyboardButton(text="Сменить роль")],
         ]
@@ -101,14 +98,14 @@ def parts_count_kb() -> InlineKeyboardMarkup:
 
 def manager_chat_room_kb() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text="🏁 Выйти из диалога")]],
+        keyboard=[[KeyboardButton(text="Завершить переписку")]],
         resize_keyboard=True,
     )
 
 
 def customer_chat_room_kb() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text="🏁 Выйти из диалога")]],
+        keyboard=[[KeyboardButton(text="Завершить переписку")]],
         resize_keyboard=True,
     )
 
@@ -169,14 +166,14 @@ def customer_app_list_label(app) -> str:
     from bot.storage import store
 
     n = getattr(app, "customer_unread_manager", 0) or 0
-    badge = f" 🔴{n}" if n else ""
+    badge = f" · сообщений {n}" if n else ""
     order = store.order_for_application(app.id)
     ready = bool(order and order.status == "delivered" and not any(d.get("status") == "open" for d in order.disputes))
     wt = app.work_type_name or "Заявка"
     topic = (app.topic or "без темы")[:26]
     tail = "…" if len(app.topic or "") > 26 else ""
     number = f"{app.customer_number} · " if getattr(app, "customer_number", "") else ""
-    return f"{number}{wt}: {topic}{tail}{badge}{' · 🔔 проверить работу' if ready else ''}"
+    return f"{number}{wt}: {topic}{tail}{badge}{' · проверить работу' if ready else ''}"
 
 
 def customer_order_list_label(order) -> str:

@@ -13,7 +13,7 @@ from bot.storage import store
 
 log = logging.getLogger("reply_menu")
 
-_MENU_FALLBACK_TEXT = "·"
+_MENU_FALLBACK_TEXT = "Выберите действие в меню."
 _AFTER_CHAT_TEXT = "Диалог завершён."
 
 

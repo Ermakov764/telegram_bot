@@ -78,7 +78,10 @@ async def _send_text_to_customer_chat(
     reply_to_msg_id: str | None,
     out_msg_id: str,
 ) -> None:
-    body = f"👔 <b>Менеджер</b>\n{escape_html(text)}"
+    app = store.applications.get(application_id)
+    number = (app.customer_number or app.id[:8]) if app else application_id[:8]
+    title = escape_html(app.topic[:100]) if app else ""
+    body = f"<b>Сообщение по работе {escape_html(str(number))}</b>\n{title}\n\n{escape_html(text)}"
     rp = _reply_parameters(application_id, reply_to_msg_id)
     try:
         sent = await bot.send_message(

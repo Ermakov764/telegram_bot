@@ -59,13 +59,13 @@ def customer_open_kb(application_id: str) -> InlineKeyboardMarkup:
     p = application_id[:8]
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="📂 Открыть заявку", callback_data=f"cust:open:{p}")],
+            [InlineKeyboardButton(text="Открыть работу", callback_data=f"cust:open:{p}")],
             [
                 InlineKeyboardButton(
-                    text="📜 Переписка", callback_data=f"cust:hist:{p}:0"
+                    text=f"Ответить по {p}", callback_data=f"cust:chat:{p}"
                 ),
                 InlineKeyboardButton(
-                    text="📋 Мои заявки", callback_data="cust:list:active:0"
+                    text="Мои заявки", callback_data="cust:list:active:0"
                 ),
             ],
         ]
@@ -137,7 +137,8 @@ def _notify_body(
     else:
         title = _KIND_TITLE_ONE.get(kind, "Новое от менеджера")
     body = (
-        f"📬 <b>{title}</b>\n"
+        f"<b>Сообщение по работе · {escape_html(str(app.customer_number or app.id[:8]))}</b>\n"
+        f"{title}\n"
         f"Заявка <code>{app.id[:8]}</code>\n"
         f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:90])}\n"
     )

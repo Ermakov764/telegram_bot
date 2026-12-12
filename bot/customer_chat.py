@@ -11,11 +11,11 @@ from bot.formatting import escape_html, status_label
 def customer_chat_screen(application_id: str, app) -> str:
     thread = customer_chat_thread_block(application_id, preview_manager=True)
     return (
-        f"💬 <b>Диалог</b> · <code>{application_id[:8]}</code>\n"
+        f"<b>Переписка по работе {escape_html(str(app.customer_number or application_id[:8]))}</b>\n"
         f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:70])}\n"
         f"Статус: <b>{status_label(app.status)}</b>\n\n"
-        f"<i>Текст, файлы (📎) и фото — до 10 в альбоме. "
-        f"Без голосовых и кружков. «🏁 Выйти» — в карточку заявки.</i>\n\n"
+        "Сообщения и файлы ниже будут отправлены менеджеру этой работы.\n"
+        "Для выхода нажмите «Завершить переписку».\n\n"
         f"{thread}"
     )
 
@@ -23,7 +23,7 @@ def customer_chat_screen(application_id: str, app) -> str:
 def customer_chat_screen_compact(application_id: str, app) -> str:
     """Обновление карточки без повторения инструкций."""
     return (
-        f"💬 <b>Диалог</b> · <code>{application_id[:8]}</code>\n"
+        f"<b>Переписка по работе {escape_html(str(app.customer_number or application_id[:8]))}</b>\n"
         f"{escape_html(app.work_type_name)} — "
         f"{escape_html(app.topic[:50])}\n"
         f"Статус: <b>{status_label(app.status)}</b>\n"

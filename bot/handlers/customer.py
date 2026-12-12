@@ -4,7 +4,7 @@ from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CopyTextButton, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.config import settings
 from bot.customer_edit import customer_edit_menu_kb, customer_edit_menu_text
@@ -157,7 +157,7 @@ def _pick_application_kb(apps: list) -> InlineKeyboardMarkup:
 
 
 _CUSTOMER_CHAT_BLOCKED = frozenset(
-    {"Новая заявка", "Мои заявки", "Мои заказы", "Написать менеджеру", "Сменить роль"}
+    {"Новая заявка", "Мои заявки", "Мои заказы", "Мои заказы · проверить", "Написать менеджеру", "Сменить роль"}
 )
 
 _OTHER_ROLE_MENU = frozenset(
@@ -889,7 +889,7 @@ def _customer_main_menu_nav(text: str | None) -> bool:
         return False
     if text in _CUSTOMER_CHAT_BLOCKED:
         return True
-    return "Мои заявки" in text
+    return "Мои заявки" in text or text == "Сообщения" or text.startswith("Сообщения (")
 
 
 @router.message(F.func(lambda m: bool(m.text) and "Мои заявки" in m.text))
@@ -923,12 +923,17 @@ async def my_applications(message: Message, state: FSMContext) -> None:
     await consume_user_nav(message)
 
 
-@router.message(F.text == "Мои заказы")
+@router.message(F.text.in_({"Мои заказы", "Мои заказы · проверить"}))
 async def my_orders(message: Message, state: FSMContext) -> None:
     if not _require_customer(message):
         await message.answer("Доступно только заказчику.")
         return
     uid = message.from_user.id  # type: ignore[union-attr]
+    active = store.get_customer_active_dialog(uid)
+    if active:
+        await _leave_customer_chat(uid, active, state)
+        if message.bot:
+            await _customer_restore_main_menu_after_chat(message.bot, message.chat.id, uid, active)
     await _discard_new_application_draft_on_menu(message, state)
     if message.bot:
         from bot.customer_orders_list import send_customer_orders_list
@@ -939,16 +944,21 @@ async def my_orders(message: Message, state: FSMContext) -> None:
     await consume_user_nav(message)
 
 
-@router.message(F.text == "Сообщения от менеджера")
+@router.message(F.func(lambda m: bool(m.text) and (m.text in {"Сообщения", "Сообщения от менеджера"} or m.text.startswith("Сообщения ("))))
 async def manager_messages_redirect(message: Message, state: FSMContext) -> None:
     """Старый пункт меню — ведём в «Мои заявки»."""
     if not _require_customer(message):
         return
     uid = message.from_user.id  # type: ignore[union-attr]
+    active = store.get_customer_active_dialog(uid)
+    if active:
+        await _leave_customer_chat(uid, active, state)
+        if message.bot:
+            await _customer_restore_main_menu_after_chat(message.bot, message.chat.id, uid, active)
     await _discard_new_application_draft_on_menu(message, state)
     if message.bot:
         await _reply_apps_list(
-            message, uid, mode="active", from_menu=True
+            message, uid, mode="unread", from_menu=True
         )
     await consume_user_nav(message)
 
@@ -1532,6 +1542,9 @@ async def customer_chat_start(callback: CallbackQuery, state: FSMContext) -> Non
         return
     if callback.data.startswith("cust:chat:exit:"):
         return
+    if await state.get_state() == PaymentReceipt.waiting_file.state:
+        await callback.answer("Сначала отправьте чек или отмените его загрузку", show_alert=True)
+        return
     prefix = callback.data.split(":", 2)[2]
     app = store.find_by_id_prefix(prefix)
     if not app or app.customer_telegram_id != callback.from_user.id:
@@ -1595,30 +1608,29 @@ async def customer_pay_requisites(callback: CallbackQuery) -> None:
         await callback.answer("Не найдено", show_alert=True)
         return
     await callback.answer()
-    price_line = ""
-    if app.amount_due():
-        price_line = f"\n<b>К оплате:</b> {app.amount_due()} ₽"
-        if app.payment_stages:
-            price_line += f" · часть {app.current_stage + 1} из {len(app.payment_stages)}"
     req = app.customer_requisites()
+    number = app.customer_number or app.id[:8]
+    amount = app.amount_due()
+    stage = f"Этап {app.current_stage + 1} из {len(app.payment_stages)}\n" if app.payment_stages else ""
+    lines = [f"<b>Оплата · {escape_html(str(number))}</b>", escape_html(app.topic[:100]), stage]
+    rows = []
+    if amount:
+        lines.append(f"К оплате <code>{amount}</code> ₽")
+        rows.append([InlineKeyboardButton(text="Скопировать сумму", copy_text=CopyTextButton(text=str(amount)))])
     if req:
-        req_block = f"\n\n<b>Реквизиты:</b>\n{escape_html(req)}"
+        lines.append("\n<b>Реквизиты</b>\n" + "\n".join(f"<code>{escape_html(line)}</code>" for line in req.splitlines() if line.strip()))
+        if len(req) <= 256:
+            rows.append([InlineKeyboardButton(text="Скопировать реквизиты", copy_text=CopyTextButton(text=req))])
     else:
-        req_block = (
-            "\n\n<i>Реквизиты пока не выставлены — напишите менеджеру "
-            "или дождитесь обновления карточки.</i>"
-        )
-    payment_comment = app.manager_panel.get("payment_comment", "")
-    comment_block = f"\n\n{escape_html(payment_comment)}" if payment_comment else ""
-    await callback.message.answer(  # type: ignore[union-attr]
-        f"💳 <b>Оплата</b> · <code>{app.id[:8]}</code>\n"
-        f"{escape_html(app.topic[:60])}{price_line}{req_block}{comment_block}\n\n"
-        "После перевода приложите чек кнопкой "
-        "<b>✅ Я оплатил — приложить чек</b>.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="✅ Я оплатил — приложить чек", callback_data=f"cust:pay:ok:{app.id[:8]}")
-        ]]),
-    )
+        lines.append("Реквизиты ещё готовит менеджер.")
+    comment = app.manager_panel.get("payment_comment", "")
+    if comment:
+        lines.append(escape_html(comment))
+    lines.append("\nПосле перевода приложите чек скриншотом или документом. Менеджер проверит поступление денег.")
+    if app.status == "awaiting_payment" and not store.has_open_payment_verify(app.id):
+        rows.append([InlineKeyboardButton(text="Прикрепить чек", callback_data=f"cust:pay:ok:{app.id[:8]}")])
+    rows.append([InlineKeyboardButton(text="Назад к работе", callback_data=f"cust:open:{app.id[:8]}")])
+    await callback.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data.startswith("cust:pay:ok:"))
@@ -1636,6 +1648,10 @@ async def customer_pay_reported(callback: CallbackQuery, state: FSMContext) -> N
     if store.has_open_payment_verify(app.id):
         await callback.answer("Оплата уже на проверке", show_alert=True)
         return
+    current_data = await state.get_data()
+    if await state.get_state() == PaymentReceipt.waiting_file.state and current_data.get("payment_app_id") != app.id:
+        await callback.answer("Завершите загрузку чека текущей работы или нажмите «Отмена»", show_alert=True)
+        return
     await state.set_state(PaymentReceipt.waiting_file)
     await state.update_data(
         payment_app_id=app.id,
@@ -1646,7 +1662,7 @@ async def customer_pay_reported(callback: CallbackQuery, state: FSMContext) -> N
     msg = callback.message
     if msg and msg.bot:
         shown_unread_preview = bool(
-            msg.text and "🆕 Новое сообщение" in msg.text
+            msg.text and "Новое сообщение" in msg.text
         )
         await dismiss_customer_notify(
             msg.bot,
@@ -1663,8 +1679,10 @@ async def customer_pay_reported(callback: CallbackQuery, state: FSMContext) -> N
             ]
         ]
     )
-    await callback.message.answer(  # type: ignore[union-attr]
-        "🧾 <b>Подтверждение оплаты</b>\n\n"
+    await callback.message.edit_text(  # type: ignore[union-attr]
+        f"<b>Чек оплаты · {escape_html(str(app.customer_number or app.id[:8]))}</b>\n"
+        f"{escape_html(app.topic[:100])}\n"
+        f"Платёж {app.current_stage + 1} · <code>{app.amount_due()}</code> ₽\n\n"
         "Отправьте <b>один скриншот</b> или <b>документ</b> "
         "с чеком. Без файла оплата не будет передана менеджеру.",
         reply_markup=cancel_kb,
@@ -1858,7 +1876,7 @@ async def write_manager_send(message: Message, state: FSMContext) -> None:
     )
 
 
-@router.message(F.text == "🏁 Выйти из диалога")
+@router.message(F.text.in_({"🏁 Выйти из диалога", "Завершить переписку"}))
 async def customer_chat_exit(message: Message, state: FSMContext) -> None:
     uid = message.from_user.id  # type: ignore[union-attr]
     if store.get_role(uid) != "customer":
@@ -2038,6 +2056,16 @@ async def _dispatch_customer_chat(
         return
     data = await state.get_data()
     app_id = resolve_customer_dialog_app_id(uid, data.get("application_id"))
+    reply = message.reply_to_message
+    if reply and reply.from_user and reply.from_user.is_bot:
+        matched = next((row for row in store.manager_inbox
+                        if row.get("customer_telegram_message_id") == reply.message_id
+                        and row.get("customer_telegram_id") == uid), None)
+        if matched:
+            candidate = store.applications.get(matched.get("application_id"))
+            if candidate and candidate.customer_telegram_id == uid:
+                app_id = candidate.id
+
     if not app_id:
         apps = store.active_customer_applications(uid)
         if len(apps) > 1:
@@ -2167,7 +2195,7 @@ async def customer_chat_recover_files(message: Message, state: FSMContext) -> No
     ~F.text.in_(_OTHER_ROLE_MENU),
     ~F.func(lambda m: bool(m.text) and "Мои заявки" in m.text),
     ~F.text.startswith("/"),
-    F.text != "🏁 Выйти из диалога",
+    ~F.text.in_({"🏁 Выйти из диалога", "Завершить переписку"}),
     F.func(
         lambda m: store.get_role(m.from_user.id)  # type: ignore[union-attr]
         not in ("manager", "executor")

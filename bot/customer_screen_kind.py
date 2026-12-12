@@ -7,7 +7,8 @@ def message_is_customer_apps_list(text: str | None) -> bool:
     if not text:
         return False
     return (
-        "Активные заявки" in text
+        text.startswith("Сообщения")
+        or "Активные заявки" in text
         or "Закрытые заказы" in text
         or "Закрытые заявки" in text
         or "Нет заявок в закрытых." in text
@@ -19,19 +20,19 @@ def message_is_customer_apps_list(text: str | None) -> bool:
 def message_is_customer_history(text: str | None) -> bool:
     if not text:
         return False
-    return text.startswith("📜") and "Переписка" in text
+    return (text.startswith("📜") and "Переписка" in text) or text.startswith("Переписка")
 
 
 def message_is_customer_application_card(text: str | None) -> bool:
     if not text:
         return False
-    return text.startswith("📋")
+    return text.startswith(("📋", "Работа "))
 
 
 def message_is_customer_chat_panel(text: str | None) -> bool:
     if not text:
         return False
-    return text.startswith("💬") and "Диалог" in text
+    return (text.startswith("💬") and "Диалог" in text) or text.startswith("Переписка по работе")
 
 
 def message_is_customer_edit_menu(text: str | None) -> bool:
@@ -43,7 +44,7 @@ def message_is_customer_edit_menu(text: str | None) -> bool:
 def message_is_customer_notify(text: str | None) -> bool:
     if not text:
         return False
-    return "📬" in text and "Заявка" in text
+    return ("📬" in text and "Заявка" in text) or text.startswith("Сообщение по работе")
 
 
 def message_is_customer_pick_app(text: str | None) -> bool:

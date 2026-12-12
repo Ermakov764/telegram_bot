@@ -96,8 +96,16 @@ async def refresh_customer_chat_panel(
 
 
 async def _send_chat_room_hint(target: Message, uid: int, application_id: str) -> int:
+    old_mid = store.get_customer_chat_hint(uid, application_id)
+    if old_mid:
+        try:
+            await target.bot.delete_message(chat_id=target.chat.id, message_id=old_mid)
+        except TelegramBadRequest:
+            pass
+    app = store.applications.get(application_id)
+    number = app.customer_number if app else application_id[:8]
     hint = await target.answer(
-        "Текст и файлы отправляйте сообщениями ниже.",
+        f"Вы отвечаете по работе {number}. Отправьте текст или файл.",
         reply_markup=customer_chat_room_kb(),
     )
     store.set_customer_chat_hint(uid, application_id, hint.message_id)

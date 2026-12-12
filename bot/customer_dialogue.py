@@ -76,7 +76,7 @@ def _format_message_block(
     if newest_on_screen:
         return (
             "<blockquote>"
-            f"<b>🆕 Новое сообщение</b>\n{quote}{head}\n{body}"
+            f"<b>Новое сообщение</b>\n{quote}{head}\n{body}"
             "</blockquote>"
         )
     if quote_preview:
@@ -92,7 +92,7 @@ def conversation_stats(application_id: str) -> tuple[int, dict | None]:
 
 
 HISTORY_HINT = (
-    "<i>Кнопка «📜 Переписка» — листать по 3 сообщения, сначала свежие.</i>"
+    "<i>Кнопка «Переписка» — листать по 3 сообщения, сначала свежие.</i>"
 )
 
 
@@ -107,7 +107,7 @@ def customer_thread_summary(application_id: str) -> str:
     if len(raw) > 70:
         tail += "…"
     return (
-        f"💬 Сообщений: <b>{total}</b>\n"
+        f"Сообщений: <b>{total}</b>\n"
         f"Последнее — <b>{who}</b>: <i>{tail}</i>\n"
         f"{HISTORY_HINT}"
     )
@@ -125,7 +125,7 @@ def customer_card_thread_block(
         last_mgr = _latest_manager_row(application_id)
         if last_mgr:
             return (
-                f"💬 Сообщений: <b>{total}</b>\n"
+                f"Сообщений: <b>{total}</b>\n"
                 f"<i>Ниже — последнее от менеджера.</i>\n"
                 f"{_format_message_block(last_mgr, quote_preview=True)}\n"
                 f"{HISTORY_HINT}"
@@ -133,7 +133,7 @@ def customer_card_thread_block(
     if not last:
         return customer_thread_summary(application_id)
     return (
-        f"💬 Сообщений: <b>{total}</b>\n"
+        f"Сообщений: <b>{total}</b>\n"
         f"<i>Ниже — последнее в переписке.</i>\n"
         f"{_format_message_block(last, quote_preview=True)}\n"
         f"{HISTORY_HINT}"
@@ -151,14 +151,14 @@ def customer_chat_thread_block(
     last_mgr = _latest_manager_row(application_id)
     if last_mgr:
         return (
-            f"💬 Сообщений: <b>{total}</b>\n"
+            f"Сообщений: <b>{total}</b>\n"
             f"<i>Ниже — последнее от менеджера.</i>\n"
             f"{_format_message_block(last_mgr, newest_on_screen=True)}\n"
             f"{HISTORY_HINT}"
         )
     if last:
         return (
-            f"💬 Сообщений: <b>{total}</b>\n"
+            f"Сообщений: <b>{total}</b>\n"
             f"<i>Ниже — последнее в переписке.</i>\n"
             f"{_format_message_block(last, quote_preview=True)}\n"
             f"{HISTORY_HINT}"
@@ -187,11 +187,11 @@ def customer_application_screen(
     unread_line = ""
     if app.customer_unread_manager and not just_opened:
         unread_line = (
-            f"🔴 Непрочитанных от менеджера: <b>{app.customer_unread_manager}</b>\n"
+            f"Непрочитанных от менеджера: <b>{app.customer_unread_manager}</b>\n"
         )
     if preview_new_from_manager and just_opened and unread_shown > 0:
         unread_line = (
-            f"🔴 Ещё непрочитанных от менеджера: "
+            f"Ещё непрочитанных от менеджера: "
             f"<b>{unread_shown}</b>\n"
         )
     hint = ""
@@ -219,7 +219,7 @@ def customer_application_screen(
         stage = app.payment_stages[app.current_stage]
         stage_line = f"Часть {app.current_stage + 1} из {len(app.payment_stages)}: {escape_html(stage['description'])} · {stage['amount_rub']} ₽\n"
     return (
-        f"📋 <b>{app.id[:8]}</b> · {escape_html(app.work_type_name or 'черновик')}\n"
+        f"<b>Работа {escape_html(str(app.customer_number or app.id[:8]))}</b> · {escape_html(app.work_type_name or 'черновик')}\n"
         f"{escape_html(app.topic[:90])}\n"
         f"Статус: <b>{shown_status}</b>\n"
         f"{stage_line}"
@@ -256,7 +256,7 @@ def history_page_text(
     app = store.applications.get(application_id)
     tag = application_id[:8]
     header = (
-        f"📜 <b>Переписка</b> · <code>{tag}</code>\n"
+        f"<b>Переписка</b> · <code>{tag}</code>\n"
         f"{escape_html((app.work_type_name if app else '')[:40])}\n"
         f"Лист <b>{page + 1}</b>/{pages} · всего {total} сообщ. · <i>сначала новые</i>\n"
         f"<code>━━━━━━━━━━━━</code>\n\n"
@@ -284,7 +284,7 @@ def customer_chat_panel_kb(application_id: str) -> InlineKeyboardMarkup:
     """В режиме «Диалог» — переписка и выход в карточку."""
     p = application_id[:8]
     total, _ = conversation_stats(application_id)
-    label = f"📜 Переписка ({total})" if total else "📜 Переписка"
+    label = f"Переписка ({total})" if total else "Переписка"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text=label, callback_data=f"cust:hist:{p}:0")],
@@ -322,7 +322,7 @@ def customer_history_kb(application_id: str, page: int, pages: int) -> InlineKey
         rows.append(nav)
     rows.append(
         [
-            InlineKeyboardButton(text="💬 Диалог", callback_data=f"cust:chat:{p}"),
+            InlineKeyboardButton(text="Написать менеджеру", callback_data=f"cust:chat:{p}"),
             InlineKeyboardButton(text="← К заявке", callback_data=f"cust:open:{p}"),
         ]
     )
@@ -378,7 +378,7 @@ def customer_order_kb(order_id: str) -> InlineKeyboardMarkup:
     p_app = order.application_id[:8]
     p_ord = order.id[:8]
     total, _ = conversation_stats(order.application_id)
-    hist_label = f"📜 Переписка ({total})" if total else "📜 Переписка"
+    hist_label = f"Переписка ({total})" if total else "Переписка"
     rows: list[list[InlineKeyboardButton]] = [
         [InlineKeyboardButton(text=hist_label, callback_data=f"cust:hist:{p_app}:0")],
     ]
@@ -392,7 +392,7 @@ def customer_order_kb(order_id: str) -> InlineKeyboardMarkup:
             0,
             [
                 InlineKeyboardButton(
-                    text="💬 Диалог с менеджером",
+                    text="Написать менеджеру",
                     callback_data=f"cust:chat:{p_app}",
                 )
             ],
@@ -419,7 +419,7 @@ def customer_app_kb(app_id: str) -> InlineKeyboardMarkup:
     p = app_id[:8]
     app = store.applications.get(app_id)
     total, _ = conversation_stats(app_id)
-    hist_label = f"📜 Переписка ({total})" if total else "📜 Переписка"
+    hist_label = f"Переписка ({total})" if total else "Переписка"
     rows: list[list[InlineKeyboardButton]] = []
     order = store.order_for_application(app_id) if app else None
     if order and order.status == "delivered" and not any(d.get("status") == "open" for d in order.disputes):
@@ -439,7 +439,7 @@ def customer_app_kb(app_id: str) -> InlineKeyboardMarkup:
             [
                 [
                     InlineKeyboardButton(
-                        text="💬 Диалог с менеджером", callback_data=f"cust:chat:{p}"
+                        text="Написать менеджеру", callback_data=f"cust:chat:{p}"
                     )
                 ],
                 [InlineKeyboardButton(text=hist_label, callback_data=f"cust:hist:{p}:0")],
@@ -465,12 +465,12 @@ def customer_app_kb(app_id: str) -> InlineKeyboardMarkup:
                 [
                     [
                         InlineKeyboardButton(
-                            text="💳 Реквизиты", callback_data=f"cust:pay:req:{p}"
+                            text="Реквизиты", callback_data=f"cust:pay:req:{p}"
                         )
                     ],
                     [
                         InlineKeyboardButton(
-                            text="✅ Я оплатил — приложить чек",
+                            text="Прикрепить чек",
                             callback_data=f"cust:pay:ok:{p}",
                         )
                     ],

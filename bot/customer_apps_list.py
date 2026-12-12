@@ -18,7 +18,8 @@ APPS_PER_PAGE = 10
 
 
 def _apps_for_mode(uid: int, mode: str) -> list:
-    _ = mode
+    if mode == "unread":
+        return store.customer_apps_with_unread(uid)
     return store.customer_apps_active(uid)
 
 
@@ -33,12 +34,14 @@ def _sorted_apps(apps: list) -> list:
 def customer_apps_list_text(uid: int, mode: str, page: int) -> tuple[str, int, int, int]:
     apps = _sorted_apps(_apps_for_mode(uid, mode))
     total = len(apps)
+    if not total and mode == "unread":
+        return "<b>Сообщения</b>\nВсе сообщения прочитаны.", 0, 1, 0
     if not total:
         return "<b>Активные заявки</b>\nНет активных. «Новая заявка».", 0, 1, 0
     pages = max(1, (total + APPS_PER_PAGE - 1) // APPS_PER_PAGE)
     page = max(0, min(page, pages - 1))
     lines = [
-        "<b>Активные заявки</b>",
+        "<b>Сообщения</b>" if mode == "unread" else "<b>Активные заявки</b>",
         "Переписка и оплата — внутри карточки заявки.",
         "<i>Завершённые работы — в «Мои заказы» → Закрытые.</i>",
     ]
@@ -47,7 +50,7 @@ def customer_apps_list_text(uid: int, mode: str, page: int) -> tuple[str, int, i
         if total_unread:
             n_apps = len(store.customer_apps_with_unread(uid))
             lines.append(
-                f"🔴 Непрочитанных: <b>{total_unread}</b> "
+                f"Непрочитанных: <b>{total_unread}</b> "
                 f"(в {n_apps} заявк{'ах' if n_apps > 1 else 'е'})"
             )
     lines.append(
@@ -70,7 +73,7 @@ def customer_apps_list_kb(
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
-                text="📦 Мои заказы",
+                text="Мои заказы",
                 callback_data="cust:olist:active:0",
             ),
         ],
@@ -88,14 +91,14 @@ def customer_apps_list_kb(
     if page > 0:
         nav.append(
             InlineKeyboardButton(
-                text="◀️ Назад",
+                text="Назад",
                 callback_data=f"cust:list:{mode}:{page - 1}",
             )
         )
     if page < pages - 1:
         nav.append(
             InlineKeyboardButton(
-                text="Вперёд ▶️",
+                text="Вперёд",
                 callback_data=f"cust:list:{mode}:{page + 1}",
             )
         )
@@ -308,7 +311,7 @@ def parse_list_callback(data: str) -> tuple[str, int] | None:
     mode = parts[2]
     if mode in ("archive", "closed"):
         return None
-    if mode != "active":
+    if mode not in ("active", "unread"):
         return None
     page = 0
     if len(parts) >= 4:

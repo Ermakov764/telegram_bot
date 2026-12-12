@@ -100,14 +100,14 @@ def customer_orders_list_kb(
     if page > 0:
         nav.append(
             InlineKeyboardButton(
-                text="◀️ Назад",
+                text="Назад",
                 callback_data=f"cust:olist:{mode}:{page - 1}",
             )
         )
     if page < pages - 1:
         nav.append(
             InlineKeyboardButton(
-                text="Вперёд ▶️",
+                text="Вперёд",
                 callback_data=f"cust:olist:{mode}:{page + 1}",
             )
         )
