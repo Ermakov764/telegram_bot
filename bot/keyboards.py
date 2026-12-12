@@ -105,8 +105,12 @@ def manager_chat_room_kb() -> ReplyKeyboardMarkup:
 
 def customer_chat_room_kb() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text="Завершить переписку")]],
+        keyboard=[
+            [KeyboardButton(text="История переписки")],
+            [KeyboardButton(text="Завершить переписку")],
+        ],
         resize_keyboard=True,
+        input_field_placeholder="Сообщение менеджеру по выбранной работе",
     )
 
 
@@ -238,17 +242,17 @@ def submit_success_kb(app_id: str) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="📂 Открыть заявку", callback_data=f"cust:open:{p}"
+                    text="Открыть заявку", callback_data=f"cust:open:{p}"
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text="💬 Чат с менеджером", callback_data=f"cust:chat:{p}"
+                    text="Написать менеджеру", callback_data=f"cust:chat:{p}"
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text="📋 Мои заявки", callback_data="cust:list:active:0"
+                    text="Мои заявки", callback_data="cust:list:active:0"
                 ),
             ],
         ]

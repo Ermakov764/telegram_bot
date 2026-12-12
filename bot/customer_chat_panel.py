@@ -95,23 +95,6 @@ async def refresh_customer_chat_panel(
     store.set_customer_chat_panel(uid, application_id, sent.message_id)
 
 
-async def _send_chat_room_hint(target: Message, uid: int, application_id: str) -> int:
-    old_mid = store.get_customer_chat_hint(uid, application_id)
-    if old_mid:
-        try:
-            await target.bot.delete_message(chat_id=target.chat.id, message_id=old_mid)
-        except TelegramBadRequest:
-            pass
-    app = store.applications.get(application_id)
-    number = app.customer_number if app else application_id[:8]
-    hint = await target.answer(
-        f"Вы отвечаете по работе {number}. Отправьте текст или файл.",
-        reply_markup=customer_chat_room_kb(),
-    )
-    store.set_customer_chat_hint(uid, application_id, hint.message_id)
-    return hint.message_id
-
-
 async def open_customer_chat_panel(
     target: Message,
     *,
@@ -119,62 +102,27 @@ async def open_customer_chat_panel(
     application_id: str,
     app,
 ) -> int | None:
-    text = render_customer_chat_panel(
-        application_id,
-        app,
-        flash=None,
-        compact=False,
+    """Один экран с клавиатурой ввода и контекстом выбранной работы."""
+    sent = await target.answer(
+        customer_chat_screen(application_id, app),
+        reply_markup=customer_chat_room_kb(),
     )
-    kb = customer_chat_panel_kb(application_id)
-    chat_id = target.chat.id
-    bot = target.bot
+    old_ids = {
+        store.pop_customer_chat_panel(uid, application_id),
+        store.pop_customer_chat_hint(uid, application_id),
+        store.pop_customer_nav_orphan(uid, application_id),
+    }
     if message_replaceable_nav_screen(target.text):
-        try:
-            await target.edit_text(text, reply_markup=kb)
-            store.set_customer_chat_panel(uid, application_id, target.message_id)
-            store.pop_customer_nav_orphan(uid, application_id)
-            await _send_chat_room_hint(target, uid, application_id)
-            return target.message_id
-        except TelegramBadRequest as exc:
-            if _edit_benign(exc):
-                store.set_customer_chat_panel(uid, application_id, target.message_id)
-                store.pop_customer_nav_orphan(uid, application_id)
-                await _send_chat_room_hint(target, uid, application_id)
-                return target.message_id
-            log.warning("panel replace on anchor failed: %s", exc.message)
+        old_ids.add(target.message_id)
+    store.set_customer_chat_panel(uid, application_id, sent.message_id)
+    if store.get_customer_apps_list_mid(uid) in old_ids:
+        store.clear_customer_apps_list_mid(uid)
+    for message_id in old_ids:
+        if message_id and message_id != sent.message_id:
             try:
-                await target.delete()
+                await target.bot.delete_message(
+                    chat_id=target.chat.id, message_id=message_id
+                )
             except TelegramBadRequest:
                 pass
-    old_mid = store.get_customer_chat_panel(uid, application_id)
-    if old_mid:
-        try:
-            await bot.edit_message_text(
-                text, chat_id=chat_id, message_id=old_mid, reply_markup=kb
-            )
-            store.set_customer_chat_panel(uid, application_id, old_mid)
-            if (
-                message_replaceable_nav_screen(target.text)
-                and target.message_id != old_mid
-            ):
-                store.set_customer_nav_orphan(
-                    uid, application_id, target.message_id
-                )
-            await _send_chat_room_hint(target, uid, application_id)
-            return old_mid
-        except TelegramBadRequest as exc:
-            if not _edit_benign(exc):
-                try:
-                    await bot.delete_message(chat_id=chat_id, message_id=old_mid)
-                except TelegramBadRequest:
-                    pass
-            store.clear_customer_chat_panel(uid, application_id)
-    sent = await target.answer(text, reply_markup=kb)
-    store.set_customer_chat_panel(uid, application_id, sent.message_id)
-    if (
-        message_replaceable_nav_screen(target.text)
-        and target.message_id != sent.message_id
-    ):
-        store.set_customer_nav_orphan(uid, application_id, target.message_id)
-    await _send_chat_room_hint(target, uid, application_id)
     return sent.message_id

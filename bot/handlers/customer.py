@@ -36,7 +36,6 @@ from bot.customer_screen_kind import (
     message_is_customer_pick_app,
     message_replaceable_nav_screen,
 )
-from bot.panel_coalesce import schedule_panel_coalesce
 from bot.customer_apps_list import (
     edit_customer_apps_list,
     message_is_customer_apps_list,
@@ -54,6 +53,7 @@ from bot.customer_dialogue import (
 )
 from bot.customer_history_view import (
     handle_history_callback,
+    send_or_edit_history,
     message_is_customer_history,
 )
 from bot.customer_limits import (
@@ -214,6 +214,7 @@ async def _enter_customer_chat(
 ) -> None:
     if target.bot:
         await dismiss_customer_notify(target.bot, target.chat.id, app.id)
+    previous_app_id = store.get_customer_active_dialog(uid)
     store.set_customer_active_dialog(uid, app.id)
     await state.set_state(CustomerChatRoom.active)
     panel_mid = await open_customer_chat_panel(
@@ -222,6 +223,12 @@ async def _enter_customer_chat(
         application_id=app.id,
         app=app,
     )
+    if previous_app_id and previous_app_id != app.id:
+        previous_ids = [
+            store.pop_customer_chat_panel(uid, previous_app_id),
+            store.pop_customer_chat_hint(uid, previous_app_id),
+        ]
+        await delete_message_ids(target.bot, target.chat.id, [mid for mid in previous_ids if mid])
     await state.update_data(
         application_id=app.id,
         customer_id=uid,
@@ -802,7 +809,6 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
 
     await commit_and_forward_draft_files(callback.bot, app)
-    mats = draft_attachments_summary(app)
     n_att = len(app.draft_attachments)
     limit = settings.application_max_draft_attachments
     att_line = ""
@@ -815,14 +821,10 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
 
             att_line += f"<i>{EXTRA_FILES_ROUTE}</i>\n"
     success_text = (
-        f"✅ <b>Заявка отправлена</b>\n"
-        f"<code>{app.id[:8]}</code> · {escape_html(app.work_type_name)}\n"
-        f"{escape_html(app.topic[:80])}\n\n"
-        f"Статус: <b>{status_label(app.status)}</b> · {mats}\n"
-        f"{att_line}\n"
-        f"Менеджер согласует цену и напишет <b>уведомлением</b> "
-        f"(переписка — в «Мои заявки», не в общей ленте).\n"
-        f"<i>Обычно ответ в рабочие часы.</i>"
+        f"<b>Заявка {escape_html(str(app.customer_number or app.id[:8]))} отправлена</b>\n"
+        f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:80])}\n\n"
+        f"{att_line}"
+        "Менеджер рассмотрит материалы и согласует с вами стоимость. Ответ придёт в этот бот."
     )
     await callback.bot.send_message(
         chat_id,
@@ -1876,6 +1878,27 @@ async def write_manager_send(message: Message, state: FSMContext) -> None:
     )
 
 
+@router.message(F.text == "История переписки")
+async def customer_chat_history(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id
+    if store.get_role(uid) != "customer":
+        return
+    app_id = store.get_customer_active_dialog(uid)
+    app = store.applications.get(app_id)
+    if not app or app.customer_telegram_id != uid:
+        await consume_user_nav(message)
+        return
+    await consume_user_nav(message)
+    panel_mid = store.pop_customer_chat_panel(uid, app.id)
+    if panel_mid:
+        await delete_message_ids(message.bot, message.chat.id, [panel_mid])
+    await _leave_customer_chat(uid, app.id, state)
+    await _customer_restore_main_menu_after_chat(
+        message.bot, message.chat.id, uid, app.id
+    )
+    await send_or_edit_history(message, app.id, 0)
+
+
 @router.message(F.text.in_({"🏁 Выйти из диалога", "Завершить переписку"}))
 async def customer_chat_exit(message: Message, state: FSMContext) -> None:
     uid = message.from_user.id  # type: ignore[union-attr]
@@ -2028,15 +2051,13 @@ async def _deliver_customer_chat_messages(
             bot_reply = await anchor.answer(reply)
             if state:
                 await chat_track_msg(state, bot_reply)
-        else:
-            schedule_panel_coalesce(
-                anchor,
-                uid=uid,
-                application_id=app_id,
-                sent=sent,
-                skipped=skipped,
-                album_trim=album_trim,
-            )
+        elif skipped or album_trim:
+            notice = last_fail or f"Часть вложений не отправлена. Пропущено {skipped}."
+            if album_trim:
+                notice += f"\n{album_trim}"
+            bot_reply = await anchor.answer(notice)
+            if state:
+                await chat_track_msg(state, bot_reply)
     elif sent == 0:
         await anchor.answer(
             "Текст, документ (📎) или фото. Для альбома подождите ~1 с."
