@@ -8,6 +8,9 @@
   const ux29ListKey = () =>
     [page, filter, ux29Stages[page] || "all", search, boardSort, JSON.stringify(window.ManagerWorkspaceQuery?.(page) || {})].join("|");
   let ux29ListRequest = 0;
+  let ux29ServerListReq = 0;
+  let ux29DesktopBoardReq = 0;
+  const ux29BoardJobs = new Map();
 
   function ux29MergeRows(list) {
     for (const r of list) {
@@ -59,12 +62,17 @@
     const limit = 12;
     let offset = ux29Offsets[key] || 0;
 
+    // A list response that was requested before this board must not repaint it.
+    ux29ServerListReq += 1;
+    ux29DesktopBoardReq += 1;
+    ux29BoardJobs.clear();
+    const reqId = ++ux29ListRequest;
+
     if (
       typeof serverConnected !== "undefined" &&
       serverConnected &&
       window.ManagerAPI?.listRequests
     ) {
-      const reqId = ++ux29ListRequest;
       $("list").innerHTML =
         '<div class="lane-empty"><span class="spin227" aria-hidden="true"></span> Загрузка списка…</div>';
       try {
@@ -78,7 +86,12 @@
           limit,
           board: true,
         });
-        if (reqId !== ux29ListRequest) return;
+        if (
+          reqId !== ux29ListRequest ||
+          !isBoard() ||
+          !ux29Compact.matches
+        )
+          return;
         ux29MergeRows(data.rows || []);
         const total = data.total ?? data.rows?.length ?? 0;
         offset = Math.min(offset, Math.max(0, total - 1));
@@ -98,10 +111,16 @@
         );
         return;
       } catch {
-        if (reqId !== ux29ListRequest) return;
+        if (
+          reqId !== ux29ListRequest ||
+          !isBoard() ||
+          !ux29Compact.matches
+        )
+          return;
       }
     }
 
+    if (!isBoard() || !ux29Compact.matches) return;
     const a = visible().filter(scopeRow);
     const codes = [...new Set(boardStages().flatMap((s) => s.statuses))];
     let list = a.filter((r) => chosen === "all" || r.status === chosen);
@@ -158,9 +177,12 @@
     return `<div class="list-pager"><button class="secondary" data-list-offset="${Math.max(0, offset - limit)}" ${offset === 0 ? "disabled" : ""}>‹</button><small>${offset + 1}–${Math.min(offset + limit, total)} из ${total}</small><button class="secondary" data-list-offset="${offset + limit}" ${offset + limit >= total ? "disabled" : ""}>›</button></div>`;
   }
 
-  let ux29ServerListReq = 0;
   async function ux29RefreshServerList() {
     if (!ux29UseServerList()) return;
+    // Switching to the board must cancel any in-flight board-free list paint.
+    ux29DesktopBoardReq += 1;
+    ux29ListRequest += 1;
+    ux29BoardJobs.clear();
     const reqId = ++ux29ServerListReq;
     const limit = 30;
     const board = page !== "tasks";
@@ -176,7 +198,7 @@
         limit,
         board,
       });
-      if (reqId !== ux29ServerListReq) return;
+      if (reqId !== ux29ServerListReq || !ux29UseServerList()) return;
       ux29MergeRows(data.rows || []);
       const list = data.rows || [];
       const total = data.total ?? list.length;
@@ -189,16 +211,17 @@
           ux29ServerPager(total, data.offset ?? listOffset, limit),
         );
     } catch {
-      if (reqId !== ux29ServerListReq) return;
+      if (reqId !== ux29ServerListReq || !ux29UseServerList()) return;
       $("list").innerHTML =
         '<div class="empty">Не удалось загрузить список. Обновите снимок.</div>';
     }
   }
 
-  let ux29DesktopBoardReq = 0;
   async function ux29DesktopBoard() {
     if (!ux29ServerReady()) return ux29OldBoard();
-    const reqId = ++ux29DesktopBoardReq;
+    // Switching to the board must cancel any in-flight list paint.
+    ux29ServerListReq += 1;
+    ux29ListRequest += 1;
     if (page === "tasks") {
       $("filters").innerHTML = [
         ["all", "Все"],
@@ -230,27 +253,91 @@
         ss[0]?.id;
     const f = stageFocus[page];
     const lim = boardPageSize();
+    const laneState = ss
+      .map((x) => `${x.id}:${laneOffsets[page + "|" + x.id] || 0}`)
+      .join(",");
+    const boardKey = [ux29ListKey(), ss.map((x) => x.id).join(","), lim, laneState].join("|");
+    // Several render passes can run in the same tick (snapshot, route and
+    // workspace updates). They must share one board response, not multiply
+    // the same request over a slow tunnel.
+    let boardJob = ux29BoardJobs.get(boardKey);
+    if (boardJob) {
+      await boardJob.catch(() => null);
+      return;
+    }
     $("list").innerHTML =
       '<div class="lane-empty"><span class="spin227" aria-hidden="true"></span> Загрузка доски…</div>';
-    try {
-      const lanes = await Promise.all(
-        ss.map(async (x) => {
-          const key = page + "|" + x.id;
-          const offset = laneOffsets[key] || 0;
-          const data = await window.ManagerAPI.listRequests({
-            panel: page,
-            filter,
-            search,
-            statuses: x.statuses.join(","),
-            sort: boardSort || "priority",
-            offset,
-            limit: lim,
-            board: true,
-          });
-          return { x, data, key, offset, lim };
-        }),
+    const reqId = ++ux29DesktopBoardReq;
+    const fetchLane = async (x) => {
+      const key = page + "|" + x.id;
+      const offset = laneOffsets[key] || 0;
+      const data = await window.ManagerAPI.listRequests({
+        panel: page,
+        filter,
+        search,
+        statuses: x.statuses.join(","),
+        sort: boardSort || "priority",
+        offset,
+        limit: lim,
+        board: true,
+      });
+      return { x, data, key, offset, lim };
+    };
+    const fetchLanes = () => Promise.all(ss.map(fetchLane));
+    boardJob = (async () => {
+      // Most boards have at most 50 cards in total. Fetch all visible stages
+      // in one request instead of eight requests over a high-latency tunnel.
+      // Paged lanes and larger boards keep the exact per-stage requests.
+      const hasPagedLane = ss.some(
+        (x) => (laneOffsets[page + "|" + x.id] || 0) > 0,
       );
-      if (reqId !== ux29DesktopBoardReq) return;
+      let lanes = null;
+      if (!hasPagedLane) {
+        const combined = await window.ManagerAPI.listRequests({
+          panel: page,
+          filter,
+          search,
+          statuses: [...new Set(ss.flatMap((x) => x.statuses))].join(","),
+          sort: boardSort || "priority",
+          offset: 0,
+          limit: 50,
+          board: true,
+        });
+        if ((combined.total ?? 0) <= 50) {
+          lanes = ss.map((x) => {
+            const items = (combined.rows || []).filter((r) =>
+              x.statuses.includes(r.status),
+            );
+            const total = x.statuses.reduce(
+              (n, status) => n + (combined.statusCounts?.[status] || 0),
+              0,
+            );
+            const key = page + "|" + x.id;
+            return {
+              x,
+              data: { ...combined, rows: items, total: total || items.length },
+              key,
+              offset: 0,
+              lim,
+            };
+          });
+        }
+      }
+      return lanes || fetchLanes();
+    })();
+    ux29BoardJobs.set(boardKey, boardJob);
+    const clearBoardJob = () => {
+      if (ux29BoardJobs.get(boardKey) === boardJob) ux29BoardJobs.delete(boardKey);
+    };
+    void boardJob.then(clearBoardJob, clearBoardJob);
+    try {
+      const lanes = await boardJob;
+      if (
+        reqId !== ux29DesktopBoardReq ||
+        !isBoard() ||
+        ux29Compact.matches
+      )
+        return;
       const merged = [];
       for (const lane of lanes) ux29MergeRows(lane.data.rows || []);
       for (const lane of lanes) merged.push(...(lane.data.rows || []));
@@ -334,7 +421,12 @@
               e.dataTransfer.setData("text/plain", c.dataset.dragRow)),
         );
     } catch {
-      if (reqId !== ux29DesktopBoardReq) return;
+      if (
+        reqId !== ux29DesktopBoardReq ||
+        !isBoard() ||
+        ux29Compact.matches
+      )
+        return;
       ux29OldBoard();
     }
   }

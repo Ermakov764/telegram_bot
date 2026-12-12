@@ -5097,7 +5097,7 @@ dialog::backdrop {
 .manager-action-dialog label, .manager-action-dialog textarea, .manager-action-dialog input { display:block; width:100%; margin:12px 0; }
 .demo226, [data-live-settings], [data-live-step], [data-live-run] { display:none !important; }
 .server-integrated .demo226, .server-integrated [data-live-settings], .server-integrated [data-live-step], .server-integrated [data-live-run] { display:none !important; }
-body.server-offline .shell { pointer-events:none; opacity:0.45; filter:grayscale(0.2); }
+body.server-offline .shell { opacity:0.65; filter:grayscale(0.1); }
 body.server-offline .integration-banner, body.server-offline .foot button#reloadSnapshot { pointer-events:auto; }
 body.server-offline .shell .foot { pointer-events:auto; opacity:1; filter:none; }
 .manager-sheet-preview { overflow:auto; max-width:100%; }

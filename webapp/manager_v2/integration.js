@@ -99,8 +99,9 @@ function finishChatRender(row, role, { atEnd, scrollTop }) {
 let commandApplyGeneration = 0;
 let chatRenderContext = null;
 function invalidatePendingSnapshots() {
-  commandApplyGeneration += 1;
-  serverApi.bumpHttpGeneration?.();
+  // Navigation must not invalidate unrelated HTTP requests. A stale list/board
+  // response is discarded by its own request token in navigation.js, while
+  // connection polls, chat syncs and commands must be allowed to finish.
   chatSyncJobs.clear();
 }
 function chatOverlayActive() {
@@ -260,6 +261,58 @@ function setConnection(message, error = false) {
   banner.classList.toggle("error", error);
   banner.hidden = !message;
   $("connectionStatus").textContent = error ? "Нет связи с сервером" : "Сервер подключён";
+}
+
+let connectInFlight = null;
+let healthProbeInFlight = null;
+
+function setServerOnline() {
+  serverConnected = true;
+  document.body.classList.remove("server-offline");
+  setConnection("");
+}
+
+function setServerOffline(message) {
+  serverConnected = false;
+  document.body.classList.add("server-offline");
+  setConnection(message || "Связь прервана. Повторное подключение…", true);
+}
+
+async function probeServerReachable(timeoutMs = 5000) {
+  if (healthProbeInFlight) return healthProbeInFlight;
+  healthProbeInFlight = (async () => {
+    try {
+      await Promise.race([
+        serverApi.request("/api/health"),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("health timeout")), timeoutMs)),
+      ]);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      healthProbeInFlight = null;
+    }
+  })();
+  return healthProbeInFlight;
+}
+
+async function ensureServerConnection(timeoutMs = 15000) {
+  if (serverConnected) return true;
+  const job = connectInFlight || connectManagerFrontend({ background: true });
+  if (!job) return serverConnected;
+  const result = await Promise.race([
+    Promise.resolve(job).catch(() => false),
+    new Promise((resolve) => setTimeout(() => resolve(false), timeoutMs)),
+  ]);
+  return Boolean(result && serverConnected);
+}
+
+async function waitForRequestIdle(timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  while (requestBusy && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return !requestBusy;
 }
 
 function replaceValues(target, values = {}) {
@@ -469,7 +522,7 @@ renderCapacityDialog = function () {
   $("capacityBody").innerHTML = `<p>Готовы принимать предложения <b>${capacity.ready}</b></p><p>Приостановили приём <b>${capacity.paused}</b></p>`;
 };
 
-async function waitForTelegramInitData(maxMs = 4000) {
+async function waitForTelegramInitData(maxMs = 1200) {
   const deadline = Date.now() + maxMs;
   while (Date.now() < deadline) {
     if (serverApi.initData?.()) return true;
@@ -498,43 +551,60 @@ async function mergeLiveChatUpdates(snapshot) {
 }
 
 async function connectManagerFrontend({ background = false } = {}) {
-  if (requestBusy) return;
-  try {
-    if (!serverApi.initData?.()) await waitForTelegramInitData();
-    if (!serverApi.initData?.() && !document.querySelector('meta[name="dev-manager-id"]')?.content) {
-      throw Object.assign(new Error("Telegram не передал данные входа. Закройте окно и нажмите «📱 Открыть панель» под сообщением бота (не ссылку в браузере и не закладку)."), { status: 401 });
-    }
-    const snapshot = await serverApi.bootstrap(true);
-    serverConnected = true;
-    document.body.classList.remove("server-offline");
-    setConnection("");
-    if (background && tab === "chat" && selected && snapshot.rows.some(row => row.id === selected)) {
-      await mergeLiveChatUpdates(snapshot);
-    } else if (background && (document.querySelector("dialog[open]") || isBoard())) {
-      const changed = JSON.stringify(snapshot.rows.map(row => [row.id, row.version, row.unread])) !== JSON.stringify(rows.map(row => [row.id, row.version, row.unread]));
-      if (changed) {
-        if (!pendingSnapshot || (snapshot.sequence || 0) >= (pendingSnapshot.sequence || 0)) pendingSnapshot = snapshot;
-        $("liveBoard").hidden = false;
-        $("liveBoardText").textContent = "Есть обновления";
+  if (requestBusy) return false;
+  if (connectInFlight) return connectInFlight;
+  const job = (async () => {
+    try {
+      const devManagerId = document.querySelector('meta[name="dev-manager-id"]')?.content;
+      if (!serverApi.initData?.() && !devManagerId) await waitForTelegramInitData();
+      if (!serverApi.initData?.() && !devManagerId) {
+        throw Object.assign(new Error("Telegram не передал данные входа. Закройте окно и нажмите «📱 Открыть панель» под сообщением бота (не ссылку в браузере и не закладку)."), { status: 401 });
       }
-      if (selected && !snapshot.rows.some(row => row.id === selected)) applyServerSnapshot(snapshot);
-    } else applyServerSnapshot(snapshot);
-    void window.ManagerTemplates?.loadAllMessageTemplates?.();
-  } catch (error) {
-    serverConnected = false;
-    document.body.classList.add("server-offline");
-    const text = productionMode ? "Откройте панель из бота (📱 Панель). Прямой вход по ссылке без Telegram недоступен." : error.message;
-    setConnection(text, true);
-    finishBoot(text);
-    if ([401,403].includes(error.status)) {
-      rows = [];
-      try { render(); } catch { /* ignore */ }
+      const snapshot = await serverApi.bootstrap(true);
+      setServerOnline();
+      if (background && tab === "chat" && selected && snapshot.rows.some(row => row.id === selected)) {
+        await mergeLiveChatUpdates(snapshot);
+      } else if (background && (document.querySelector("dialog[open]") || isBoard())) {
+        const changed = JSON.stringify(snapshot.rows.map(row => [row.id, row.version, row.unread])) !== JSON.stringify(rows.map(row => [row.id, row.version, row.unread]));
+        if (changed) {
+          if (!pendingSnapshot || (snapshot.sequence || 0) >= (pendingSnapshot.sequence || 0)) pendingSnapshot = snapshot;
+          $("liveBoard").hidden = false;
+          $("liveBoardText").textContent = "Есть обновления";
+        }
+        if (selected && !snapshot.rows.some(row => row.id === selected)) applyServerSnapshot(snapshot);
+      } else applyServerSnapshot(snapshot);
+      void window.ManagerTemplates?.loadAllMessageTemplates?.();
+      return true;
+    } catch (error) {
+      // A superseded response says nothing about network health. Only a real
+      // transport/auth error should switch the panel into the offline state.
+      if (error?.stale) {
+        schedulePoll(1000);
+        return serverConnected;
+      }
+      const text = productionMode ? "Откройте панель из бота (📱 Панель). Прямой вход по ссылке без Telegram недоступен." : error.message;
+      setServerOffline(text);
+      finishBoot(text);
+      if ([401,403].includes(error.status)) {
+        rows = [];
+        try { render(); } catch { /* ignore */ }
+      }
+      return false;
     }
+  })();
+  connectInFlight = job;
+  try {
+    return await job;
+  } finally {
+    if (connectInFlight === job) connectInFlight = null;
   }
 }
 
 async function runServerCommand(row, command, payload = {}, after) {
-  if (!serverConnected || requestBusy || !row) return false;
+  if (!row) return false;
+  if (requestBusy && !(await waitForRequestIdle())) return false;
+  if (!serverConnected && !(await ensureServerConnection())) return false;
+  if (requestBusy) return false;
   const applyGeneration = commandApplyGeneration;
   const identity = JSON.stringify([row.id, command, payload]);
   const requestId = commandIds.get(identity) || crypto.randomUUID();
@@ -590,6 +660,7 @@ function refreshOpenDialogs() {
 
 async function uploadManagerFiles(row, files, category, comment = "") {
   if (requestBusy || !files.length) return [];
+  if (!serverConnected && !(await ensureServerConnection())) return [];
   const identity = JSON.stringify([row.id, category, comment, ...files.map(file => [file.name, file.size, file.lastModified])]);
   const requestId = uploadIds.get(identity) || crypto.randomUUID();
   uploadIds.set(identity, requestId);
@@ -729,7 +800,13 @@ renderChat = function (row) {
 };
 
 async function sendIntegratedChat(row) {
-  if (!row || requestBusy || !serverConnected) return false;
+  if (!row) return false;
+  if (requestBusy && !(await waitForRequestIdle())) return false;
+  if (!serverConnected && !(await ensureServerConnection())) {
+    toast("Нет связи с сервером. Проверьте интернет и повторите отправку.");
+    return false;
+  }
+  if (requestBusy && !(await waitForRequestIdle())) return false;
   const role = chatRole;
   const key = chatKey(row, role);
   const text = ($("message")?.value || "").trim();
@@ -1358,11 +1435,15 @@ window.addEventListener("submit", async event => {
   const form = event.target;
   if (!(form instanceof HTMLFormElement) || !SERVER_FORMS.has(form.id)) return;
   if (!serverConnected) {
-    if (document.body.classList.contains("server-required")) {
-      stopLocal(event);
-      toast(productionMode ? "Нужен вход через Telegram Mini App." : "Нет связи с сервером. Нажмите «Обновить» или откройте панель из бота.");
+    stopLocal(event);
+    if (!(await ensureServerConnection())) {
+      toast(
+        productionMode
+          ? "Нет связи с сервером. Проверьте интернет и откройте панель из бота ещё раз."
+          : "Нет связи с сервером. Нажмите «Обновить» или откройте панель из бота.",
+      );
+      return;
     }
-    return;
   }
   stopLocal(event);
   const row = get();
@@ -1437,6 +1518,10 @@ void connectManagerFrontend();
 let pollFailures = 0;
 let pollTimer = null;
 
+function pollBackoff() {
+  return Math.min(60000, 2000 * 2 ** Math.min(pollFailures, 4));
+}
+
 async function pollPanelFeed() {
   if (document.hidden) {
     schedulePoll(5000);
@@ -1444,16 +1529,16 @@ async function pollPanelFeed() {
   }
   try {
     if (!serverConnected) {
-      await connectManagerFrontend({ background: true });
-      pollFailures = 0;
-      schedulePoll(5000);
+      const connected = await connectManagerFrontend({ background: true });
+      pollFailures = connected ? 0 : pollFailures + 1;
+      schedulePoll(connected ? 5000 : pollBackoff());
       return;
     }
     const feed = await serverApi.events(appliedPanelSequence, panelEpoch);
     if (feed.epoch && feed.epoch !== panelEpoch) {
-      await connectManagerFrontend({ background: true });
-      pollFailures = 0;
-      schedulePoll(5000);
+      const connected = await connectManagerFrontend({ background: true });
+      pollFailures = connected ? 0 : pollFailures + 1;
+      schedulePoll(connected ? 5000 : pollBackoff());
       return;
     }
     if (feed.refresh) {
@@ -1470,12 +1555,22 @@ async function pollPanelFeed() {
     }
     pollFailures = 0;
     schedulePoll(5000);
-  } catch {
+  } catch (error) {
     pollFailures += 1;
-    serverConnected = false;
-    setConnection("Связь прервана. Повторное подключение…", true);
-    const wait = Math.min(60000, 5000 * 2 ** Math.min(pollFailures, 4));
-    schedulePoll(wait);
+    // A request superseded by navigation is not a connection failure.
+    if (error?.stale) {
+      schedulePoll(1000);
+      return;
+    }
+    // One failed events poll must not block the whole panel. If health is
+    // reachable, keep actions enabled and retry the feed in the background.
+    if (await probeServerReachable()) {
+      setConnection("Связь нестабильна. Повторное подключение…", false);
+      schedulePoll(pollBackoff());
+      return;
+    }
+    setServerOffline("Связь прервана. Повторное подключение…");
+    schedulePoll(pollBackoff());
   }
 }
 
