@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import asyncio
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -101,6 +103,7 @@ validate_production_settings()
 
 app = FastAPI(title="Manager WebApp API", docs_url=None, redoc_url=None)
 
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_allow_origins(),
@@ -310,7 +313,9 @@ async def webapp_http_middleware(request: Request, call_next):
     # Mini App entry pages must work inside client and tunnel wrapper frames.
     if p not in {"/", "/manager-v2", "/manager/chat", "/manager/staff-inbox", "/admin", "/owner", "/superuser", "/customer/payment"}:
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
-    if p == "/" or p.startswith(("/static", "/manager-static", "/api", "/materials")):
+    if p.startswith(("/manager-static/__bundle.css", "/manager-static/__bundle.js")):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif p == "/" or p.startswith(("/static", "/manager-static", "/api", "/materials")):
         response.headers["Cache-Control"] = "no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
     log_path = WEBAPP_DIR.parent.parent / "data" / "webapp_access.log"
@@ -2732,12 +2737,84 @@ async def embedded_manager_chat() -> HTMLResponse:
     return await manager_chat_index()
 
 
+_MANAGER_V2_CSS_TAG_RE = re.compile(
+    r'<link\s+rel="stylesheet"\s+href="/manager-static/([^"?]+)\?v=__BUILD__"\s*/?>'
+)
+_MANAGER_V2_JS_TAG_RE = re.compile(
+    r'<script\s+src="/manager-static/([^"?]+)\?v=__BUILD__"\s*>\s*</script>'
+)
+
+
+def _manager_v2_bundle_names(kind: str) -> tuple[str, ...]:
+    """Return the panel-v2 assets in the exact order used by index.html."""
+    directory = WEBAPP_DIR.parent / "manager_v2"
+    html = (directory / "index.html").read_text(encoding="utf-8")
+    pattern = _MANAGER_V2_CSS_TAG_RE if kind == "css" else _MANAGER_V2_JS_TAG_RE
+    return tuple(pattern.findall(html))
+
+
+def _manager_v2_bundle(kind: str) -> tuple[bytes, str]:
+    """Concatenate panel scripts/styles so a slow tunnel needs few requests.
+
+    The Mini App is often opened through a free SSH tunnel.  Eighteen separate
+    asset requests make the first render fragile: one stalled request leaves the
+    panel blank.  Concatenating preserves the original execution order and lets
+    GZipMiddleware compress a single response.
+    """
+    directory = WEBAPP_DIR.parent / "manager_v2"
+    chunks: list[str] = []
+    for name in _manager_v2_bundle_names(kind):
+        path = (directory / name).resolve()
+        if path.parent != directory.resolve() or not path.is_file():
+            continue
+        body = path.read_text(encoding="utf-8")
+        # A top-level semicolon is harmless in JS but starts an invalid CSS
+        # selector and swallows the first rule of the next file.
+        suffix = "\n;\n" if kind == "js" else "\n"
+        chunks.append(f"\n/* {name} */\n{body}{suffix}")
+    media_type = "text/css; charset=utf-8" if kind == "css" else "text/javascript; charset=utf-8"
+    return "".join(chunks).encode("utf-8"), media_type
+
+
+@app.get("/manager-static/__bundle.css", include_in_schema=False)
+@app.get("/manager-static/__bundle.js", include_in_schema=False)
+async def manager_v2_bundle(request: Request) -> Response:
+    kind = "css" if request.url.path.endswith(".css") else "js"
+    body, media_type = _manager_v2_bundle(kind)
+    return Response(
+        content=body,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
 @app.get("/")
 @app.get("/manager-v2")
 async def manager_index() -> HTMLResponse:
     directory = WEBAPP_DIR.parent / "manager_v2"
     html = (directory / "index.html").read_text(encoding="utf-8")
     build = max(int(path.stat().st_mtime) for path in directory.iterdir() if path.is_file())
+    css_names = _manager_v2_bundle_names("css")
+    js_names = _manager_v2_bundle_names("js")
+    if css_names:
+        html = _MANAGER_V2_CSS_TAG_RE.sub("", html)
+        html = html.replace(
+            "</head>",
+            '<link rel="stylesheet" href="/manager-static/__bundle.css?v=__BUILD__"></head>',
+            1,
+        )
+    if js_names:
+        html = _MANAGER_V2_JS_TAG_RE.sub("", html)
+        html = html.replace(
+            "</head>",
+            '<link rel="preload" as="script" href="/manager-static/__bundle.js?v=__BUILD__"></head>',
+            1,
+        )
+        html = html.replace(
+            "</body>",
+            '<script src="/manager-static/__bundle.js?v=__BUILD__"></script></body>',
+            1,
+        )
     html = html.replace("__BUILD__", str(build))
     if settings.webapp_dev_bypass and not settings.webapp_production and settings.manager_ids():
         mid = min(settings.manager_ids())
