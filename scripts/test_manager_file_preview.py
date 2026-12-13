@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import httpx
 
+from bot import bot_client
 import bot.storage as storage
 from bot.config import settings
 from bot.file_preview import build_preview, preview_capabilities
@@ -94,7 +95,7 @@ async def test_capabilities_api() -> None:
             catalog_id = next(iter(file_catalog(st, app)))
             image = BytesIO()
             Image.new("RGB", (50, 30), "blue").save(image, format="JPEG")
-            with patch.object(api, "_with_bot", new_callable=AsyncMock) as load:
+            with patch.object(bot_client, "with_bot", new_callable=AsyncMock) as load:
                 load.return_value = (image.getvalue(), "application/octet-stream", "file.jpg")
                 preview = await client.get(f"/api/manager/files/{catalog_id}/preview")
             assert preview.status_code == 200, preview.text

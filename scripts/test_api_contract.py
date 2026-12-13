@@ -38,7 +38,7 @@ def main() -> None:
         async def with_bot(operation):
             return await operation(object())
 
-        patches.enter_context(patch("bot.webapp_api._with_bot", with_bot))
+        patches.enter_context(patch("bot.bot_client.with_bot", with_bot))
         st = storage.MemoryStore()
         st.roles = {1: "customer", 2: "manager", 3: "executor"}
         storage.store = st
@@ -82,10 +82,13 @@ def main() -> None:
             headers=customer,
             json={"accepted": True},
         )
-        assert accepted.status_code == 200, accepted.text
+        assert accepted.status_code == 409, accepted.text
+        assert st.applications[app_id].status == "awaiting_payment"
+        assert not st.applications[app_id].quote_acceptance_required
 
         sent = client.post(f"/api/v1/payments/{app_id}:П1/send-requisites", headers=manager)
-        assert sent.status_code == 200, sent.text
+        assert sent.status_code == 409, sent.text
+        assert st.applications[app_id].payment_requisites == "СБП"
         receipt_init = client.post(
             f"/api/v1/payments/{app_id}:П1/receipts",
             headers=customer,

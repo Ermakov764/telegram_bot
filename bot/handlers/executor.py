@@ -191,7 +191,7 @@ async def offer_callback(callback: CallbackQuery) -> None:
 
 @router.message(F.text == "Мои выплаты", F.func(lambda m: _executor_id(m) is not None))
 async def my_payments(message: Message, state: FSMContext) -> None:
-    from bot.executor_payments_webapp import payments_keyboard
+    from bot.executor_payment_navigation import payments_keyboard
     await state.clear()
     from bot.executor_notify import active_executor_sessions
     active_executor_sessions.discard(message.from_user.id)
@@ -288,16 +288,16 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
     closed = order.status in store._TERMINAL_ORDER_STATUSES
     buttons = [[InlineKeyboardButton(text="📜 История переписки" if closed else "💬 Переписка с менеджером", callback_data=f"exec:hist:{order.id}:0" if closed else f"exec:chat:{order.id}")],
                [InlineKeyboardButton(text="📎 Материалы и файлы", callback_data=f"exec:materials:{order.id}")]]
-    from bot.executor_payments_webapp import payments_keyboard
+    from bot.executor_payment_navigation import payments_keyboard
     payments_kb = payments_keyboard()
     if payments_kb:
         buttons.extend(payments_kb.inline_keyboard)
     payouts = [p for p in store.executor_payouts if p.get("order_id") == order.id
                and p.get("executor_id", order.executor_telegram_id) == uid]
     if payouts:
-        from bot.executor_payments_webapp import payout_row
+        from bot.payout_view import payout_row
         for payout in payouts:
-            row = payout_row(payout, order)
+            row = payout_row(store, payout, order)
             label = row["stage_name"] or "Выплата"
             amount = format_compensation(row["amount"]) if row["amount"] is not None else "сумма уточняется"
             text += f"\n{escape_html(label)} · {amount} · {row['label']}"

@@ -52,7 +52,7 @@ def owned(app_id: str, uid: int):
 
 
 async def staff_user(request: Request) -> WebAppUser:
-    from bot.webapp_api import _init_data_from_request
+    from bot.webapp_auth import init_data_from_request as _init_data_from_request
     user = dev_admin_from_headers(dict(request.headers)) or dev_user_from_headers(dict(request.headers)) or parse_init_data(_init_data_from_request(request))
     if not user:
         raise HTTPException(401, "Откройте панель через Telegram")
@@ -299,7 +299,7 @@ async def staff_reply(uid: int, text: str = Form(""), order: str = Form(""), key
 
 @router.get("/files/{file_id}")
 async def download_file(file_id: str, request: Request):
-    from bot.webapp_api import _init_data_from_request
+    from bot.webapp_auth import init_data_from_request as _init_data_from_request
     user = dev_admin_from_headers(dict(request.headers)) or dev_user_from_headers(dict(request.headers)) or parse_init_data(_init_data_from_request(request))
     if not user:
         raise HTTPException(401, "Откройте панель через Telegram")

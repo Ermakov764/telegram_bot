@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from bot import bot_client
 import bot.storage as storage
 import bot.handlers.executor as executor
 import bot.webapp_api as api
@@ -67,7 +68,7 @@ async def main():
         assert not st.executor_unread_messages(3,'order')
         await retry_work_notifications(bot,data_store=st); assert bot.sent[-1][0]==3
         async def with_bot(fn): return await fn(bot)
-        api._with_bot=with_bot
+        bot_client.with_bot=with_bot
         async def download(bot, fid): return b'data', 'application/pdf', fid+'.pdf'
         api.download_telegram_file=download
         import bot.catalog_file_bytes as catalog_file_bytes

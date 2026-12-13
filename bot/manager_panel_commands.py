@@ -217,7 +217,7 @@ async def flush_outbox(st, app, bot=None):
 
 
 async def _flush_outbox(st, app, bot=None):
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
     from bot.customer_payment_webapp import customer_quote_notify_kb
     for event in app.manager_panel.get("outbox", []):
         if not event.get("pending"):
@@ -344,7 +344,7 @@ async def message_send(st, app, user, payload):
     text = (payload.get("text") or "").strip()
     require(text and len(text) <= 4000, "Введите сообщение длиной до 4000 символов")
     reply_to = (payload.get("replyToMsgId") or "").strip() or None
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
     if role == "customer":
         if reply_to and not st.inbox_row_by_msg_id(app.id, reply_to):
             reply_to = None

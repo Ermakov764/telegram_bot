@@ -26,6 +26,9 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from bot.config import settings
+from bot.webapp_auth import init_data_from_request as _init_data_from_request
+from bot.webapp_dependencies import get_customer_webapp_user, get_webapp_user
+from bot.webapp_files import content_disposition_filename as _content_disposition_filename
 from bot.application_status import application_status_key, application_status_label
 from bot.formatting import order_status_label, status_label
 from bot.manager_chat import (
@@ -334,62 +337,6 @@ async def webapp_http_middleware(request: Request, call_next):
     return response
 
 
-def _init_data_from_request(request: Request) -> str | None:
-    from bot.config import settings
-
-    auth = (request.headers.get("Authorization") or "").strip()
-    if auth.lower().startswith("tma "):
-        raw = auth[4:].strip()
-        if raw:
-            return raw
-    header = request.headers.get("X-Telegram-Init-Data") or request.headers.get("x-telegram-init-data")
-    if header:
-        return header
-    if settings.webapp_production and request.query_params.get("tgWebAppData"):
-        return None
-    return request.query_params.get("tgWebAppData")
-
-
-async def get_customer_webapp_user(request: Request) -> WebAppUser:
-    dev = dev_customer_from_headers(dict(request.headers))
-    if dev:
-        return dev
-    init_data = _init_data_from_request(request)
-    if not init_data:
-        raise HTTPException(
-            status_code=401,
-            detail="Нет initData — закройте экран и откройте снова кнопкой «💳 Оплатить» в боте.",
-        )
-    user = parse_init_data(init_data)
-    if not user:
-        raise HTTPException(
-            status_code=401,
-            detail="initData не прошёл проверку — /start в боте и снова «Оплатить».",
-        )
-    if not is_customer(user.telegram_id):
-        raise HTTPException(status_code=403, detail="Доступ только для заказчика.")
-    return user
-
-
-async def get_webapp_user(request: Request) -> WebAppUser:
-    dev = dev_user_from_headers(dict(request.headers))
-    if dev:
-        return dev
-    init_data = _init_data_from_request(request)
-    if not init_data:
-        raise HTTPException(
-            status_code=401,
-            detail="Нет initData — закройте панель и откройте снова кнопкой «📱 Панель» в боте (не по ссылке ngrok в браузере).",
-        )
-    user = parse_init_data(init_data)
-    if not user:
-        raise HTTPException(
-            status_code=401,
-            detail="initData не прошёл проверку — /start в боте и снова «📱 Панель» (тот же аккаунт менеджера).",
-        )
-    if not is_manager(user.telegram_id):
-        raise HTTPException(status_code=403, detail="Доступ только для менеджера.")
-    return user
 
 
 def _user_for_file_download(request: Request, app_id: str, file_id: str) -> WebAppUser:
@@ -417,13 +364,6 @@ def _user_for_file_download(request: Request, app_id: str, file_id: str) -> WebA
     )
 
 
-def _content_disposition_filename(filename: str, *, inline: bool) -> str:
-    safe = filename.replace('"', "'").replace("\r", "").replace("\n", "").strip()
-    disp = "inline" if inline else "attachment"
-    ascii_name = safe.encode("ascii", "ignore").decode() or "download"
-    if ascii_name != safe:
-        return f"{disp}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(safe)}"
-    return f'{disp}; filename="{safe}"'
 
 
 def _browser_download_html(content_path: str, default_name: str) -> str:
@@ -2126,13 +2066,8 @@ async def post_payment_form(
 
 
 async def _with_bot(coro):
-    if not settings.bot_token:
-        raise HTTPException(500, "BOT_TOKEN не задан")
-    bot = make_bot(settings.bot_token)
-    try:
-        return await coro(bot)
-    finally:
-        await bot.session.close()
+    from bot.bot_client import with_bot
+    return await with_bot(coro)
 
 
 @app.post("/api/manager/applications/{app_id}/claim")

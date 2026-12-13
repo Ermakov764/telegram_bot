@@ -46,7 +46,7 @@ async def owner_user(request: Request) -> WebAppUser:
 def _fresh_owner_session(request: Request) -> None:
     if settings.webapp_dev_bypass and not settings.webapp_production:
         return
-    from bot.webapp_api import _init_data_from_request
+    from bot.webapp_auth import init_data_from_request as _init_data_from_request
 
     try:
         parsed = safe_parse_webapp_init_data(settings.bot_token, _init_data_from_request(request))

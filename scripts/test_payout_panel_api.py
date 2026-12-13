@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fastapi import UploadFile, HTTPException
+from bot import bot_client
 import bot.storage as storage
 import bot.webapp_api as api
 import bot.executor_payout as flow
@@ -23,7 +24,7 @@ async def main():
         class Bot:
             async def send_document(self, *a, **k): return SimpleNamespace(document=SimpleNamespace(file_id='fid'))
         async def with_bot(fn): return await fn(Bot())
-        api._with_bot=with_bot
+        bot_client.with_bot=with_bot
         manager=WebAppUser(2, None)
         class File:
             filename = 'receipt.pdf'

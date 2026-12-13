@@ -27,7 +27,7 @@ async def admin_user(request: Request) -> WebAppUser:
     dev = dev_admin_from_headers(dict(request.headers))
     if dev:
         return dev
-    from bot.webapp_api import _init_data_from_request
+    from bot.webapp_auth import init_data_from_request as _init_data_from_request
 
     init_data = _init_data_from_request(request)
     if not init_data:
@@ -1552,7 +1552,7 @@ async def admin_preview_file(file_id: str, user: WebAppUser = Depends(admin_user
             )
         except FileServiceError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
     from bot.webapp_files import download_telegram_file
 
     async def load(bot):

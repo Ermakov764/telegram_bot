@@ -34,7 +34,7 @@ def envelope(data: Any = None, error: Any = None) -> dict[str, Any]:
 
 async def api_actor(request: Request) -> WebAppUser:
     _ACTIVE_API_REQUEST.set(request)
-    from bot.webapp_api import _init_data_from_request
+    from bot.webapp_auth import init_data_from_request as _init_data_from_request
     from bot.webapp_auth import (
         dev_admin_from_headers,
         dev_customer_from_headers,
@@ -258,7 +258,7 @@ async def store_uploaded_receipt(
             "ufs_version_id": version_id,
         }
     from bot.payment_receipt_upload import store_receipt_in_telegram
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
 
     async def upload(bot):
         return await store_receipt_in_telegram(
@@ -586,7 +586,7 @@ async def upload_application_file(
         record["ufs_version_id"] = version_id
     else:
         from bot.payment_receipt_upload import store_receipt_in_telegram
-        from bot.webapp_api import _with_bot
+        from bot.bot_client import with_bot as _with_bot
 
         async def upload(bot):
             return await store_receipt_in_telegram(
@@ -1060,7 +1060,7 @@ async def reject_offer(
         raise HTTPException(409, error or "Предложение недоступно")
     offer["reject_reason"] = body.reason
     from bot.executor_offers import notify_pending_offers
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
 
     pending = [
         row for row in store.executor_offers

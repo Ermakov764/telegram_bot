@@ -1,147 +1,21 @@
-"""In-memory хранилище для тестового бота (без PostgreSQL)."""
+"""Shared application state with PostgreSQL persistence and JSON fallback."""
 
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from bot.domain_models import ApplicationDraft, OrderDraft, WorkTask, new_conversation_msg_id, utc_now_iso
+from bot import payout_service
+
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 DATA_FILE = DATA_DIR / "store.json"
 _ADMINISTRATION_ROLES = frozenset({"administrator", "superuser"})
-
-
-def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def new_conversation_msg_id() -> str:
-    return uuid4().hex[:16]
-
-
-@dataclass
-class ApplicationDraft:
-    id: str
-    customer_telegram_id: int
-    work_type_code: str = ""
-    work_type_name: str = ""
-    topic: str = ""
-    description: str = ""
-    discipline: str = ""
-    customer_deadline_at: str | None = None
-    work_details: dict[str, Any] = field(default_factory=dict)
-    detailed_form: bool = False
-    parts_count: int = 0
-    status: str = "draft"
-    customer_number: str = ""
-    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    customer_unread_manager: int = 0
-    customer_notify_message_id: int | None = None
-    draft_attachments: list[dict[str, Any]] = field(default_factory=list)
-    payment_receipt: dict[str, Any] | None = None
-    payment_receipt_version: str = ""
-    payment_receipt_uploads: dict[str, dict[str, Any]] = field(default_factory=dict)
-    price_rub: int | None = None
-    payment_requisites: str = ""
-    quoted_at: str | None = None
-    quote_sent_at: str | None = None
-    quote_accepted_at: str | None = None
-    quote_acceptance_required: bool = False
-    quote_snapshot: dict[str, Any] = field(default_factory=dict)
-    first_paid_at: str | None = None
-    payment_reject_note: str | None = None
-    payment_reject_history: list[dict[str, Any]] = field(default_factory=list)
-    payment_stages: list[dict[str, Any]] = field(default_factory=list)
-    payment_schedule: list[dict[str, Any]] = field(default_factory=list)
-    schedule_mode: str = "auto"
-    materials_request: dict[str, Any] = field(default_factory=dict)
-    current_stage: int = 0
-    reminder_flags: dict[str, str] = field(default_factory=dict)
-    manager_panel: dict[str, Any] = field(default_factory=dict)
-
-    def customer_requisites(self) -> str:
-        template = self.manager_panel.get("requisites_template") or self.payment_requisites or ""
-        replacements = {
-            "{amount}": str(self.amount_due() or ""),
-            "{order}": self.manager_panel.get("order_number") or self.id[:8],
-            "{customer}": self.manager_panel.get("customer_name") or str(self.customer_telegram_id),
-        }
-        for key, value in replacements.items():
-            template = template.replace(key, value)
-        return template.strip()
-
-    def amount_due(self) -> int | None:
-        schedule = self.payment_schedule or self.payment_stages
-        if schedule:
-            index = min(max(0, int(self.current_stage or 0)), len(schedule) - 1)
-            stage = schedule[index]
-            return max(
-                0,
-                int(stage.get("amount_rub") or 0)
-                - int(stage.get("confirmed_amount_rub") or 0)
-                - int(stage.get("credited_rub") or 0),
-            )
-        return self.price_rub
-
-
-@dataclass
-class OrderDraft:
-    id: str
-    application_id: str
-    customer_telegram_id: int
-    number: str = ""
-    work_type_code: str = ""
-    work_type_name: str = ""
-    topic: str = ""
-    description: str = ""
-    parts_count: int = 0
-    status: str = "awaiting_executor"
-    manager_telegram_id: int | None = None
-    executor_telegram_id: int | None = None
-    created_at: str = field(default_factory=utc_now_iso)
-    deadline_at: str | None = None
-    reminder_flags: dict[str, str] = field(default_factory=dict)
-    executor_accepted_at: str | None = None
-    executor_acceptance_seen: bool = True
-    executor_notice_message_id: int | None = None
-    review_deadline_at: str | None = None
-    review_notice_pending: bool = False
-    customer_accepted_at: str | None = None
-    review_requested_at: str | None = None
-    review_delivery_token: str | None = None
-    review_opened_token: str | None = None
-    review_opened_indices: list[int] = field(default_factory=list)
-    review_opened_slots: list[int] = field(default_factory=list)
-    revision_events: list[dict[str, Any]] = field(default_factory=list)
-    executor_payout_kopecks: int | None = None
-    disputes: list[dict[str, Any]] = field(default_factory=list)
-    reassignment_reason: str = ""
-    reassignment_requested_at: str | None = None
-    reassignment_notice_pending: bool = False
-    resume_notice_pending: bool = False
-    reassignment_updates: list[dict[str, Any]] = field(default_factory=list)
-    previous_executor_ids: list[int] = field(default_factory=list)
-    assignment_version: int = 0
-    cancel_request: dict[str, Any] | None = None
-    refund: dict[str, Any] | None = None
-
-
-@dataclass
-class WorkTask:
-    id: str
-    task_type: str
-    entity_type: str
-    entity_id: str
-    priority: int = 0
-    status: str = "queued"
-    claimed_by: int | None = None
-    preview: str = ""
-    created_at: str = field(default_factory=utc_now_iso)
-    updated_at: str = field(default_factory=utc_now_iso)
 
 
 class MemoryStore:
@@ -217,15 +91,7 @@ class MemoryStore:
             from bot.crm_store import hydrate_memory_store
 
             if hydrate_memory_store(self):
-                self._migrate_work_tasks()
-                self._migrate_payment_verify_receipts()
-                self._migrate_orders_from_applications()
-                self._migrate_order_managers()
-                self._migrate_executor_acceptance()
-                self._migrate_quote_payment_fields()
-                self._migrate_payment_schedules()
-                self._migrate_public_ids()
-                self._hydrate_owner_events()
+                self._migrate_loaded_state()
                 return
         except Exception:
             pass
@@ -339,12 +205,14 @@ class MemoryStore:
             self.sla_state = dict(raw.get("sla_state") or {})
         except (json.JSONDecodeError, TypeError, KeyError):
             pass
+        self._migrate_loaded_state()
+
+    def _migrate_loaded_state(self) -> None:
         self._migrate_work_tasks()
         self._migrate_payment_verify_receipts()
         self._migrate_orders_from_applications()
         self._migrate_order_managers()
         self._migrate_executor_acceptance()
-        # Ожидающие ответа предложения должны переживать перезапуск.
         self._migrate_quote_payment_fields()
         self._migrate_payment_schedules()
         self._migrate_public_ids()
@@ -2225,24 +2093,10 @@ class MemoryStore:
         return order, None
 
     def payout_for_order(self, order_id: str, payout_id: str | None = None) -> dict[str, Any] | None:
-        rows = [p for p in self.executor_payouts if p.get("order_id") == order_id]
-        if payout_id:
-            return next((p for p in rows if str(p.get("id")) == payout_id), None)
-        return next((p for p in rows if p.get("status") != "paid"), rows[-1] if rows else None)
+        return payout_service.payout_for_order(self, order_id, payout_id)
 
     def payout_statement(self, order_id: str, payout_id: str | None = None) -> dict[str, Any] | None:
-        payout = self.payout_for_order(order_id, payout_id)
-        if not payout:
-            return None
-        from bot.payout_ledger import new_statement, to_payload
-
-        statement = payout.get("statement")
-        if not isinstance(statement, dict):
-            statement = new_statement(int(payout.get("amount_kopecks") or 0))
-            payout["statement"] = statement
-        payload = to_payload(statement)
-        payout["statement_payload"] = payload
-        return payload
+        return payout_service.payout_statement(self, order_id, payout_id)
 
     def add_payout_adjustment(
         self,
@@ -2255,41 +2109,10 @@ class MemoryStore:
         actor_role: str,
         payout_id: str | None = None,
     ) -> tuple[dict[str, Any] | None, str | None]:
-        payout = self.payout_for_order(order_id, payout_id)
-        if not payout:
-            return None, "Выплата не найдена"
-        from bot.audit import record_audit
-        from bot.payout_ledger import add_component, new_statement, set_status, to_payload
-
-        statement = payout.get("statement")
-        if not isinstance(statement, dict):
-            statement = new_statement(int(payout.get("amount_kopecks") or 0))
-            payout["statement"] = statement
-        if statement.get("status") == "paid":
-            return None, "Выплаченная ведомость изменяется только корректирующей операцией"
-        if not reason.strip():
-            return None, "Укажите основание"
-        try:
-            add_component(statement, kind, int(amount_kopecks), reason.strip())
-        except ValueError as exc:
-            return None, str(exc)
-        statement.setdefault("adjustments", [])
-        if kind == "adjustment":
-            statement["adjustments"][-1]["actor_id"] = str(actor_id)
-            statement["adjustments"][-1]["actor_role"] = actor_role
-        if statement.get("status") in {"calculated", "pending_manager_review"}:
-            set_status(statement, "pending_manager_review", actor_id=actor_id, reason=reason)
-        payout["amount_kopecks"] = int(statement.get("total_kopecks") or 0)
-        payout["statement_payload"] = to_payload(statement)
-        record_audit(
-            self, action="payout.adjusted", entity_type="payout", entity_id=str(payout.get("id")),
-            actor_id=actor_id, actor_role=actor_role,
-            new_value={"kind": kind, "amount_kopecks": amount_kopecks,
-                       "total_kopecks": payout["amount_kopecks"]},
-            reason=reason, source="manager_panel",
+        return payout_service.add_payout_adjustment(
+            self, order_id, kind, amount_kopecks, reason,
+            actor_id=actor_id, actor_role=actor_role, payout_id=payout_id,
         )
-        self.save()
-        return payout["statement_payload"], None
 
     def set_payout_statement_status(
         self,
@@ -2301,30 +2124,10 @@ class MemoryStore:
         reason: str = "",
         payout_id: str | None = None,
     ) -> tuple[dict[str, Any] | None, str | None]:
-        payout = self.payout_for_order(order_id, payout_id)
-        if not payout:
-            return None, "Выплата не найдена"
-        from bot.audit import record_audit
-        from bot.payout_ledger import new_statement, set_status, to_payload
-
-        statement = payout.get("statement")
-        if not isinstance(statement, dict):
-            statement = new_statement(int(payout.get("amount_kopecks") or 0))
-            payout["statement"] = statement
-        if statement.get("status") == "paid" and status != "paid":
-            return None, "Выплаченная ведомость не изменяется задним числом"
-        try:
-            set_status(statement, status, actor_id=actor_id, reason=reason)
-        except ValueError as exc:
-            return None, str(exc)
-        payout["statement_payload"] = to_payload(statement)
-        record_audit(
-            self, action=f"payout.{status}", entity_type="payout",
-            entity_id=str(payout.get("id")), actor_id=actor_id, actor_role=actor_role,
-            new_value={"status": status}, reason=reason, source="manager_panel",
+        return payout_service.set_payout_statement_status(
+            self, order_id, status,
+            actor_id=actor_id, actor_role=actor_role, reason=reason, payout_id=payout_id,
         )
-        self.save()
-        return payout["statement_payload"], None
 
     def complete_executor_payout(
         self,
@@ -2334,42 +2137,9 @@ class MemoryStore:
         payout_id: str | None = None,
         actor_role: str = "manager",
     ) -> tuple[OrderDraft | None, str | None]:
-        order = self.orders.get(order_id)
-        payout = next((p for p in self.executor_payouts if p.get("order_id") == order_id and (p["id"] == payout_id if payout_id else p.get("status") != "paid")), None)
-        allowed = actor_role in _ADMINISTRATION_ROLES
-        if not allowed:
-            allowed, _ = self.manager_may_act_on_order(order_id, manager_id)
-        if not order or not allowed or not payout or (order.status != "payout_pending" and "stage" not in payout):
-            return None, "Выплата недоступна"
-        if any(d.get("status") == "open" for d in order.disputes):
-            return None, "По заказу открыт спор: выплата приостановлена."
-        if payout.get("status") != "requisites_confirmed" or not payout.get("receipt"):
-            return None, "Нужны подтверждённые реквизиты и чек перевода"
-        payout.update(status="paid", paid_at=utc_now_iso(), paid_by=manager_id, receipt_pending=True)
-        from bot.payout_ledger import new_statement, set_status, to_payload
-
-        statement = payout.get("statement")
-        if not isinstance(statement, dict):
-            statement = new_statement(int(payout.get("amount_kopecks") or 0))
-            payout["statement"] = statement
-        set_status(statement, "paid", actor_id=manager_id, reason="Выплата проведена")
-        payout["statement_payload"] = to_payload(statement)
-        app = self.applications.get(order.application_id)
-        if "stage" in payout and app:
-            app.payment_stages[payout["stage"]]["paid_executor_at"] = utc_now_iso()
-            all_accepted = all(stage.get("status") == "accepted" for stage in app.payment_stages)
-            all_paid = all(stage.get("paid_executor_at") for stage in app.payment_stages)
-            if not all_accepted or not all_paid:
-                self.save()
-                return order, None
-        order.status = "closed"
-        self.cancel_tasks_for_entity(order_id)
-        app = self.applications.get(order.application_id)
-        if app and app.status not in self._TERMINAL_APP_STATUSES:
-            app.status = "closed"
-            self.cancel_tasks_for_entity(app.id)
-        self.save()
-        return order, None
+        return payout_service.complete_executor_payout(
+            self, order_id, manager_id, payout_id=payout_id, actor_role=actor_role,
+        )
 
     def manager_orders_archive(self) -> list[OrderDraft]:
         return sorted(
@@ -2993,104 +2763,18 @@ class MemoryStore:
         quote_snapshot: dict[str, Any] | None = None,
         actor_id: int | None = None,
     ) -> ApplicationDraft | None:
-        from bot.audit import record_audit, record_status_change
-        from bot.payment_schedule import build_schedule, normalize_schedule, payment_code, schedule_params
+        from bot.quote_service import set_quoted
 
-        app = self.applications.get(app_id)
-        if not app:
-            return None
-        # Price negotiation happens in the customer-manager conversation.
-        require_acceptance = False
-        old_price = app.price_rub
-        old_schedule = [dict(row) for row in (app.payment_schedule or app.payment_stages)]
-        app.price_rub = int(price_rub)
-        app.schedule_mode = schedule_mode
-        if payment_stages is not None:
-            valid_stages = all(
-                isinstance(stage.get("amount_rub"), int)
-                and stage["amount_rub"] > 0
-                and str(stage.get("description", "")).strip()
-                for stage in payment_stages
-            )
-            if not 2 <= len(payment_stages) <= 30 or not valid_stages:
-                return None
-            is_part_work = app.work_type_code in {"thesis_higher", "thesis_spo"} and app.parts_count >= 2
-            if require_acceptance and len(payment_stages) > 3 and not is_part_work:
-                return None
-            if sum(stage["amount_rub"] for stage in payment_stages) != price_rub:
-                return None
-            try:
-                if require_acceptance and len(payment_stages) <= 3:
-                    schedule = normalize_schedule(
-                        payment_stages,
-                        price_rub=price_rub,
-                        work_type_code=app.work_type_code,
-                        parts_count=app.parts_count,
-                        params=schedule_params(self),
-                    )
-                else:
-                    schedule = []
-                    keep = (
-                        "id", "name", "executor_fee_kopecks", "customer_deadline", "executor_deadline",
-                        "executor_id", "material_package", "spec_version", "committed_description",
-                        "revision_state", "excluded_executor_ids", "spec_offers", "result_versions",
-                    )
-                    for index, stage in enumerate(payment_stages):
-                        schedule.append({
-                            **{key: stage[key] for key in keep if key in stage},
-                            "sequence": index + 1,
-                            "payment_code": stage.get("payment_code") or payment_code(index + 1),
-                            "description": str(stage["description"]).strip()[:1000],
-                            "amount_rub": int(stage["amount_rub"]),
-                            "confirmed_amount_rub": int(stage.get("confirmed_amount_rub") or (stage["amount_rub"] if stage.get("paid_at") else 0)),
-                            "credited_rub": int(stage.get("credited_rub") or 0),
-                            "overpayment_rub": int(stage.get("overpayment_rub") or 0),
-                            "status": stage.get("status") or ("awaiting_payment" if index == 0 else "pending"),
-                            "payment_status": stage.get("payment_status") or ("confirmed" if stage.get("paid_at") else "awaiting_payment" if index == 0 else "created"),
-                            "before_delivery": bool(stage.get("before_delivery", False)),
-                            "extensions": list(stage.get("extensions") or []),
-                        })
-                    if require_acceptance and schedule:
-                        first = schedule[0]["amount_rub"]
-                        if first < price_rub * schedule_params(self)["first_min_percent"] / 100:
-                            return None
-            except ValueError:
-                return None
-            app.payment_schedule = schedule
-            app.payment_stages = schedule
-        else:
-            schedule = build_schedule(app, mode=schedule_mode, store=self)
-            if not schedule:
-                return None
-            app.payment_schedule = schedule
-            # Automatic 50/50 and single schedules are payment milestones, not
-            # work stages.  Keep the legacy work-stage list empty for them.
-            app.payment_stages = []
-        app.current_stage = 0
-        old_status = app.status
-        app.status = "quote_sent" if require_acceptance else "awaiting_payment"
-        app.quote_sent_at = utc_now_iso() if require_acceptance else None
-        app.quote_accepted_at = None
-        app.quote_acceptance_required = bool(require_acceptance)
-        app.payment_requisites = (payment_requisites or "").strip()[:2000]
-        app.quoted_at = utc_now_iso()
-        app.quote_snapshot = dict(quote_snapshot or {})
-        app.payment_reject_note = None
-        self.complete_tasks(app_id, task_types={"quote"})
-        record_status_change(
-            self, entity_type="application", entity_id=app.id, old_status=old_status,
-            new_status=app.status, actor_id=actor_id, actor_role="manager",
-            reason="Цена и график платежей зафиксированы", source="manager_panel",
+        return set_quoted(
+            self, app_id, price_rub,
+            payment_requisites=payment_requisites,
+            payment_stages=payment_stages,
+            schedule_mode=schedule_mode,
+            require_acceptance=require_acceptance,
+            quote_snapshot=quote_snapshot,
+            actor_id=actor_id,
         )
-        record_audit(
-            self, action="application.quote_created", entity_type="application",
-            entity_id=app.id, actor_id=actor_id, actor_role="manager",
-            old_value={"price_rub": old_price, "schedule": old_schedule},
-            new_value={"price_rub": app.price_rub, "schedule": app.payment_schedule},
-            reason="Расчёт цены", source="manager_panel",
-        )
-        self.save()
-        return app
+
     def accept_quote(self, app_id: str, customer_id: int) -> tuple[ApplicationDraft | None, str | None]:
         app = self.applications.get(app_id)
         if not app or app.customer_telegram_id != int(customer_id):

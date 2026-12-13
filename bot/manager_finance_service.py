@@ -35,7 +35,7 @@ def payment_payload_for_telegram_confirm(app) -> dict:
 
 async def verify_manager_payment(st, app, user, payload: dict):
     actual_amount = validate_manager_payment_confirm(app, payload)
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
     from bot.webapp_manager_actions import confirm_payment
 
     async def run(bot):
@@ -56,7 +56,7 @@ async def reject_manager_payment(st, app, user, payload: dict):
     from bot.payment_verify_contract import validate_manager_payment_reject
 
     reason = validate_manager_payment_reject(app, payload)
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
     from bot.webapp_manager_actions import reject_payment
 
     async def run(bot):
@@ -69,13 +69,13 @@ async def reject_manager_payment(st, app, user, payload: dict):
 
 def catalog_ids_for_submission_indices(st, app, submission: dict, indices: list[int]) -> list[str]:
     catalog = panel.file_catalog(st, app)
+    submission_files = {}
+    for file_id, item in catalog.items():
+        if item.get("submission_id") == submission["id"]:
+            submission_files.setdefault(item.get("index"), file_id)
     ids: list[str] = []
     for index in indices:
-        key = None
-        for file_id, item in catalog.items():
-            if item.get("submission_id") == submission["id"] and item.get("index") == index:
-                key = file_id
-                break
+        key = submission_files.get(index)
         require(key, "Файл не найден", 404)
         ids.append(key)
     return ids
@@ -94,7 +94,7 @@ async def dispatch_delivery_manifest(
     advance_on_complete: bool = True,
 ):
     """Send an approved file set to the customer; shared by panel command and legacy API."""
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
     from bot.catalog_file_bytes import download_catalog_item_bytes
     from bot.customer_acceptance import send_acceptance_notice
     from bot.manager_chat import deliver_attachment_to_customer

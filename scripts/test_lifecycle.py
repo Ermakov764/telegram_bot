@@ -230,6 +230,8 @@ async def test_review_ending_reminder(st):
 
 
 async def main():
+    settings.developer_telegram_ids = ""
+    settings.crm_staff_from_db = False
     with tempfile.TemporaryDirectory() as tmp:
         storage.DATA_DIR = Path(tmp)
         storage.DATA_FILE = Path(tmp) / "store.json"

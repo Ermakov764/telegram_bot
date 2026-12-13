@@ -65,7 +65,7 @@ async def main():
                     assert (await client.post('/api/executor/payments/orders/foreign/message',json={'text':'test'})).status_code == 404
                     assert (await client.post('/api/executor/payments/orders/own/message',json={'text':'Вопрос'})).status_code == 200
                     st.executor_payouts[0]['receipt'] = {'file_id': 'telegram-file'}
-                    with patch('bot.webapp_api._with_bot', new=AsyncMock(side_effect=TimeoutError)):
+                    with patch('bot.bot_client.with_bot', new=AsyncMock(side_effect=TimeoutError)):
                         failed = await client.get('/api/executor/payments/paid/receipt')
                         assert failed.status_code == 504
                         assert 'Telegram временно не отвечает' in failed.json()['detail']

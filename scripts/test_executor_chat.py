@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from bot import bot_client
 import bot.storage as storage
 import bot.webapp_api as api
 import bot.executor_notify as notify
@@ -69,7 +70,7 @@ async def main():
                 return [SimpleNamespace(document=SimpleNamespace(file_id=f"group-{i}"), photo=[], media_group_id="group", message_id=60+i) for i in range(len(media))]
         async def with_bot(fn):
             return await fn(FakeBot())
-        api._with_bot = with_bot
+        bot_client.with_bot = with_bot
         await api.executor_chat_send(order.id, api.SendMessageIn(text="Ответ <тест>", reply_to_msg_id=incoming["id"]), owner)
         assert sent[0][0] == 303 and "&lt;тест&gt;" in sent[0][1]
         class FakeUpload:

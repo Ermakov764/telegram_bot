@@ -1,37 +1,23 @@
 """Executor-owned payout overview and receipt acknowledgement."""
-from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
 import asyncio
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-from bot.config import settings
 from bot.identifiers import order_display
 from bot.storage import store
+from bot.payout_service import record_executor_feedback, send_manager_message
+from bot.payout_view import payout_row, payments_payload
 from bot.webapp_auth import WebAppUser, is_executor, parse_init_data
 
 router = APIRouter()
 WEB_DIR = Path(__file__).resolve().parent.parent / 'webapp' / 'executor' / 'payments'
 
 
-def payments_keyboard(payout_id: str = ''):
-    base = (settings.webapp_public_url or '').rstrip('/')
-    if not base:
-        return None
-    url = f'{base}/executor/payments'
-    if payout_id:
-        url += '?payout=' + quote(payout_id, safe='')
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-        text='Открыть выплату' if payout_id else 'Мои выплаты', web_app=WebAppInfo(url=url)
-    )]])
-
-
 async def executor_user(request: Request) -> WebAppUser:
-    from bot.webapp_api import _init_data_from_request
+    from bot.webapp_auth import init_data_from_request as _init_data_from_request
     user = parse_init_data(_init_data_from_request(request))
     if not user:
         raise HTTPException(401, 'Откройте «Мои выплаты» кнопкой в боте.')
@@ -48,72 +34,6 @@ def owned_payout(payout_id, uid):
     return payout, order
 
 
-def payout_row(payout, order):
-    stage_index = payout.get('stage')
-    app = store.applications.get(order.application_id)
-    stage = None
-    if isinstance(stage_index, int) and app and 0 <= stage_index < len(app.payment_stages):
-        stage = app.payment_stages[stage_index]
-    status = payout.get('status', 'pending')
-    labels = {'pending': 'Укажите реквизиты', 'amount_pending': 'Сумма уточняется',
-              'requisites_review': 'Подтвердите реквизиты', 'requisites_confirmed': 'Ожидаем перевод',
-              'paid': 'Перевод отмечен менеджером', 'expected': 'Ожидается за работу'}
-    label = labels.get(status, 'Ожидаем выплату')
-    if payout.get('receipt_issue_at') and not payout.get('received_at'):
-        label = 'Обращение о непоступлении отправлено'
-    if payout.get('received_at'):
-        label = 'Получение подтверждено'
-    return {
-        'id': payout['id'], 'order_id': order.id, 'number': order_display(order),
-        'title': order.topic, 'stage': stage_index,
-        'stage_name': (stage or {}).get('title') or (f'Этап {stage_index + 1}' if stage_index is not None else ''),
-        'amount': payout.get('amount_kopecks'), 'status': status, 'label': label,
-        'paid_at': payout.get('paid_at'), 'received_at': payout.get('received_at'),
-        'issue_at': payout.get('receipt_issue_at'), 'requisites': payout.get('requisites', ''),
-        'statement': payout.get('statement_payload') or payout.get('statement') or {},
-        'has_receipt': status == 'paid' and bool((payout.get('receipt') or {}).get('file_id')),
-    }
-
-
-def payments_payload(uid):
-    rows = []
-    for payout in store.executor_payouts:
-        order = store.orders.get(payout.get('order_id'))
-        if order and payout.get('executor_id', order.executor_telegram_id) == uid:
-            rows.append(payout_row(payout, order))
-    for order in store.orders.values():
-        if order.executor_telegram_id != uid or order.status in {'closed', 'cancelled'}:
-            continue
-        app = store.applications.get(order.application_id)
-        payouts = [p for p in store.executor_payouts if p.get('order_id') == order.id]
-        if app and app.payment_stages and app.manager_panel.get('settlement_per_stage'):
-            for index, stage in enumerate(app.payment_stages):
-                if (stage.get('executor_id') or uid) != uid or stage.get('paid_executor_at'):
-                    continue
-                if any(p.get('stage') == index for p in payouts):
-                    continue
-                rows.append(payout_row({'id': f'expected-{order.id}-{index}', 'stage': index,
-                    'status': 'expected', 'amount_kopecks': stage.get('executor_fee_kopecks')}, order))
-        elif not payouts:
-            rows.append(payout_row({'id': f'expected-{order.id}', 'status': 'expected',
-                                   'amount_kopecks': order.executor_payout_kopecks}, order))
-    totals = {'expected': 0, 'pending': 0, 'paid': 0}
-    for row in rows:
-        category = row['status'] if row['status'] in {'expected', 'paid'} else 'pending'
-        totals[category] += row['amount'] or 0
-    rows.sort(key=lambda r: (r['status'] == 'paid', r['number'], r['stage'] if r['stage'] is not None else -1))
-    return {'totals': totals, 'payouts': rows}
-
-
-def send_manager_message(order, uid, text):
-    row = store.add_executor_message(order.id, 'executor', uid, text=text)
-    if order.executor_telegram_id != uid:
-        # A previous executor's payout correspondence stays out of the new assignment.
-        row['assignment_version'] = -1
-        store.save()
-    return row
-
-
 @router.get('/executor/payments', response_class=HTMLResponse)
 async def index():
     return HTMLResponse((WEB_DIR / 'index.html').read_text())
@@ -121,7 +41,7 @@ async def index():
 
 @router.get('/api/executor/payments')
 async def listing(user: WebAppUser = Depends(executor_user)):
-    return payments_payload(user.telegram_id)
+    return payments_payload(store, user.telegram_id)
 
 
 class Feedback(BaseModel):
@@ -134,29 +54,19 @@ async def feedback(payout_id: str, body: Feedback, user: WebAppUser = Depends(ex
     payout, order = owned_payout(payout_id, user.telegram_id)
     if payout.get('status') != 'paid':
         raise HTTPException(409, 'Подтверждение доступно после перевода.')
-    now = datetime.now(timezone.utc).isoformat()
-    if body.action == 'received':
-        if not payout.get('received_at'):
-            payout['received_at'] = now
-            send_manager_message(order, user.telegram_id,
-                text=f'Подтверждаю получение выплаты {payout["id"][:8]} — {(payout.get("amount_kopecks") or 0) / 100:g} ₽.')
-    elif body.action == 'missing':
-        if payout.get('received_at'):
-            raise HTTPException(409, 'Получение этой выплаты уже подтверждено.')
-        if not payout.get('receipt_issue_at'):
-            payout['receipt_issue_at'] = now
-            send_manager_message(order, user.telegram_id,
-                text=f'Деньги по выплате {payout["id"][:8]} не поступили. Сумма {(payout.get("amount_kopecks") or 0) / 100:g} ₽.\n{body.text.strip()}')
-    else:
+    if body.action not in {'received', 'missing'}:
         raise HTTPException(422, 'Неизвестное действие')
-    store.save()
-    return payout_row(payout, order)
+    try:
+        record_executor_feedback(store, payout, order, user.telegram_id, body.action, body.text)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return payout_row(store, payout, order)
 
 
 @router.post('/api/executor/payments/{payout_id}/requisites')
 async def request_requisites(payout_id: str, user: WebAppUser = Depends(executor_user)):
     from bot.executor_payout import button, payout_target, payout_active
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
     payout, order = owned_payout(payout_id, user.telegram_id)
     if not payout_active(order, payout):
         raise HTTPException(409, 'Изменение реквизитов недоступно.')
@@ -189,13 +99,10 @@ async def receipt(payout_id: str, user: WebAppUser = Depends(executor_user)):
         except FileServiceError as exc:
             raise HTTPException(502, 'Не удалось загрузить чек. Попробуйте ещё раз.') from exc
     else:
-        from bot.webapp_api import _with_bot
-        from bot.webapp_files import download_telegram_file
-        async def load(bot):
-            return await download_telegram_file(bot, item['file_id'])
+        from bot.webapp_files import read_telegram_file
         from aiogram.exceptions import TelegramNetworkError
         try:
-            raw, mime, _ = await asyncio.wait_for(_with_bot(load), timeout=20)
+            raw, mime, _ = await asyncio.wait_for(read_telegram_file(item['file_id']), timeout=20)
         except (TelegramNetworkError, TimeoutError) as exc:
             raise HTTPException(504, 'Telegram временно не отвечает. Повторите загрузку чека.') from exc
     from bot.manager_chat import resolve_content_mime
@@ -222,5 +129,5 @@ async def manager_message(order_id: str, body: ManagerMessage, user: WebAppUser 
     text = body.text.strip()
     if not text:
         raise HTTPException(422, 'Введите сообщение менеджеру.')
-    send_manager_message(order, user.telegram_id, text='Вопрос по выплате\n' + text)
+    send_manager_message(store, order, user.telegram_id, text='Вопрос по выплате\n' + text)
     return {'ok': True}

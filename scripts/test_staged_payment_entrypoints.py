@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi import HTTPException, UploadFile
+from bot import bot_client
 import bot.storage as storage
 import bot.webapp_api as api
 import bot.handlers.customer as customer
@@ -92,7 +93,7 @@ async def main():
         async def with_bot(operation):
             return await operation(bot)
 
-        patches.enter_context(patch.object(api, "_with_bot", with_bot))
+        patches.enter_context(patch.object(bot_client, "with_bot", with_bot))
         upload = patches.enter_context(patch.object(api, "store_receipt_in_telegram", new=AsyncMock(return_value=("receipt", "file"))))
         st.roles.update({1: "customer", 2: "manager", 3: "executor"})
         app = st.create_application(1)

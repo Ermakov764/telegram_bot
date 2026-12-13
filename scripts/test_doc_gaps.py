@@ -114,13 +114,14 @@ def run() -> None:
         assert due_remaining(over.payment_schedule[1]) == 2500
         assert over.payment_schedule[0]["overpayment_rub"] == 500
 
-        # Explicit price acceptance and requisites stage.
+        # Legacy acceptance parameter still proceeds directly to payment.
         quote = make_app(st, price=3000)
         assert st.set_quoted(quote.id, 3000, payment_requisites="СБП", require_acceptance=True)
-        assert quote.status == "quote_sent"
-        assert st.accept_quote(quote.id, 1)[0]
-        assert quote.status == "awaiting_requisites"
-        assert st.send_requisites(quote.id, 2)[0]
+        assert quote.status == "awaiting_payment"
+        assert not quote.quote_acceptance_required
+        assert st.accept_quote(quote.id, 1)[0] is None
+        assert st.send_requisites(quote.id, 2)[0] is None
+        assert quote.payment_requisites == "СБП"
         assert quote.status == "awaiting_payment"
 
         # Audit/status history and payout statement.
@@ -232,7 +233,7 @@ def run() -> None:
 
     print(
         "OK: payment schedules, partial/overpay, matching, final payment, "
-        "IDs, quote acceptance, audit, payout, SLA, settings"
+        "IDs, direct payment, audit, payout, SLA, settings"
     )
 
 

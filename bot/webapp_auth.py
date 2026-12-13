@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from aiogram.utils.web_app import safe_parse_webapp_init_data
+from starlette.requests import Request
 
 from bot.config import settings
 from bot import storage
@@ -97,3 +98,19 @@ def dev_customer_from_headers(headers: dict[str, str]) -> WebAppUser | None:
     if is_manager(uid):
         return None
     return WebAppUser(telegram_id=uid, username="dev")
+
+
+def init_data_from_request(request: Request) -> str | None:
+    from bot.config import settings
+
+    auth = (request.headers.get("Authorization") or "").strip()
+    if auth.lower().startswith("tma "):
+        raw = auth[4:].strip()
+        if raw:
+            return raw
+    header = request.headers.get("X-Telegram-Init-Data") or request.headers.get("x-telegram-init-data")
+    if header:
+        return header
+    if settings.webapp_production and request.query_params.get("tgWebAppData"):
+        return None
+    return request.query_params.get("tgWebAppData")

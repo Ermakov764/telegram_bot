@@ -158,12 +158,12 @@ def browser(port, st, app):
 
 async def main():
     api = configure_test_app()
-    import bot.webapp_api as webapp_api
+    from bot import bot_client
     fake_message = SimpleNamespace(message_id=7, document=SimpleNamespace(file_id="manager-upload"), delete=AsyncMock())
     bot = SimpleNamespace(send_document=AsyncMock(return_value=fake_message), delete_message=AsyncMock())
     async def with_bot(operation):
         return await operation(bot)
-    webapp_api._with_bot = with_bot
+    bot_client.with_bot = with_bot
     from bot import storage
 
     st = storage.store

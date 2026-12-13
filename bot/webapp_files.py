@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import mimetypes
 import re
 from io import BytesIO
@@ -193,3 +195,21 @@ async def download_telegram_file(
         else:
             mime = "application/octet-stream"
     return data, mime, filename
+
+async def read_telegram_file(file_id: str) -> tuple[bytes, str, str]:
+    """Load a file with a managed Telegram client session."""
+    from bot.bot_client import with_bot
+
+    async def load(bot):
+        return await download_telegram_file(bot, file_id)
+
+    return await with_bot(load)
+
+
+def content_disposition_filename(filename: str, *, inline: bool) -> str:
+    safe = filename.replace('"', "'").replace("\r", "").replace("\n", "").strip()
+    disp = "inline" if inline else "attachment"
+    ascii_name = safe.encode("ascii", "ignore").decode() or "download"
+    if ascii_name != safe:
+        return f"{disp}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(safe)}"
+    return f'{disp}; filename="{safe}"'

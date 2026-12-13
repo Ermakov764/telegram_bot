@@ -72,7 +72,7 @@ def _customer_material_entry(app, catalog, key):
 
 @router.get("/api/materials/{token}/files/{file_id}/download")
 async def download_customer_material(token: str, file_id: str):
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
     from bot.catalog_file_bytes import download_catalog_item_bytes
 
     app = linked_application(token)
@@ -82,7 +82,7 @@ async def download_customer_material(token: str, file_id: str):
         return await download_catalog_item_bytes(bot, app, item)
 
     raw, mime, filename = await _with_bot(load)
-    from bot.webapp_api import _content_disposition_filename
+    from bot.webapp_files import content_disposition_filename as _content_disposition_filename
 
     name = item.get("name") or filename
     return Response(
@@ -98,7 +98,7 @@ async def download_customer_material(token: str, file_id: str):
 
 @router.post("/api/materials/{token}")
 async def upload_materials(token: str, files: list[UploadFile] = File(...), comment: str = Form(""), operation_id: str = Form(...)):
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
     from bot.payment_receipt_upload import store_receipt_in_telegram
     from bot.manager_chat import resolve_content_mime
     app = linked_application(token)

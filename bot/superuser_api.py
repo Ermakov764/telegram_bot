@@ -1471,7 +1471,7 @@ async def telemetry_user(request: Request) -> WebAppUser:
         dev_admin_from_headers, dev_customer_from_headers, dev_user_from_headers,
         parse_init_data,
     )
-    from bot.webapp_api import _init_data_from_request
+    from bot.webapp_auth import init_data_from_request as _init_data_from_request
 
     user = (
         dev_admin_from_headers(dict(request.headers))

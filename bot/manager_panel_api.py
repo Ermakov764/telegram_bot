@@ -47,7 +47,7 @@ def _touch_panel_feed() -> None:
 
 
 async def manager_user(request: Request):
-    from bot.webapp_api import get_webapp_user
+    from bot.webapp_dependencies import get_webapp_user
     return await get_webapp_user(request)
 
 
@@ -346,7 +346,7 @@ async def upload_files(
             upload_state = {"fingerprint": digest.hexdigest(), "manager_id": user.telegram_id, "ids": []}
             uploads[key] = upload_state
             store.save()
-        from bot.webapp_api import _with_bot
+        from bot.bot_client import with_bot as _with_bot
         from bot.payment_receipt_upload import store_receipt_in_telegram
         from bot.manager_chat import resolve_content_mime
         from bot.file_service_client import ufs_enabled
@@ -445,13 +445,9 @@ async def serve_catalog_file(
         return _file_range_response(raw, mime, item["name"], request, inline=inline)
     if ufs_enabled() and not ufs_version:
         raise HTTPException(409, "Файл доступен только через UFS, версия не привязана")
-    from bot.webapp_api import _with_bot
-    from bot.webapp_files import download_telegram_file
+    from bot.webapp_files import read_telegram_file
 
-    async def load(bot):
-        return await download_telegram_file(bot, item["file_id"])
-
-    raw, mime, _ = await _with_bot(load)
+    raw, mime, _ = await read_telegram_file(item["file_id"])
     return _file_range_response(raw, mime, item["name"], request, inline=inline)
 
 
@@ -463,7 +459,7 @@ def _file_range_response(
     *,
     inline: bool = False,
 ) -> Response:
-    from bot.webapp_api import _content_disposition_filename
+    from bot.webapp_files import content_disposition_filename as _content_disposition_filename
 
     size = len(raw)
     headers = {
@@ -558,13 +554,9 @@ async def preview_manager_file(file_id: str, user: WebAppUser = Depends(manager_
             )
         except FileServiceError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
-    from bot.webapp_api import _with_bot
-    from bot.webapp_files import download_telegram_file
+    from bot.webapp_files import read_telegram_file
 
-    async def load(bot):
-        return await download_telegram_file(bot, item["file_id"])
-
-    raw, mime, _ = await _with_bot(load)
+    raw, mime, _ = await read_telegram_file(item["file_id"])
     try:
         return build_preview(raw, item["name"], mime)
     except PreviewUnsupported as exc:
@@ -807,7 +799,7 @@ async def download_archive(app_id: str, body: ArchiveIn, user: WebAppUser = Depe
     estimated = sum(int(catalog[file_id].get("size") or 0) for file_id in dict.fromkeys(body.file_ids))
     if estimated > 200 * 1024 * 1024:
         raise HTTPException(413, "Архив превышает 200 МБ")
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
     from bot.webapp_files import download_telegram_file
     output = BytesIO()
 

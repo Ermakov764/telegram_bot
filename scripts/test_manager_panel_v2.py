@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import httpx
+from bot import bot_client
 import bot.storage as storage
 from bot.config import settings
 
@@ -42,7 +43,7 @@ async def main():
         async def deliver(bot, **kwargs):
             delivered.append(kwargs['filename'])
             return True, True
-        api._with_bot = with_bot
+        bot_client.with_bot = with_bot
         webapp_files.download_telegram_file = download
         manager_chat.deliver_attachment_to_customer = deliver
 

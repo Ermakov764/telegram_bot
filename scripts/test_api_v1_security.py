@@ -47,7 +47,7 @@ def main() -> None:
         async def with_bot(operation):
             return await operation(object())
 
-        patches.enter_context(patch("bot.webapp_api._with_bot", with_bot))
+        patches.enter_context(patch("bot.bot_client.with_bot", with_bot))
         st = storage.MemoryStore()
         st.roles = {
             1: "customer",
@@ -129,9 +129,11 @@ def main() -> None:
                 headers=customer,
                 json={"accepted": True},
             ),
-            200,
-            "quote accepted",
+            409,
+            "quote acceptance disabled",
         )
+        # Existing applications may still await requisites after migration.
+        st.applications[app_id].status = "awaiting_requisites"
         send_requisites_headers = {
             **owner_manager,
             # Present from the start so the same credential identity can be
@@ -373,9 +375,10 @@ def main() -> None:
                 headers=customer,
                 json={"accepted": True},
             ),
-            200,
-            "admin test quote accepted",
+            409,
+            "admin test quote acceptance disabled",
         )
+        st.applications[admin_app_id].status = "awaiting_requisites"
         expect(
             client.post(
                 f"/api/v1/payments/{admin_app_id}:П1/send-requisites",

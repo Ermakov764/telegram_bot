@@ -96,7 +96,7 @@ async def payout_confirm(st, app, user, payload):
         require(False, error or "Выплата недоступна", 409)
     st.save()
     from bot.executor_payout import send_receipt
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
     try:
         await _with_bot(lambda bot: send_receipt(bot, order, payout))
     except Exception:
@@ -202,7 +202,7 @@ async def order_resume(st, app, user, payload):
 
 async def offers_resend(st, app, user, payload):
     from bot.executor_offers import notify_pending_offers
-    from bot.webapp_api import _with_bot
+    from bot.bot_client import with_bot as _with_bot
     order = order_for(st, app)
     offers, error = st.resend_offers(order.id, user.telegram_id)
     require(offers, error or "Нет доступных исполнителей", 409)

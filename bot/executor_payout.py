@@ -54,7 +54,7 @@ def payout_role_available(order, role, payout=None):
 async def notify_payout_started(bot, order, payout=None):
     payout = payout or payout_for(order)
     if not payout_active(order, payout): return
-    from bot.executor_payments_webapp import payments_keyboard
+    from bot.executor_payment_navigation import payments_keyboard
     keyboard = button('Указать реквизиты', f'payexec:requisites:{payout_target(order, payout)}')
     webapp_keyboard = payments_keyboard(payout.get('id', ''))
     if webapp_keyboard:
@@ -254,7 +254,7 @@ async def receipt_message(message: Message, state: FSMContext):
 async def send_receipt(bot, order, payout):
     if not payout.get('receipt_pending') or not payout_role_available(order, 'executor', payout): return
     receipt = payout.get('receipt') or {}
-    from bot.executor_payments_webapp import payments_keyboard
+    from bot.executor_payment_navigation import payments_keyboard
     from bot.identifiers import order_display
     keyboard = payments_keyboard(payout.get('id', ''))
     stage_label = f' · Этап {payout["stage"] + 1}' if 'stage' in payout else ''
