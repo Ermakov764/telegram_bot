@@ -2045,6 +2045,7 @@ from bot.superuser_api import router as owner_router
 from bot.manager_shifts_api import router as manager_shifts_router
 from bot.manager_handoffs_api import router as manager_handoffs_router
 from bot.manager_panel_api import router as manager_panel_router
+from bot.manager_files_api import router as manager_files_router
 from bot.ufs_admin_api import router as ufs_admin_router
 
 app.include_router(template_router)
@@ -2056,6 +2057,7 @@ if settings.manager_shifts_enabled:
     app.include_router(manager_shifts_router)
 app.include_router(manager_handoffs_router)
 app.include_router(manager_panel_router)
+app.include_router(manager_files_router)
 app.include_router(ufs_admin_router)
 from bot.manager_material_links import router as material_links_router
 app.include_router(material_links_router)

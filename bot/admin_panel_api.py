@@ -1503,7 +1503,7 @@ async def admin_download_file(
     request: Request,
     user: WebAppUser = Depends(admin_user),
 ):
-    from bot.manager_panel_api import resolve_file_entry, serve_catalog_file
+    from bot.manager_files_api import resolve_file_entry, serve_catalog_file
 
     app, item = resolve_file_entry(file_id)
     from bot.audit import record_file_access
@@ -1525,7 +1525,7 @@ async def admin_download_file(
 @router.get("/files/{file_id}/preview")
 async def admin_preview_file(file_id: str, user: WebAppUser = Depends(admin_user)):
     from bot.file_preview import PreviewUnsupported, build_preview
-    from bot.manager_panel_api import resolve_file_entry
+    from bot.manager_files_api import resolve_file_entry
 
     app, item = resolve_file_entry(file_id)
     from bot.audit import record_file_access
@@ -1570,7 +1570,7 @@ async def admin_preview_file(file_id: str, user: WebAppUser = Depends(admin_user
 
 def _admin_ufs_file(file_id: str):
     from bot.file_service_client import ufs_enabled
-    from bot.manager_panel_api import resolve_file_entry
+    from bot.manager_files_api import resolve_file_entry
 
     if not ufs_enabled():
         raise HTTPException(503, "UFS недоступен")

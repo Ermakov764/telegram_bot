@@ -261,7 +261,10 @@ def unit_tests(ctx: Ctx) -> None:
 
 
 def gateway_tests(ctx: Ctx) -> None:
-    mgr = (ROOT / "bot/manager_panel_api.py").read_text()
+    mgr = (
+        (ROOT / "bot/manager_panel_api.py").read_text()
+        + (ROOT / "bot/manager_files_api.py").read_text()
+    )
     links = (ROOT / "bot/manager_material_links.py").read_text()
     fail_closed = "mirror_to_ufs_or_fail" in mgr and "except FileServiceError:\n                        pass" not in mgr
     record("T01", fail_closed and "ufs_version_id" in mgr, "UFS-first fail-closed manager upload", "gateway")

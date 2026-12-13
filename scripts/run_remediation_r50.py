@@ -87,7 +87,10 @@ def dedupe_and_fill() -> list[Row]:
 def static_checks() -> None:
     domain = (FS / "app/domain.py").read_text()
     s3txt = (FS / "app/storage/s3.py").read_text()
-    mgr = (ROOT / "bot/manager_panel_api.py").read_text()
+    mgr = (
+        (ROOT / "bot/manager_panel_api.py").read_text()
+        + (ROOT / "bot/manager_files_api.py").read_text()
+    )
     resp = (ROOT / "webapp/manager_v2/responsive.js").read_text()
     admin = (ROOT / "bot/ufs_admin_api.py").read_text()
     html = (ROOT / "webapp/manager_v2/ufs_admin.html").read_text()
