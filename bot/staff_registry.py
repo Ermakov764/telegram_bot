@@ -22,6 +22,15 @@ def staff_ids_for_role(role: str) -> set[int]:
     return set(_load_all_roles().get(role) or ())
 
 
+def all_staff_ids() -> set[int]:
+    """One-query union for analytics/test exclusion checks."""
+    return {
+        telegram_id
+        for ids in _load_all_roles().values()
+        for telegram_id in ids
+    }
+
+
 def invalidate_staff_cache() -> None:
     """Compatibility hook for callers after a role update."""
 

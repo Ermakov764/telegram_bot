@@ -225,10 +225,12 @@ class MemoryStore:
                 self._migrate_quote_payment_fields()
                 self._migrate_payment_schedules()
                 self._migrate_public_ids()
+                self._hydrate_owner_events()
                 return
         except Exception:
             pass
         if not DATA_FILE.exists():
+            self._hydrate_owner_events()
             return
         try:
             raw = json.loads(DATA_FILE.read_text(encoding="utf-8"))
@@ -346,6 +348,16 @@ class MemoryStore:
         self._migrate_quote_payment_fields()
         self._migrate_payment_schedules()
         self._migrate_public_ids()
+        self._hydrate_owner_events()
+
+    def _hydrate_owner_events(self) -> None:
+        """Raw analytics events live in PostgreSQL; JSON is only a fallback cache."""
+        try:
+            from bot.owner_events import hydrate_events
+
+            hydrate_events(self)
+        except Exception:
+            pass
 
     def _migrate_public_ids(self) -> None:
         from bot.identifiers import assign_order_number, ensure_application_identity

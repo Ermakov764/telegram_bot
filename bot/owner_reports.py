@@ -72,6 +72,14 @@ def _safe(value: Any) -> Any:
     return value
 
 
+def _cell_value(value: Any) -> Any:
+    """Spreadsheet-safe scalar for nested cohort/actual payloads."""
+    value = _safe(value)
+    if isinstance(value, (dict, list)):
+        return _safe(json.dumps(value, ensure_ascii=False))
+    return value
+
+
 def _metric_rows(metrics: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
@@ -182,7 +190,8 @@ def collect_sections(st, params: dict[str, Any]) -> dict[str, dict[str, Any]]:
                     {"Правило": "Деньги", "Описание": "Копейки в источнике, RUB при отображении; без прогнозов."},
                     {"Правило": "Период", "Описание": "[from, to) в часовом поясе владельца, затем UTC."},
                     {"Правило": "Заявки и заказы", "Описание": "Заявка request_key, заказ root_order; этапы не увеличивают число заказов."},
-                    {"Правило": "Маркетинг", "Описание": "Одна зафиксированная метка источника; клики, redirect и запуски считаются раздельно."},
+                    {"Правило": "Маркетинг", "Описание": "Переходы, люди и заказы считаются раздельно; факт периода и когорта в окне наблюдения не смешиваются."},
+                    {"Правило": "Продукт", "Описание": "Шаги формы имеют собственные ID; обязательные шаги засчитываются только полным набором; отправка — доменный факт CRM."},
                     {"Правило": "Приватность", "Описание": "Нет Telegram ID, переписки, реквизитов и сырых visitor mapping."},
                 ],
             }
@@ -226,7 +235,8 @@ def _write_xlsx(path: Path, sections: dict[str, dict[str, Any]], params: dict[st
             cell.fill = PatternFill("solid", fgColor="245AD1")
         for row in section.get("rows") or []:
             sheet.append([
-                row.get(column) if isinstance(row.get(column), (int, float)) else _safe(row.get(column))
+                row.get(column) if isinstance(row.get(column), (int, float))
+                else _cell_value(row.get(column))
                 for column in columns
             ])
         sheet.freeze_panes = "A2"
@@ -250,7 +260,7 @@ def _write_csv(path: Path, sections: dict[str, dict[str, Any]], params: dict[str
             writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
             writer.writeheader()
             for row in section.get("rows") or [{"Результат": "Нет данных"}]:
-                writer.writerow({column: _safe(row.get(column)) for column in columns})
+                writer.writerow({column: _cell_value(row.get(column)) for column in columns})
             name = f"{key}.csv"
             archive.writestr(name, ("\ufeff" + output.getvalue()).encode("utf-8"))
             manifest.append({"section": key, "title": title, "file": name,

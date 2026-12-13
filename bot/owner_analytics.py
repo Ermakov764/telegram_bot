@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
+from bot.owner_events import events_for_period, internal_telegram_ids, internal_visitor_keys, visitor_key
 from bot.owner_model import (
     FINANCE_TYPES,
     in_period,
@@ -17,6 +18,7 @@ from bot.owner_model import (
     parse_dt,
     percent,
     period as owner_period,
+    settings_document,
 )
 
 
@@ -590,130 +592,571 @@ def team_analytics(st, *, date_from=None, date_to=None, timezone_name=None) -> d
     }
 
 
-def _app_key(row: dict[str, Any]) -> str:
-    return str(row.get("request_key") or row.get("attempt_id") or row.get("event_id") or "")
+def _is_test_row(row: dict[str, Any]) -> bool:
+    return bool(row.get("is_test")) or str(row.get("actor_role") or "") in {
+        "manager", "administrator", "superuser", "executor",
+    }
+
+
+def _person_key(st, telegram_id: int | None, internal: set[int] | None = None) -> str | None:
+    if not telegram_id:
+        return None
+    if internal is not None and int(telegram_id) in internal:
+        return None
+    try:
+        return visitor_key(int(telegram_id))
+    except RuntimeError:
+        # Analytics still needs a stable count in a non-telemetry environment;
+        # this key is never returned to the UI or reports.
+        return f"legacy:{int(telegram_id)}"
+
+
+def _payment_rows(st, app) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    if app.payment_stages:
+        for index, stage in enumerate(app.payment_stages or []):
+            paid_at = stage.get("paid_at")
+            if not paid_at:
+                continue
+            rows.append({
+                "paid_at": paid_at, "amount_kopecks": _stage_amount_kopecks(stage),
+                "index": index,
+            })
+        return rows
+    paid_at = _first_paid_at(st, app)
+    if paid_at:
+        rows.append({"paid_at": paid_at, "amount_kopecks": _paid_kopecks(app), "index": 0})
+    return rows
+
+
+def _refund_rows(st, app) -> list[dict[str, Any]]:
+    order = _order(st, app)
+    refund = (order.refund if order else None) or {}
+    if refund.get("status") != "paid" or not refund.get("paid_at"):
+        return []
+    return [{
+        "paid_at": refund.get("paid_at"),
+        "amount_kopecks": int(round(float(refund.get("amount_rub") or 0) * 100)),
+    }]
+
+
+def _first_payment_by_customer(st) -> dict[int, Any]:
+    result: dict[int, Any] = {}
+    for app in st.applications.values():
+        paid_at = parse_dt(_first_paid_at(st, app))
+        if not paid_at:
+            continue
+        current = result.get(app.customer_telegram_id)
+        if current is None or paid_at < current:
+            result[app.customer_telegram_id] = paid_at
+    return result
+
+
+def _source_anchor(st, app, source: dict[str, Any], clicks: dict[str, dict[str, Any]],
+                   starts_by_visitor: dict[tuple[str, str], list[Any]]) -> Any:
+    values = [parse_dt(app.created_at), parse_dt(source.get("captured_at"))]
+    click = clicks.get(str(source.get("click_id") or ""))
+    if click:
+        values.append(parse_dt(click.get("occurred_at")))
+    visitor = _person_key(st, app.customer_telegram_id)
+    campaign_id = str(source.get("campaign_id") or "")
+    if visitor and campaign_id:
+        values.extend(starts_by_visitor.get((visitor, campaign_id), []))
+    valid = [value for value in values if value]
+    return min(valid) if valid else parse_dt(app.created_at)
+
+
+def _has_tracking(st, campaign_id: str) -> bool:
+    if any(row.get("campaign_id") == campaign_id
+           for row in getattr(st, "owner_campaign_links", []) or []):
+        return True
+    if any(row.get("campaign_id") == campaign_id
+           for row in getattr(st, "owner_ad_stats", []) or []):
+        return True
+    return any(row.get("campaign_id") == campaign_id
+               for row in getattr(st, "owner_ad_clicks", []) or [])
+
+
+def _marketing_campaign_row(
+    st, campaign: dict[str, Any], *, stats: list[dict[str, Any]],
+    clicks: list[dict[str, Any]], events: list[dict[str, Any]],
+    apps_all: list[Any], apps_period: list[Any], internal: set[int],
+    first_payments: dict[int, Any], clicks_by_id: dict[str, dict[str, Any]],
+    starts_by_visitor: dict[tuple[str, str], list[Any]],
+    observation_days: int, start, end,
+) -> tuple[dict[str, Any], dict[str, set[str]]]:
+    cid = str(campaign.get("id"))
+    cs = [row for row in stats if row.get("campaign_id") == cid]
+    cc = [row for row in clicks if row.get("campaign_id") == cid]
+    ce = [row for row in events if row.get("campaign_id") == cid]
+    ca_all = [app for app in apps_all if str(_app_source(app).get("campaign_id")) == cid]
+    ca_period = [app for app in apps_period if str(_app_source(app).get("campaign_id")) == cid]
+    tracking_available = _has_tracking(st, cid)
+    impressions_rows = [row for row in cs if row.get("metric") == "impressions"]
+    platform_click_rows = [row for row in cs if row.get("metric") == "platform_clicks"]
+    spend_rows = [row for row in cs if row.get("metric") == "spend"]
+    impressions = (
+        sum(int(row.get("value") or 0) for row in impressions_rows)
+        if impressions_rows else None
+    )
+    platform_clicks = (
+        sum(int(row.get("value") or 0) for row in platform_click_rows)
+        if platform_click_rows else None
+    )
+    spend_kopecks = sum(
+        int(row.get("amount_kopecks") or int(round(float(row.get("value") or 0) * 100)))
+        for row in spend_rows
+    )
+    tracked_ids = {
+        str(row.get("id")) for row in cc
+        if row.get("classification") == "eligible" and not _is_test_row(row)
+    }
+    tracked = len(tracked_ids) if tracking_available else None
+    matched = len({
+        str(row.get("id")) for row in cc
+        if row.get("matched_start_event_id") and str(row.get("id")) in tracked_ids
+    }) if tracking_available else None
+    start_rows = [row for row in ce if row.get("event_name") == "bot_started" and not _is_test_row(row)]
+    unique_start_keys = {str(row.get("visitor_id")) for row in start_rows if row.get("visitor_id")}
+    unique_starts = len(unique_start_keys) if tracking_available else None
+    submitted_apps = [app for app in ca_period if _submitted(app)]
+    submitted_people_keys = {
+        key for key in (_person_key(st, app.customer_telegram_id, internal) for app in submitted_apps)
+        if key
+    }
+    submitted_people = len(submitted_people_keys) if tracking_available or submitted_apps else None
+    submitted = len(submitted_apps) if tracking_available or submitted_apps else None
+
+    actual_rows: list[dict[str, Any]] = []
+    actual_order_keys: set[str] = set()
+    actual_payer_keys: set[str] = set()
+    actual_payer_customers: set[int] = set()
+    for app in ca_all:
+        person = _person_key(st, app.customer_telegram_id, internal)
+        order = _order(st, app)
+        order_key = str(order.id) if order else f"app:{app.id}"
+        for row in _payment_rows(st, app):
+            if not in_period(row.get("paid_at"), start, end):
+                continue
+            actual_rows.append(row)
+            actual_order_keys.add(order_key)
+            if person:
+                actual_payer_keys.add(person)
+            actual_payer_customers.add(app.customer_telegram_id)
+    receipts_kopecks = sum(int(row.get("amount_kopecks") or 0) for row in actual_rows)
+    new_payers = sum(
+        1 for customer in actual_payer_customers
+        if (first := first_payments.get(customer)) and start <= first < end
+    )
+    refunds_kopecks = sum(
+        int(row.get("amount_kopecks") or 0)
+        for app in ca_all for row in _refund_rows(st, app)
+        if in_period(row.get("paid_at"), start, end)
+    )
+    paid_apps = [
+        app for app in ca_all if any(
+            in_period(row.get("paid_at"), start, end) for row in _payment_rows(st, app)
+        )
+    ]
+    direct = sum(_order_accrued_kopecks(st, app) for app in paid_apps)
+    manager_cost = sum(
+        int(row.get("amount_kopecks") or 0)
+        for row in getattr(st, "owner_accruals", []) or []
+        if row.get("order_id") in actual_order_keys and row.get("state") != "reversed"
+    )
+    net = receipts_kopecks - refunds_kopecks
+    margin_before_ads = net - direct - manager_cost
+    has_actual_data = bool(tracking_available or ca_all or cs)
+    actual = {
+        "receipts_kopecks": receipts_kopecks,
+        "receipts_rub": money_rub(receipts_kopecks) if has_actual_data else None,
+        "refunds_kopecks": refunds_kopecks,
+        "refunds_rub": money_rub(refunds_kopecks) if has_actual_data else None,
+        "paid_orders": len(actual_order_keys) if has_actual_data else None,
+        "unique_payers": len(actual_payer_keys) if has_actual_data else None,
+        "new_payers": new_payers if has_actual_data else None,
+    }
+
+    cohort_rows: list[dict[str, Any]] = []
+    cohort_order_keys: set[str] = set()
+    cohort_payer_keys: set[str] = set()
+    cohort_new_payer_keys: set[str] = set()
+    matured = immature = 0
+    window = timedelta(days=observation_days)
+    for app in ca_period:
+        source = _app_source(app)
+        anchor = _source_anchor(st, app, source, clicks_by_id, starts_by_visitor)
+        if not anchor:
+            immature += 1
+            continue
+        window_end = anchor + window
+        if window_end <= now_utc():
+            matured += 1
+        else:
+            immature += 1
+        person = _person_key(st, app.customer_telegram_id, internal)
+        order = _order(st, app)
+        order_key = str(order.id) if order else f"app:{app.id}"
+        for row in _payment_rows(st, app):
+            paid_at = parse_dt(row.get("paid_at"))
+            if not paid_at or paid_at < anchor or paid_at > window_end:
+                continue
+            cohort_rows.append(row)
+            cohort_order_keys.add(order_key)
+            if person:
+                cohort_payer_keys.add(person)
+                first = first_payments.get(app.customer_telegram_id)
+                if first and anchor <= first <= window_end:
+                    cohort_new_payer_keys.add(person)
+    cohort_refund_kopecks = sum(
+        int(row.get("amount_kopecks") or 0)
+        for app in ca_period for row in _refund_rows(st, app)
+        if (paid_at := parse_dt(row.get("paid_at")))
+        and (anchor := _source_anchor(st, app, _app_source(app), clicks_by_id, starts_by_visitor))
+        and anchor <= paid_at <= anchor + window
+    )
+    cohort_receipts = sum(int(row.get("amount_kopecks") or 0) for row in cohort_rows)
+    cohort_matched_payers = cohort_payer_keys & unique_start_keys
+    cohort = {
+        "window_days": observation_days,
+        "starts": unique_starts,
+        "submitted_people": submitted_people,
+        "submitted_applications": submitted,
+        "payers": len(cohort_payer_keys) if has_actual_data else None,
+        "matched_payers": len(cohort_matched_payers) if unique_start_keys else None,
+        "unmatched_payers": len(cohort_payer_keys - unique_start_keys) if has_actual_data else None,
+        "new_payers": len(cohort_new_payer_keys) if has_actual_data else None,
+        "paid_orders": len(cohort_order_keys) if has_actual_data else None,
+        "receipts_kopecks": cohort_receipts,
+        "receipts_rub": money_rub(cohort_receipts) if has_actual_data else None,
+        "refunds_kopecks": cohort_refund_kopecks,
+        "refunds_rub": money_rub(cohort_refund_kopecks) if has_actual_data else None,
+        "conversion_from_start": percent(len(cohort_matched_payers), len(unique_start_keys))
+        if unique_start_keys else None,
+        "conversion_from_submit": percent(len(cohort_payer_keys), len(submitted_people_keys))
+        if submitted_people_keys else None,
+        "matured": matured,
+        "immature": immature,
+    }
+
+    row = {
+        **{key: campaign.get(key) for key in (
+            "id", "name", "platform", "channel", "state", "starts_on", "ends_on",
+        )},
+        "impressions": impressions,
+        "platform_clicks": platform_clicks,
+        "tracked_clicks": tracked,
+        "matched_clicks": matched,
+        "unique_starts": unique_starts,
+        "submitted": submitted,
+        "submitted_people": submitted_people,
+        "paid_orders": actual["paid_orders"],
+        "unique_payers": actual["unique_payers"],
+        "new_payers": actual["new_payers"],
+        "receipts_rub": actual["receipts_rub"],
+        "refunds_rub": actual["refunds_rub"],
+        "spend_rub": money_rub(spend_kopecks) if spend_rows else None,
+        "cohort_payers": cohort["payers"],
+        "cohort_new_payers": cohort["new_payers"],
+        "cohort_paid_orders": cohort["paid_orders"],
+        "cohort_receipts_rub": cohort["receipts_rub"],
+        "cohort_refunds_rub": cohort["refunds_rub"],
+        "cohort_conversion": cohort["conversion_from_start"],
+        "cohort_matured": matured,
+        "cohort_immature": immature,
+        "observation_days": observation_days,
+        "ctr": percent(platform_clicks or 0, impressions or 0) if impressions else None,
+        "click_start": percent(matched or 0, tracked or 0) if tracked else None,
+        "start_payer": cohort["conversion_from_start"],
+        "cpc": round(spend_kopecks / platform_clicks / 100, 2)
+        if platform_clicks and spend_kopecks else None,
+        "cpl": round(spend_kopecks / submitted_people / 100, 2)
+        if submitted_people and spend_rows else None,
+        "cpa": round(spend_kopecks / len(actual_order_keys) / 100, 2)
+        if actual_order_keys and spend_rows else None,
+        "cac_rub": round(spend_kopecks / new_payers / 100, 2)
+        if new_payers and spend_rows else None,
+        "cohort_cac_rub": round(spend_kopecks / len(cohort_new_payer_keys) / 100, 2)
+        if cohort_new_payer_keys and spend_rows else None,
+        "gross_roas": percent(receipts_kopecks, spend_kopecks) if spend_kopecks else None,
+        "cohort_roas": percent(cohort_receipts, spend_kopecks) if spend_kopecks else None,
+        "net_roas": percent(net, spend_kopecks) if spend_kopecks else None,
+        "romi": percent(margin_before_ads - spend_kopecks, spend_kopecks)
+        if spend_kopecks else None,
+        "margin_after_ads_rub": money_rub(margin_before_ads - spend_kopecks)
+        if spend_rows else None,
+        "actual": actual,
+        "cohort": cohort,
+        "quality": "complete" if tracking_available and cs else (
+            "partial" if tracking_available or cs else "no_data"
+        ),
+    }
+    payload = {
+        "click_ids": tracked_ids,
+        "start_keys": unique_start_keys,
+        "submit_keys": submitted_people_keys,
+        "actual_payer_keys": actual_payer_keys,
+        "actual_order_keys": actual_order_keys,
+        "cohort_payer_keys": cohort_payer_keys,
+        "cohort_order_keys": cohort_order_keys,
+    }
+    return row, payload
 
 
 def marketing_analytics(st, *, date_from=None, date_to=None, timezone_name=None,
                         campaign_id: str | None = None) -> dict:
     start, end, tz = owner_period(date_from, date_to, timezone_name)
+    policy = settings_document(st)
+    observation_days = int(policy.get("observation_days") or 30)
     campaigns = [
         row for row in getattr(st, "owner_campaigns", []) or []
         if not campaign_id or campaign_id in {"all", row.get("id")}
     ]
     stats = [
         row for row in getattr(st, "owner_ad_stats", []) or []
-        if row.get("state") != "rejected"
+        if row.get("state") != "rejected" and not row.get("is_test")
         and in_period(row.get("actual_at") or row.get("date") or row.get("created_at"), start, end)
         and (not campaign_id or campaign_id == "all" or row.get("campaign_id") == campaign_id)
     ]
+    clicks_all = list(getattr(st, "owner_ad_clicks", []) or [])
     clicks = [
-        row for row in getattr(st, "owner_ad_clicks", []) or []
+        row for row in clicks_all
         if in_period(row.get("occurred_at"), start, end)
+        and not _is_test_row(row)
         and (not campaign_id or campaign_id == "all" or row.get("campaign_id") == campaign_id)
     ]
+    internal = internal_telegram_ids(st)
+    internal_visitors = internal_visitor_keys(st)
     events = [
-        row for row in getattr(st, "owner_events", []) or []
-        if in_period(row.get("occurred_at"), start, end)
-        and not row.get("is_test")
+        row for row in events_for_period(st, start, end)
+        if not _is_test_row(row)
+        and str(row.get("visitor_id") or "") not in internal_visitors
         and (not campaign_id or campaign_id == "all" or row.get("campaign_id") == campaign_id)
     ]
-    starts = [row for row in events if row.get("event_name") == "bot_started"]
-    submitted = [row for row in events if row.get("event_name") == "application_submitted"]
-    apps = [
-        app for app in _apps_created(st, start, end)
+    all_apps = list(st.applications.values())
+    apps_all = [
+        app for app in all_apps
         if _app_source(app).get("campaign_id")
-        and (not campaign_id or campaign_id == "all" or _app_source(app).get("campaign_id") == campaign_id)
+        and app.customer_telegram_id not in internal
+        and (not campaign_id or campaign_id == "all"
+             or _app_source(app).get("campaign_id") == campaign_id)
     ]
-    paid_apps = [app for app in apps if _first_paid_at(st, app)]
-    rows = []
+    apps = [app for app in apps_all if in_period(app.created_at, start, end)]
+    first_payments = _first_payment_by_customer(st)
+    clicks_by_id = {str(row.get("id")): row for row in clicks_all}
+    starts_by_visitor: dict[tuple[str, str], list[Any]] = defaultdict(list)
+    for row in events:
+        if row.get("event_name") != "bot_started" or not row.get("visitor_id"):
+            continue
+        key = (str(row["visitor_id"]), str(row.get("campaign_id") or ""))
+        occurred = parse_dt(row.get("occurred_at"))
+        if occurred:
+            starts_by_visitor[key].append(occurred)
+    rows: list[dict[str, Any]] = []
+    payloads: list[dict[str, set[str]]] = []
     for campaign in campaigns:
-        cid = campaign["id"]
-        cs = [row for row in stats if row.get("campaign_id") == cid]
-        cc = [row for row in clicks if row.get("campaign_id") == cid]
-        ce = [row for row in events if row.get("campaign_id") == cid]
-        ca = [app for app in apps if _app_source(app).get("campaign_id") == cid]
-        cpaid = [app for app in ca if _first_paid_at(st, app)]
-        impressions = sum(int(row.get("value") or 0) for row in cs if row.get("metric") == "impressions")
-        platform_clicks = sum(int(row.get("value") or 0) for row in cs if row.get("metric") == "platform_clicks")
-        spend = sum(
-            int(row.get("amount_kopecks") or int(round(float(row.get("value") or 0) * 100)))
-            for row in cs if row.get("metric") == "spend"
+        row, payload = _marketing_campaign_row(
+            st, campaign, stats=stats, clicks=clicks, events=events,
+            apps_all=apps_all, apps_period=apps, internal=internal,
+            first_payments=first_payments, clicks_by_id=clicks_by_id,
+            starts_by_visitor=starts_by_visitor, observation_days=observation_days,
+            start=start, end=end,
         )
-        tracked = len({row.get("id") for row in cc if row.get("classification") == "eligible"})
-        matched = len({row.get("id") for row in cc if row.get("matched_start_event_id")})
-        unique_starts = len({row.get("visitor_id") for row in ce if row.get("event_name") == "bot_started" and row.get("visitor_id")})
-        event_submits = len({row.get("request_key") or row.get("event_id") for row in ce if row.get("event_name") == "application_submitted"})
-        submits = len(ca) if ca else event_submits
-        receipts = sum(_paid_kopecks(app) for app in cpaid)
-        refunds = sum(
-            int(round(float((_order(st, app).refund or {}).get("amount_rub") or 0) * 100))
-            for app in cpaid
-            if _order(st, app) and _order(st, app).refund and _order(st, app).refund.get("status") == "paid"
-        )
-        direct = sum(_order_accrued_kopecks(st, app) for app in cpaid)
-        paid_orders = {_order(st, app).id for app in cpaid if _order(st, app)}
-        manager_cost = sum(
-            int(row.get("amount_kopecks") or 0)
-            for row in getattr(st, "owner_accruals", []) or []
-            if row.get("order_id") in paid_orders and row.get("state") != "reversed"
-        )
-        net = receipts - refunds
-        margin_before_ads = net - direct - manager_cost
-        rows.append({
-            **{key: campaign.get(key) for key in ("id", "name", "platform", "channel", "state", "starts_on", "ends_on")},
-            "impressions": impressions or None, "platform_clicks": platform_clicks or None,
-            "tracked_clicks": tracked, "matched_clicks": matched, "unique_starts": unique_starts,
-            "submitted": submits, "paid_orders": len(cpaid), "receipts_rub": money_rub(receipts),
-            "refunds_rub": money_rub(refunds), "spend_rub": money_rub(spend),
-            "ctr": percent(platform_clicks, impressions) if impressions else None,
-            "click_start": percent(matched, tracked) if tracked else None,
-            "click_paid": percent(len(cpaid), tracked) if tracked else None,
-            "cpc": round(spend / platform_clicks / 100, 2) if platform_clicks and spend else None,
-            "cpl": round(spend / submits / 100, 2) if submits and spend else None,
-            "cpa": round(spend / len(cpaid) / 100, 2) if cpaid and spend else None,
-            "gross_roas": percent(receipts, spend) if spend else None,
-            "net_roas": percent(net, spend) if spend else None,
-            "romi": percent(margin_before_ads - spend, spend) if spend else None,
-            "margin_after_ads_rub": money_rub(margin_before_ads - spend) if spend else None,
-            "quality": "complete" if tracked or impressions else "partial",
-        })
-    total_spend = sum(int(round(float(row.get("spend_rub") or 0) * 100)) for row in rows)
-    total_receipts = sum(int(round(float(row.get("receipts_rub") or 0) * 100)) for row in rows)
+        rows.append(row)
+        payloads.append(payload)
+    click_ids = set().union(*(payload["click_ids"] for payload in payloads)) if payloads else set()
+    start_keys = set().union(*(payload["start_keys"] for payload in payloads)) if payloads else set()
+    submit_keys = set().union(*(payload["submit_keys"] for payload in payloads)) if payloads else set()
+    actual_payer_keys = (
+        set().union(*(payload["actual_payer_keys"] for payload in payloads)) if payloads else set()
+    )
+    actual_order_keys = (
+        set().union(*(payload["actual_order_keys"] for payload in payloads)) if payloads else set()
+    )
+    cohort_payer_keys = (
+        set().union(*(payload["cohort_payer_keys"] for payload in payloads)) if payloads else set()
+    )
+    cohort_order_keys = (
+        set().union(*(payload["cohort_order_keys"] for payload in payloads)) if payloads else set()
+    )
+    matched_click_ids = {
+        str(row.get("id")) for row in clicks
+        if row.get("matched_start_event_id") and str(row.get("id")) in click_ids
+    }
+    total_spend = sum(
+        int(row.get("amount_kopecks") or int(round(float(row.get("value") or 0) * 100)))
+        for row in stats if row.get("metric") == "spend"
+    )
+    spend_available = any(row.get("metric") == "spend" for row in stats)
+    total_receipts = sum(int(row["actual"]["receipts_kopecks"] or 0) for row in rows)
+    total_refunds = sum(int(row["actual"]["refunds_kopecks"] or 0) for row in rows)
+    total_cohort_receipts = sum(int(row["cohort"]["receipts_kopecks"] or 0) for row in rows)
+    global_actual_customers = {
+        app.customer_telegram_id for app in apps_all
+        if any(in_period(payment.get("paid_at"), start, end) for payment in _payment_rows(st, app))
+    }
+    global_new_payers = sum(
+        1 for customer in global_actual_customers
+        if (first := first_payments.get(customer)) and start <= first < end
+    )
+    matched_cohort_payers = cohort_payer_keys & start_keys
+    has_tracking = any(_has_tracking(st, str(campaign.get("id"))) for campaign in campaigns)
+    has_attribution = bool(has_tracking or apps_all or stats or clicks)
     return {
         "period": {"from": start.isoformat(), "to_exclusive": end.isoformat(), "timezone": tz},
         "rows": rows,
         "campaigns": campaigns,
+        "funnel_basis": "cohort",
+        "actual": {
+            "receipts_rub": money_rub(total_receipts) if has_attribution else None,
+            "refunds_rub": money_rub(total_refunds) if has_attribution else None,
+            "paid_orders": len(actual_order_keys) if has_attribution else None,
+            "unique_payers": len(actual_payer_keys) if has_attribution else None,
+            "new_payers": global_new_payers if has_attribution else None,
+        },
+        "cohort": {
+            "observation_days": observation_days,
+            "unique_starts": len(start_keys) if has_attribution else None,
+            "submitted_people": len(submit_keys) if has_attribution else None,
+            "payers": len(cohort_payer_keys) if has_attribution else None,
+            "matched_payers": len(matched_cohort_payers) if start_keys else None,
+            "paid_orders": len(cohort_order_keys) if has_attribution else None,
+            "receipts_rub": money_rub(total_cohort_receipts) if has_attribution else None,
+        },
         "funnel": [
-            {"id": "tracked", "label": "Отслеживаемые переходы",
-             "value": len({row.get("id") for row in clicks if row.get("classification") == "eligible"})},
+            {"id": "tracked", "label": "Рекламные переходы",
+             "value": len(click_ids) if has_tracking or clicks else None},
             {"id": "matched", "label": "Сопоставленные запуски",
-             "value": len({row.get("id") for row in clicks if row.get("matched_start_event_id")})},
-            {"id": "starts", "label": "Все запуски", "value": len(starts)},
-            {"id": "unique_starts", "label": "Уникальные запуски",
-             "value": len({row.get("visitor_id") for row in starts if row.get("visitor_id")})},
-            {"id": "submitted", "label": "Отправлено заявок",
-             "value": len({_app_key(row) for row in submitted}) if submitted else len(apps)},
-            {"id": "paid", "label": "Оплаченные заказы", "value": len(paid_apps)},
+             "value": len(matched_click_ids) if has_tracking or clicks else None},
+            {"id": "unique_starts", "label": "Уникальные люди, запустившие бота",
+             "value": len(start_keys) if has_tracking or clicks else None},
+            {"id": "submitted_people", "label": "Люди, отправившие заявку",
+             "value": len(submit_keys) if has_attribution else None},
+            {"id": "paid_people", "label": "Люди, оплатившие хотя бы один заказ",
+             "value": len(cohort_payer_keys) if has_attribution else None},
+            {"id": "paid_orders", "label": "Оплаченные заказы когорты",
+             "value": len(cohort_order_keys) if has_attribution else None},
+            {"id": "actual_paid_orders", "label": "Оплаченные заказы за период",
+             "value": len(actual_order_keys) if has_attribution else None},
         ],
         "metrics": [
-            metric("ad_spend", "Фактический расход", money_rub(total_spend), unit="rub"),
-            metric("attributed_receipts", "Поступления по метке", money_rub(total_receipts), unit="rub"),
-            metric("gross_roas", "Gross ROAS", percent(total_receipts, total_spend), unit="percent",
-                   numerator=total_receipts, denominator=total_spend),
+            metric("ad_spend", "Фактический расход",
+                   money_rub(total_spend) if spend_available else None, unit="rub",
+                   quality="complete" if spend_available else "partial",
+                   quality_reason=None if spend_available else "no_spend_rows"),
+            metric("attributed_receipts", "Фактические поступления по метке",
+                   money_rub(total_receipts) if has_attribution else None, unit="rub"),
+            metric("cohort_receipts", "Поступления когорты в окне наблюдения",
+                   money_rub(total_cohort_receipts) if has_attribution else None, unit="rub"),
+            metric("unique_payers", "Уникальные платящие люди за период",
+                   len(actual_payer_keys) if has_attribution else None,
+                   sample_size=len(actual_order_keys) if has_attribution else None),
+            metric("new_payers", "Новые платящие люди",
+                   global_new_payers if has_attribution else None),
+            metric("cac", "CAC нового платящего",
+                   round(total_spend / global_new_payers / 100, 2)
+                   if spend_available and global_new_payers else None,
+                   unit="rub",
+                   quality="complete" if spend_available and global_new_payers else "partial"),
+            metric("gross_roas", "Gross ROAS (факт периода)",
+                   percent(total_receipts, total_spend) if total_spend else None,
+                   unit="percent", numerator=total_receipts, denominator=total_spend),
+            metric("cohort_conversion", "Конверсия запуска в оплату (когорта)",
+                   percent(len(matched_cohort_payers), len(start_keys)) if start_keys else None,
+                   unit="percent", numerator=len(matched_cohort_payers),
+                   denominator=len(start_keys), sample_size=len(start_keys),
+                   quality="partial" if not start_keys else "complete"),
         ],
         "quality": {
             "complete": bool(stats or clicks),
-            "note": "Клики площадки, redirect-переходы и запуски не объединяются в один счётчик.",
-            "data_from": min((str(row.get("occurred_at")) for row in clicks + stats), default=None),
+            "note": (
+                "Переходы, люди и заказы считаются раздельно. Фактические поступления — "
+                "только с оплатой внутри периода; когортные результаты — в окне наблюдения "
+                "от первого привлечения. Сотрудники и тестовые события исключены."
+            ),
+            "data_from": min(
+                (str(value) for value in (
+                    [row.get("occurred_at") for row in clicks + stats + events]
+                    + [app.created_at for app in apps]
+                ) if value),
+                default=None,
+            ),
+            "observation_days": observation_days,
+            "actual_period": True,
+            "cohort_window_applied": True,
         },
     }
 
 
+FORM_STEP_ORDER = (
+    "work_type", "topic", "discipline", "customer_deadline", "deadline_time",
+    "description", "complexity", "positions", "page_count", "journal",
+    "parts_count", "part_titles", "attachments",
+)
+FORM_STEP_LABELS = {
+    "work_type": "Выбрали категорию",
+    "topic": "Указали тему",
+    "discipline": "Указали дисциплину",
+    "customer_deadline": "Выбрали дату сдачи",
+    "deadline_time": "Выбрали время сдачи",
+    "description": "Добавили пожелания",
+    "complexity": "Указали сложность",
+    "positions": "Указали позиции",
+    "page_count": "Указали объём",
+    "journal": "Указали журнал",
+    "parts_count": "Выбрали число частей",
+    "part_titles": "Указали названия частей",
+    "attachments": "Загрузили материалы",
+}
+FORM_BASE_REQUIRED = (
+    "work_type", "topic", "discipline", "customer_deadline", "deadline_time", "attachments",
+)
+FORM_OPTIONAL_STEPS = {"description", "journal"}
+FORM_EVENT_NAMES = {
+    "application_started", "application_resumed", "category_selected",
+    "form_step_viewed", "form_step_completed", "form_step_back",
+    "file_upload_started", "file_upload_completed", "file_upload_failed",
+    "application_cancelled", "screen_opened",
+}
+
+
+def _required_steps_for(category: str | None) -> set[str]:
+    steps = set(FORM_BASE_REQUIRED)
+    if category in {"lab", "practice"}:
+        steps |= {"complexity", "positions"}
+    elif category == "formatting":
+        steps.add("page_count")
+    elif category in {"thesis_higher", "thesis_spo"}:
+        steps |= {"parts_count", "part_titles"}
+    return steps
+
+
+def _step_applies(category: str | None, step: str) -> bool:
+    if step in _required_steps_for(category):
+        return True
+    if step == "description":
+        return True
+    return step == "journal" and category == "article_rinc"
+
+
+def _infer_platform(row: dict[str, Any]) -> str:
+    explicit = (row.get("properties") or {}).get("platform")
+    if explicit:
+        return str(explicit)
+    version = str(row.get("ui_version") or "")
+    if version.startswith("customer_payment"):
+        return "telegram_miniapp"
+    if version.startswith("bot_"):
+        return "telegram_bot"
+    return "unknown"
+
+
 def _events(st, start, end) -> list[dict[str, Any]]:
+    internal_visitors = internal_visitor_keys(st)
     return [
-        row for row in getattr(st, "owner_events", []) or []
-        if in_period(row.get("occurred_at"), start, end) and not row.get("is_test")
+        row for row in events_for_period(st, start, end)
+        if not _is_test_row(row)
+        and str(row.get("visitor_id") or "") not in internal_visitors
     ]
 
 
@@ -721,50 +1164,113 @@ def product_analytics(st, *, date_from=None, date_to=None, timezone_name=None) -
     start, end, tz = owner_period(date_from, date_to, timezone_name)
     events = _events(st, start, end)
     telemetry = [row for row in events if row.get("origin") == "miniapp"]
-    submissions = [
-        row for row in events
-        if row.get("origin") == "domain" and row.get("event_name") == "application_submitted"
-    ]
+    internal = internal_telegram_ids(st)
+    app_by_id = dict(st.applications)
+    submissions = []
+    for row in events:
+        if row.get("origin") != "domain" or row.get("event_name") != "application_submitted":
+            continue
+        app = app_by_id.get(str(row.get("request_key") or row.get("attempt_id") or ""))
+        if app and app.customer_telegram_id in internal:
+            continue
+        submissions.append(row)
     attempts: dict[str, dict[str, Any]] = {}
+    invalid_client_submissions = 0
 
     def attempt_row(attempt_id: str, row: dict[str, Any]) -> dict[str, Any]:
         return attempts.setdefault(attempt_id, {
             "attempt_id": attempt_id, "visitor_id": row.get("visitor_id"),
-            "version": row.get("ui_version"), "started": False, "category": False,
-            "step": False, "submitted": False, "cancelled": False,
+            "version": row.get("ui_version"), "started": False, "started_at": None,
+            "category": None, "completed": set(), "completed_at": {}, "viewed_at": {},
+            "completions": defaultdict(int), "backs": 0, "submitted": False,
+            "cancelled": False, "first_at": None,
         })
+
+    def touch(item: dict[str, Any], row: dict[str, Any]) -> Any:
+        occurred = parse_dt(row.get("occurred_at"))
+        if occurred and (item["first_at"] is None or occurred < item["first_at"]):
+            item["first_at"] = occurred
+        if not item["visitor_id"] and row.get("visitor_id"):
+            item["visitor_id"] = row.get("visitor_id")
+        if not item["version"] and row.get("ui_version"):
+            item["version"] = row.get("ui_version")
+        return occurred
 
     for row in telemetry:
         attempt = row.get("attempt_id")
-        if not attempt:
+        name = str(row.get("event_name") or "")
+        if not attempt or name not in FORM_EVENT_NAMES:
             continue
-        item = attempt_row(attempt, row)
-        name = row.get("event_name")
-        if name == "application_started":
+        item = attempt_row(str(attempt), row)
+        occurred = touch(item, row)
+        props = row.get("properties") or {}
+        if name in {"application_started", "application_resumed"}:
             item["started"] = True
+            item["started_at"] = item["started_at"] or occurred
         elif name == "category_selected":
-            item["category"] = True
+            item["category"] = str(props.get("category_id") or "") or None
+            item["completed"].add("work_type")
+            item["completed_at"].setdefault("work_type", occurred)
         elif name == "form_step_completed":
-            item["step"] = True
+            step = str(props.get("step_id") or row.get("screen_id") or "unknown")
+            item["completed"].add(step)
+            item["completions"][step] += 1
+            item["completed_at"].setdefault(step, occurred)
+        elif name == "form_step_viewed":
+            step = str(props.get("step_id") or row.get("screen_id") or "unknown")
+            item["viewed_at"].setdefault(step, occurred)
+        elif name == "form_step_back":
+            item["backs"] += 1
         elif name == "application_cancelled":
             item["cancelled"] = True
         elif name == "application_submitted":
-            item["submitted"] = True
+            # Domain facts are accepted only from CRM; ignore forged client rows.
+            invalid_client_submissions += 1
     # application_submitted is an authoritative CRM domain event. Its request_key
     # is the draft/application id, which is also the attempt id used by the bot.
     for row in submissions:
-        attempt = row.get("attempt_id") or row.get("request_key")
+        attempt = str(row.get("request_key") or row.get("attempt_id") or "")
         if not attempt:
             continue
-        item = attempt_row(str(attempt), row)
+        item = attempt_row(attempt, row)
+        occurred = touch(item, row)
         item["submitted"] = True
         item["started"] = True
+        item["started_at"] = item["started_at"] or occurred
+    started_attempts = [row for row in attempts.values() if row["started"]]
+    form_steps = []
+    for step in FORM_STEP_ORDER:
+        value = sum(1 for row in started_attempts if step in row["completed"])
+        applicable = sum(1 for row in started_attempts if _step_applies(row["category"], step))
+        form_steps.append({
+            "id": step, "step_id": step, "label": FORM_STEP_LABELS[step], "value": value,
+            "applicable": applicable,
+            "completion_rate": percent(value, applicable) if applicable else None,
+            "required": step not in FORM_OPTIONAL_STEPS,
+            "optional": step in FORM_OPTIONAL_STEPS,
+            "conditional": step not in FORM_BASE_REQUIRED and step not in FORM_OPTIONAL_STEPS,
+        })
+    required_done = sum(
+        1 for row in started_attempts
+        if _required_steps_for(row["category"]).issubset(row["completed"])
+    )
+    submitted_count = sum(1 for row in started_attempts if row["submitted"])
+    cancelled_count = sum(1 for row in started_attempts if row["cancelled"])
+    retries = sum(
+        max(0, count - 1) for row in started_attempts
+        for count in row["completions"].values()
+    )
+    back_navigation = sum(row["backs"] for row in started_attempts)
+    retry_attempts = sum(
+        1 for row in started_attempts
+        if row["backs"] or any(count > 1 for count in row["completions"].values())
+    )
     funnel = [
-        {"id": "started", "label": "Начали форму", "value": len(attempts)},
-        {"id": "category", "label": "Выбрали категорию", "value": sum(row["category"] for row in attempts.values())},
-        {"id": "step", "label": "Прошли обязательные шаги", "value": sum(row["step"] for row in attempts.values())},
-        {"id": "submitted", "label": "Отправили заявку", "value": sum(row["submitted"] for row in attempts.values())},
-        {"id": "cancelled", "label": "Явно отменили", "value": sum(row["cancelled"] for row in attempts.values())},
+        {"id": "started", "label": "Начали оформление", "value": len(started_attempts)},
+        *form_steps,
+        {"id": "step", "label": "Прошли все обязательные шаги", "value": required_done},
+        {"id": "submitted", "label": "Заявка создана на сервере", "value": submitted_count},
+        {"id": "cancelled", "label": "Явно отменили", "value": cancelled_count},
     ]
     button_rows: dict[str, dict[str, Any]] = defaultdict(lambda: {
         "action_id": "", "started": 0, "success": 0, "failed": 0, "retry": 0,
@@ -792,6 +1298,7 @@ def product_analytics(st, *, date_from=None, date_to=None, timezone_name=None) -
             "success": item["success"], "failed": item["failed"],
             "unique_visitors": len(item["visitors"]),
             "failure_rate": percent(item["failed"], terminal),
+            "success_rate": percent(item["success"], item["started"]) if item["started"] else None,
         })
     error_rows: dict[str, dict[str, Any]] = defaultdict(lambda: {"code": "", "count": 0, "visitors": set()})
     for row in telemetry:
@@ -802,56 +1309,128 @@ def product_analytics(st, *, date_from=None, date_to=None, timezone_name=None) -
         item["code"] = code
         item["count"] += 1
         item["visitors"].add(row.get("visitor_id"))
-    platform_rows: dict[str, int] = defaultdict(int)
+    platform_rows: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"events": 0, "visitors": set(), "sessions": set()}
+    )
     for row in telemetry:
-        platform = (row.get("properties") or {}).get("platform") or "unknown"
-        platform_rows[str(platform)] += 1
-    version_rows: dict[str, dict[str, int]] = defaultdict(lambda: {"events": 0, "errors": 0, "submitted": 0})
+        platform = _infer_platform(row)
+        item = platform_rows[platform]
+        item["events"] += 1
+        if row.get("visitor_id"):
+            item["visitors"].add(row.get("visitor_id"))
+        if row.get("session_id"):
+            item["sessions"].add(row.get("session_id"))
+    version_rows: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"events": 0, "errors": 0, "submitted": 0, "visitors": set()}
+    )
     for row in telemetry:
         version = row.get("ui_version") or "unknown"
-        version_rows[version]["events"] += 1
-        if row.get("event_name") in {"action_failed", "frontend_error", "file_upload_failed"}:
-            version_rows[version]["errors"] += 1
-        if row.get("event_name") == "application_submitted":
-            version_rows[version]["submitted"] += 1
+        item = version_rows[version]
+        item["events"] += 1
+        if row.get("visitor_id"):
+            item["visitors"].add(row.get("visitor_id"))
+        if row.get("event_name") in {"action_failed", "frontend_error", "file_upload_failed",
+                                     "form_validation_error"}:
+            item["errors"] += 1
+    # Submission is a CRM domain fact. The UI version is joined by attempt_id,
+    # because client telemetry must never forge application_submitted.
+    for row in started_attempts:
+        if not row["submitted"]:
+            continue
+        version_rows[row["version"] or "unknown"]["submitted"] += 1
     feedback = [row for row in telemetry if row.get("event_name") == "feedback_submitted"]
-    ratings = [
-        float((row.get("properties") or {}).get("rating"))
-        for row in feedback
-        if str((row.get("properties") or {}).get("rating", "")).replace(".", "", 1).isdigit()
+    ratings = []
+    for row in feedback:
+        try:
+            rating = float((row.get("properties") or {}).get("rating"))
+        except (TypeError, ValueError):
+            continue
+        if 1 <= rating <= 5:
+            ratings.append(rating)
+    durations = []
+    for row in telemetry:
+        if row.get("event_name") != "performance_measured":
+            continue
+        value = (row.get("properties") or {}).get("duration_ms")
+        try:
+            durations.append(float(value))
+        except (TypeError, ValueError):
+            continue
+    step_durations: dict[str, list[float]] = defaultdict(list)
+    for item in started_attempts:
+        for step, completed_at in item["completed_at"].items():
+            viewed_at = item["viewed_at"].get(step) or item["started_at"] or item["first_at"]
+            if not viewed_at or not completed_at or completed_at < viewed_at:
+                continue
+            step_durations[step].append((completed_at - viewed_at).total_seconds() * 1000.0)
+    step_time = [
+        {
+            "step_id": step, "label": FORM_STEP_LABELS.get(step, step),
+            "samples": len(step_durations[step]),
+            "p50_ms": _percentile(step_durations[step], 0.5),
+            "p90_ms": _percentile(step_durations[step], 0.9),
+        }
+        for step in FORM_STEP_ORDER if step_durations.get(step)
     ]
-    durations = [
-        float((row.get("properties") or {}).get("duration_ms"))
-        for row in telemetry if row.get("event_name") == "performance_measured"
-        and (row.get("properties") or {}).get("duration_ms") is not None
-    ]
+    prompted = sum(1 for row in telemetry if row.get("event_name") == "feedback_prompted")
+    from bot import crm_db
+
     return {
         "period": {"from": start.isoformat(), "to_exclusive": end.isoformat(), "timezone": tz},
         "tabs": ["funnel", "buttons", "paths", "errors", "time", "devices", "feedback", "versions"],
         "funnel": funnel,
+        "form_steps": form_steps,
         "buttons": buttons,
         "errors": [
             {"code": row["code"], "count": row["count"], "visitors": len(row["visitors"])}
             for row in sorted(error_rows.values(), key=lambda item: item["count"], reverse=True)
         ],
-        "devices": [{"platform": key, "events": value} for key, value in sorted(platform_rows.items())],
-        "versions": [{"version": key, **value} for key, value in sorted(version_rows.items())],
+        "devices": [
+            {
+                "platform": key, "events": item["events"],
+                "visitors": len(item["visitors"]), "sessions": len(item["sessions"]),
+            }
+            for key, item in sorted(platform_rows.items())
+        ],
+        "versions": [
+            {
+                "version": key, "events": item["events"], "errors": item["errors"],
+                "submitted": item["submitted"], "visitors": len(item["visitors"]),
+            }
+            for key, item in sorted(version_rows.items())
+        ],
         "feedback": {
-            "prompted": sum(1 for row in telemetry if row.get("event_name") == "feedback_prompted"),
+            "prompted": prompted,
             "answered": len(feedback),
             "positive": sum(1 for value in ratings if value >= 4),
             "csat": percent(sum(1 for value in ratings if value >= 4), len(ratings)),
+            "available": bool(prompted),
         },
         "time": {
             "samples": len(durations), "p50_ms": _percentile(durations, 0.5),
             "p90_ms": _percentile(durations, 0.9),
+            "form_samples": sum(len(values) for values in step_durations.values()),
+            "form_steps": step_time,
+        },
+        "attempts": {
+            "started": len(started_attempts), "required_steps_completed": required_done,
+            "submitted": submitted_count, "cancelled": cancelled_count,
+            "retries": retries, "back_navigation": back_navigation,
+            "retry_attempts": retry_attempts,
         },
         "paths": _paths(telemetry),
         "quality": {
             "complete": bool(telemetry or submissions), "event_count": len(telemetry),
-            "submitted_count": len(submissions),
+            "submitted_count": submitted_count,
+            "domain_submission_rows": len(submissions),
+            "invalid_client_submissions": invalid_client_submissions,
             "data_from": min((row.get("occurred_at") for row in telemetry), default=None),
-            "note": "Нет событий — нет данных, а не нулевая конверсия.",
+            "event_storage": "postgresql_append_only" if crm_db.crm_pg_enabled() else "json_fallback",
+            "retention_days": int(settings_document(st).get("telemetry_retention_days") or 180),
+            "note": (
+                "Нет событий — нет данных, а не нулевая конверсия. Отправка заявки "
+                "учитывается только из доменного события CRM."
+            ),
         },
     }
 

@@ -13,10 +13,26 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 try:
-    from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Integer, String, Text, create_engine, select
+    from sqlalchemy import (
+        JSON,
+        BigInteger,
+        Boolean,
+        DateTime,
+        Index,
+        Integer,
+        String,
+        Text,
+        create_engine,
+        delete,
+        func,
+        inspect,
+        select,
+        text,
+    )
     from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 except ImportError:  # pragma: no cover - optional until CRM_DATABASE_URL is used
-    JSON = BigInteger = DateTime = Integer = String = Text = create_engine = select = None  # type: ignore
+    JSON = BigInteger = Boolean = DateTime = Index = Integer = String = Text = None  # type: ignore
+    create_engine = delete = func = inspect = select = text = None  # type: ignore
     DeclarativeBase = Mapped = mapped_column = sessionmaker = None  # type: ignore
 
 
@@ -186,6 +202,59 @@ if DeclarativeBase is not None:
         created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
         updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
+    class OwnerAnalyticsEventRow(Base):
+        """Append-only product/domain telemetry, separate from the CRM snapshot.
+
+        ISO-8601 strings are deliberate: they sort identically in PostgreSQL and
+        SQLite (the supported local test backend) and keep the event contract
+        independent of a database session timezone.
+        """
+
+        __tablename__ = "owner_analytics_events"
+
+        event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+        event_name: Mapped[str] = mapped_column(String(64), index=True)
+        schema_version: Mapped[int] = mapped_column(Integer, default=1)
+        occurred_at: Mapped[str] = mapped_column(String(40), index=True)
+        received_at: Mapped[str] = mapped_column(String(40))
+        origin: Mapped[str] = mapped_column(String(16), index=True)
+        visitor_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+        session_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+        attempt_id: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+        request_key: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+        root_order_id: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+        stage_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+        campaign_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+        link_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+        click_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+        surface: Mapped[str | None] = mapped_column(String(40), nullable=True)
+        screen_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+        action_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+        ui_version: Mapped[str | None] = mapped_column(String(40), index=True, nullable=True)
+        result: Mapped[str | None] = mapped_column(String(30), nullable=True)
+        actor_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
+        amount_kopecks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+        is_test: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+        external_id: Mapped[str | None] = mapped_column(String(100), index=True, nullable=True)
+        properties: Mapped[dict] = mapped_column(JSON, default=dict)
+
+    class OwnerAnalyticsDailyRow(Base):
+        """Long-term daily aggregate retained after raw telemetry expires."""
+
+        __tablename__ = "owner_analytics_daily"
+        __table_args__ = (
+            Index("ix_owner_analytics_daily_scope", "day", "event_name", "origin"),
+        )
+
+        day: Mapped[str] = mapped_column(String(10), primary_key=True)
+        event_name: Mapped[str] = mapped_column(String(64), primary_key=True)
+        origin: Mapped[str] = mapped_column(String(16), primary_key=True)
+        campaign_id: Mapped[str] = mapped_column(String(64), primary_key=True, default="")
+        ui_version: Mapped[str] = mapped_column(String(40), primary_key=True, default="")
+        event_count: Mapped[int] = mapped_column(BigInteger, default=0)
+        visitor_count: Mapped[int] = mapped_column(BigInteger, default=0)
+        generated_at: Mapped[str] = mapped_column(String(40))
+
 else:  # pragma: no cover
 
     class Base:
@@ -196,6 +265,7 @@ else:  # pragma: no cover
     ManagerShiftRow = None  # type: ignore
     ShiftHandoffRow = ShiftHandoffItemRow = None  # type: ignore
     ApplicationEntity = OrderEntity = WorkTaskEntity = StoreAuxRow = None  # type: ignore
+    OwnerAnalyticsEventRow = OwnerAnalyticsDailyRow = None  # type: ignore
 
 
 _engine = None
@@ -215,6 +285,31 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _ensure_analytics_columns(engine) -> None:
+    """Idempotently upgrade an existing append-only analytics table.
+
+    SQLAlchemy ``create_all`` never alters an existing table. PostgreSQL and
+    SQLite both support ``ADD COLUMN``, so the additive migration is safe for
+    the local test backend and production without rewriting event history.
+    """
+    if inspect is None or text is None:
+        return
+    inspector = inspect(engine)
+    if not inspector.has_table("owner_analytics_events"):
+        return
+    existing = {column["name"] for column in inspector.get_columns("owner_analytics_events")}
+    additions = {
+        "root_order_id": "VARCHAR(80)",
+        "stage_id": "VARCHAR(80)",
+    }
+    missing = {name: ddl for name, ddl in additions.items() if name not in existing}
+    if not missing:
+        return
+    with engine.begin() as connection:
+        for name, ddl in missing.items():
+            connection.execute(text(f"ALTER TABLE owner_analytics_events ADD COLUMN {name} {ddl}"))
+
+
 def init_crm_db() -> None:
     global _engine, _Session
     url = (settings.crm_database_url or "").strip()
@@ -225,6 +320,7 @@ def init_crm_db() -> None:
     engine = create_engine(url, pool_pre_ping=True, future=True)
     try:
         Base.metadata.create_all(engine)
+        _ensure_analytics_columns(engine)
     except Exception:
         engine.dispose()
         raise

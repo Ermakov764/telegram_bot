@@ -430,18 +430,22 @@
           <span class="ow-pill ${data.quality?.complete ? "ok" : "warn"}">${data.quality?.complete ? "импорт настроен" : "нет показов/кликов"}</span>
         </div>
         ${metricCards(data.metrics)}
-        <div class="ow-sect-head"><h2>Воронка рекламы</h2><small>Клики, запуски и заявки — разные единицы</small></div>
+        <div class="ow-sect-head"><h2>Воронка рекламы</h2><small>Переходы, люди и заказы — разные единицы; окно ${num(data.quality?.observation_days)} дн.</small></div>
         ${funnel(data.funnel)}
         ${table(data.rows, [
           { label: "Кампания", render: (row) => `<b>${esc(row.name)}</b><br><small>${esc(row.platform)} · ${esc(row.state)}</small>` },
           { label: "Показы", num: true, render: (row) => num(row.impressions) },
-          { label: "Клики", num: true, render: (row) => num(row.platform_clicks) },
+          { label: "Клики площадки", num: true, render: (row) => num(row.platform_clicks) },
           { label: "Переходы", num: true, render: (row) => num(row.tracked_clicks) },
-          { label: "Запуски", num: true, render: (row) => num(row.unique_starts) },
-          { label: "Заявки", num: true, render: (row) => num(row.submitted) },
+          { label: "Запуски, люди", num: true, render: (row) => num(row.unique_starts) },
+          { label: "Заявки, люди/шт", num: true, render: (row) => `${num(row.submitted_people)} / ${num(row.submitted)}` },
+          { label: "Платящие люди", num: true, render: (row) => num(row.unique_payers) },
           { label: "Оплаты", num: true, render: (row) => num(row.paid_orders) },
+          { label: "Когорта, люди", num: true, render: (row) => num(row.cohort_payers) },
+          { label: "Запуск → оплата", num: true, render: (row) => pct(row.cohort_conversion) },
+          { label: "CAC", num: true, render: (row) => money(row.cac_rub) },
           { label: "Расход", num: true, render: (row) => money(row.spend_rub) },
-          { label: "ROAS", num: true, render: (row) => pct(row.gross_roas) },
+          { label: "ROAS факт", num: true, render: (row) => pct(row.gross_roas) },
           { label: "", render: (row) => `<button class="ow-btn small" data-ow="campaignOpen" data-v="${esc(row.id)}">Карточка</button>` },
         ], "Кампаний пока нет. Создайте первую кампанию.")}`;
     } else if (state.tab === "product") {
@@ -449,7 +453,17 @@
         ([id, label]) => `<button class="ow-tab ${state.productTab === id ? "active" : ""}" data-ow="productTab" data-v="${id}">${label}</button>`,
       ).join("");
       let pane = "";
-      if (state.productTab === "funnel") pane = funnel(data.funnel);
+      if (state.productTab === "funnel") {
+        pane = `<p class="ow-muted">У каждого шага собственный идентификатор. «Все обязательные шаги» засчитываются только при полном наборе с учётом категории.</p>
+          ${funnel(data.funnel)}
+          ${table(data.form_steps, [
+            { label: "Шаг", render: (row) => `<code class="ow-code">${esc(row.step_id)}</code> ${esc(row.label)}` },
+            { label: "Тип", render: (row) => row.optional ? "необязательный" : row.conditional ? "условный" : "обязательный" },
+            { label: "Применимо", key: "applicable", num: true },
+            { label: "Завершили", key: "value", num: true },
+            { label: "Доля", render: (row) => pct(row.completion_rate), num: true },
+          ], "Данных по шагам формы нет")}`;
+      }
       else if (state.productTab === "buttons") {
         pane = table(data.buttons, [
           { label: "Действие", render: (row) => `<code class="ow-code">${esc(row.action_id)}</code>` },
@@ -473,14 +487,23 @@
         ], "Ошибок не зафиксировано");
       } else if (state.productTab === "time") {
         pane = `<div class="ow-grid">
-          <div class="ow-card"><div class="ow-sub">Наблюдений</div><div class="ow-kpi">${num(data.time.samples)}</div></div>
+          <div class="ow-card"><div class="ow-sub">Замеров производительности</div><div class="ow-kpi">${num(data.time.samples)}</div></div>
           <div class="ow-card"><div class="ow-sub">p50</div><div class="ow-kpi">${num(data.time.p50_ms)} мс</div></div>
           <div class="ow-card"><div class="ow-sub">p90</div><div class="ow-kpi">${num(data.time.p90_ms)} мс</div></div>
-        </div>`;
+          <div class="ow-card"><div class="ow-sub">Замеров шагов</div><div class="ow-kpi">${num(data.time.form_samples)}</div></div>
+        </div>
+        ${table(data.time.form_steps, [
+          { label: "Шаг", render: (row) => `<code class="ow-code">${esc(row.step_id)}</code> ${esc(row.label)}` },
+          { label: "Замеров", key: "samples", num: true },
+          { label: "p50", render: (row) => `${num(row.p50_ms)} мс`, num: true },
+          { label: "p90", render: (row) => `${num(row.p90_ms)} мс`, num: true },
+        ], "Длительность шагов ещё не накоплена")}`;
       } else if (state.productTab === "devices") {
         pane = table(data.devices, [
           { label: "Платформа", key: "platform" },
           { label: "События", key: "events", num: true },
+          { label: "Люди", key: "visitors", num: true },
+          { label: "Сессии", key: "sessions", num: true },
         ], "Устройство неизвестно: нет данных Mini App");
       } else if (state.productTab === "feedback") {
         pane = `<div class="ow-grid">
@@ -493,13 +516,14 @@
           { label: "Версия", key: "version" },
           { label: "События", key: "events", num: true },
           { label: "Ошибки", key: "errors", num: true },
-          { label: "Отправки", key: "submitted", num: true },
+          { label: "Отправки CRM", key: "submitted", num: true },
+          { label: "Люди", key: "visitors", num: true },
         ], "Версии интерфейса не зафиксированы");
       }
       body = `${metricCards([
-        { label: "Событий телеметрии", value: data.quality?.event_count || 0, unit: "count", quality: data.quality?.complete ? "complete" : "partial" },
-        { label: "Попыток формы", value: data.funnel?.find((row) => row.id === "started")?.value || 0, unit: "count", quality: "partial" },
-        { label: "Отправлено из попытки", value: data.funnel?.find((row) => row.id === "submitted")?.value || 0, unit: "count", quality: "partial" },
+        { label: "Событий телеметрии", value: data.quality?.event_count ?? null, unit: "count", quality: data.quality?.complete ? "complete" : "partial" },
+        { label: "Попыток формы", value: data.funnel?.find((row) => row.id === "started")?.value ?? null, unit: "count", quality: "partial" },
+        { label: "Заявок создано на сервере", value: data.funnel?.find((row) => row.id === "submitted")?.value ?? null, unit: "count", quality: "partial" },
         { label: "Ошибки действий", value: (data.errors || []).reduce((sum, row) => sum + row.count, 0), unit: "count", quality: "partial" },
       ])}
       <div class="ow-tabs ow-subtabs">${sub}</div>${pane}`;

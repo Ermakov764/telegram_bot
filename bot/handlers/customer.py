@@ -292,6 +292,7 @@ def _track_product(
     *,
     attempt_id: str | None = None,
     screen_id: str | None = None,
+    action_id: str | None = None,
     properties: dict | None = None,
 ) -> None:
     """Best-effort UX telemetry; never affects the customer flow."""
@@ -301,7 +302,7 @@ def _track_product(
         track_product_event(
             store, telegram_id=uid, event_name=event_name,
             attempt_id=attempt_id, session_id=attempt_id, screen_id=screen_id,
-            properties=properties,
+            action_id=action_id, properties=properties,
         )
     except Exception:
         log.debug("Customer telemetry failed", exc_info=True)
@@ -430,6 +431,7 @@ async def new_application(message: Message, state: FSMContext) -> None:
         properties={"surface": "telegram_bot"},
     )
     _track_product(uid, "screen_opened", attempt_id=app.id, screen_id="new_application")
+    _track_draft_step(app, "work_type", viewed=True)
     await state.set_state(NewApplication.work_type)
     await state.update_data(app_id=app.id, draft_cleanup_ids=[])
     store.clear_customer_active_dialog(uid)
@@ -441,6 +443,22 @@ async def _draft_app(state: FSMContext):
     data = await state.get_data()
     app = store.applications.get(data.get('app_id', ''))
     return app if app and app.status == 'draft' else None
+
+
+def _track_draft_step(app, step, *, viewed: bool = False) -> None:
+    if not app or not step:
+        return
+    _track_product(
+        app.customer_telegram_id,
+        "form_step_viewed" if viewed else "form_step_completed",
+        attempt_id=app.id, screen_id=step,
+        properties={"step_id": step, "field_id": step},
+    )
+    if viewed:
+        _track_product(
+            app.customer_telegram_id, "screen_opened",
+            attempt_id=app.id, screen_id=step,
+        )
 
 
 async def _draft_step(message, state, app, step):
@@ -455,12 +473,15 @@ async def _draft_step(message, state, app, step):
                 await state.update_data(draft_date=value.date().isoformat())
             else:
                 step = "customer_deadline"
+        _track_draft_step(app, step, viewed=True)
         await wizard.show_step(message, state, app, step)
 
 
 async def _draft_advance(message, state, app, completed_step):
     data = await state.get_data()
     sequence = wizard.steps(app)
+    if wizard.completed(app, completed_step):
+        _track_draft_step(app, completed_step)
     if data.get("draft_editing"):
         missing = next(
             (step for step in sequence[:-1] if not wizard.completed(app, step)), None
@@ -520,6 +541,11 @@ async def recover_draft_callback(callback: CallbackQuery, state: FSMContext) -> 
         )
         return
     app = max(drafts, key=lambda item: item.created_at)
+    _track_product(
+        app.customer_telegram_id, "application_resumed",
+        attempt_id=app.id, screen_id="new_application",
+        properties={"step_id": "work_type"},
+    )
     await state.update_data(
         app_id=app.id,
         draft_cleanup_ids=[],
@@ -613,6 +639,12 @@ async def draft_navigation(callback: CallbackQuery, state: FSMContext) -> None:
     if action == "noop":
         return
     if action == "step" and value in wizard.steps(app):
+        if value != current:
+            _track_product(
+                app.customer_telegram_id, "form_step_back",
+                attempt_id=app.id, screen_id=value,
+                properties={"step_id": value, "reason_code": "navigation"},
+            )
         return await _draft_step(target, state, app, value)
     if (
         action == "next"
@@ -823,15 +855,13 @@ async def draft_text_input(message: Message, state: FSMContext) -> None:
                 )
             app.work_details["parts"] = lines
     except ValueError as exc:
+        _track_product(
+            app.customer_telegram_id, "form_validation_error",
+            attempt_id=app.id, screen_id=step,
+            properties={"step_id": step, "field_id": step, "error_code": "step_validation"},
+        )
         return await wizard.show_step(message, state, app, step, error=str(exc))
     store.save()
-    _track_product(
-        message.from_user.id,
-        "form_step_completed",
-        attempt_id=app.id,
-        screen_id=step,
-        properties={"step_id": step, "field_id": step},
-    )
     await _draft_advance(message, state, app, step)
 
 
@@ -864,6 +894,7 @@ async def _begin_attachments_step(message: Message, state: FSMContext) -> None:
     app = await _draft_app(state)
     if not app:
         return
+    _track_draft_step(app, "attachments", viewed=True)
     await state.set_state(NewApplication.attachments)
     await state.update_data(att_overflow_note="")
     await send_attachments_prompt(message, state, app.id)
@@ -893,6 +924,10 @@ async def _show_confirm(message: Message, state: FSMContext) -> None:
     )
     if app.description and app.description not in ("-", "—"):
         text += f"\n<b>Пожелания</b>\n{escape_html(app.description)}\n"
+    _track_product(
+        app.customer_telegram_id, "screen_opened",
+        attempt_id=app.id, screen_id="confirm",
+    )
     await state.set_state(NewApplication.confirm)
     await state.update_data(draft_editing=False)
     await wizard.render(
@@ -987,9 +1022,24 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
         return await callback.answer("Заявка недоступна.", show_alert=True)
     if app.status != 'draft':
         return await callback.answer('Заявка уже отправлена.')
+    _track_product(
+        callback.from_user.id, "action_started",
+        attempt_id=app.id, screen_id="confirm", action_id="submit_application",
+        properties={"action_id": "submit_application"},
+    )
     from bot.application_details import validate_application_details
     error = validate_application_details(app)
     if error:
+        _track_product(
+            callback.from_user.id, "action_failed",
+            attempt_id=app.id, screen_id="confirm", action_id="submit_application",
+            properties={"action_id": "submit_application", "error_code": "application_validation"},
+        )
+        _track_product(
+            callback.from_user.id, "form_validation_error",
+            attempt_id=app.id, screen_id="confirm",
+            properties={"action_id": "submit_application", "error_code": "application_validation"},
+        )
         if "срок" in error.lower():
             await state.update_data(draft_editing=True)
             if callback.message:
@@ -1009,6 +1059,11 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
 
     app = store.submit_application(app_id)
     if not app:
+        _track_product(
+            callback.from_user.id, "action_failed",
+            attempt_id=app_id, screen_id="confirm", action_id="submit_application",
+            properties={"action_id": "submit_application", "error_code": "submit_rejected"},
+        )
         await state.clear()
         if msg:
             try:
@@ -1019,6 +1074,11 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
                 pass
         return
 
+    _track_product(
+        callback.from_user.id, "action_succeeded",
+        attempt_id=app.id, screen_id="confirm", action_id="submit_application",
+        properties={"action_id": "submit_application"},
+    )
     chat_id = msg.chat.id  # type: ignore[union-attr]
     if msg and msg.message_id:
         await draft_track_msg(state, msg)

@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from bot import owner_analytics, owner_model, owner_reports, storage
 from bot.config import settings
 from bot.owner_access_api import owner_user
-from bot.owner_events import record_product_event, resolve_start
+from bot.owner_events import is_internal_telegram_id, record_product_event, resolve_start
 from bot.owner_model import new_id, now_iso, now_utc, public_error
 from bot.webapp_auth import WebAppUser
 
@@ -1415,6 +1415,7 @@ def _validate_setting(key: str, value: Any) -> Any:
         "observation_days": (1, 365), "min_sample": (1, 10000),
         "conversion_delta_pp": (0, 100), "low_margin_percent": (0, 100),
         "report_ttl_days": (1, 365), "telemetry_retention_days": (1, 3650),
+        "analytics_aggregate_retention_days": (30, 36500),
         "finance_retention_days": (30, 36500),
     }
     low, high = ranges[key]
@@ -1491,8 +1492,7 @@ async def telemetry_events(
 ):
     if not (settings.owner_analytics_secret or "").strip():
         _fail(503, "TELEMETRY_UNAVAILABLE", "Сбор телеметрии не настроен")
-    role = _st().get_role(user.telegram_id)
-    is_test = role in {"manager", "administrator", "superuser", "executor"}
+    is_test = is_internal_telegram_id(_st(), user.telegram_id)
     accepted, duplicates, rejected = [], [], []
     for event in body.events:
         try:

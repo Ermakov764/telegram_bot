@@ -133,7 +133,9 @@ async def main() -> None:
             assert product.status_code == 200, product.text
             product_data = product.json()
             funnel = {row["id"]: row["value"] for row in product_data["funnel"]}
-            assert funnel["started"] >= 1 and funnel["category"] >= 1 and funnel["step"] >= 1
+            assert funnel["started"] >= 1 and funnel["work_type"] >= 1 and funnel["topic"] >= 1
+            # A single completed field must not count as all required steps.
+            assert funnel["step"] == 0, funnel
             assert product_data["quality"]["event_count"] >= 3
 
             forbidden_setting = await client.patch(
@@ -223,7 +225,11 @@ async def main() -> None:
             row = marketing.json()["rows"][0]
             assert row["spend_rub"] == 2500.0 and row["impressions"] == 50000
             assert row["ctr"] == 3.0 and row["tracked_clicks"] == 1 and row["matched_clicks"] == 1
-            assert row["submitted"] == 1 and row["paid_orders"] == 1 and row["receipts_rub"] == 10000.0
+            assert row["unique_starts"] == 1 and row["submitted_people"] == 1
+            assert row["submitted"] == 1 and row["unique_payers"] == 1 and row["paid_orders"] == 1
+            assert row["receipts_rub"] == 10000.0 and row["cohort_payers"] == 1
+            assert row["cac_rub"] == 2500.0
+            assert "click_paid" not in row
 
             accrual = await client.post(
                 "/api/superuser/finance/manager-accruals", headers=owner,

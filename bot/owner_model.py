@@ -18,6 +18,7 @@ OWNER_SETTINGS_DEFAULTS: dict[str, Any] = {
     "low_margin_percent": 20.0,
     "report_ttl_days": 7,
     "telemetry_retention_days": 180,
+    "analytics_aggregate_retention_days": 3650,
     "finance_retention_days": 3650,
     "notifications_enabled": False,
 }
@@ -29,7 +30,8 @@ OWNER_SETTINGS_LABELS = {
     "conversion_delta_pp": "Порог изменения конверсии, п.п.",
     "low_margin_percent": "Порог низкой маржи, %",
     "report_ttl_days": "Срок хранения отчёта, дней",
-    "telemetry_retention_days": "Хранение продуктовой телеметрии, дней",
+    "telemetry_retention_days": "Хранение сырых событий аналитики, дней",
+    "analytics_aggregate_retention_days": "Хранение суточных агрегатов аналитики, дней",
     "finance_retention_days": "Хранение финансовых фактов, дней",
     "notifications_enabled": "Сигналы владельцу в Telegram",
 }
@@ -44,7 +46,7 @@ FINANCE_TYPES = {
     "correction": "Корректировка",
 }
 
-METRIC_VERSION = "1.0"
+METRIC_VERSION = "1.1"
 
 
 def now_utc() -> datetime:

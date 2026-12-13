@@ -23,6 +23,10 @@ def main() -> None:
         settings.owner_analytics_secret = "owner-integrity-secret"
         settings.bot_username = "OwnerIntegrityBot"
         settings.webapp_public_url = "https://owner.example"
+        settings.crm_database_url = ""
+        settings.crm_use_pg_store = False
+        settings.crm_store_primary = False
+        settings.crm_normalized_store = False
         storage.DATA_DIR = Path(directory)
         storage.DATA_FILE = Path(directory) / "store.json"
         st = storage.MemoryStore()
@@ -77,13 +81,23 @@ def main() -> None:
             st, date_from="2026-12-10", date_to="2026-12-11", timezone_name="Europe/Moscow",
         )
         funnel = {row["id"]: row["value"] for row in product["funnel"]}
-        assert funnel == {
-            "started": 1, "category": 1, "step": 1, "submitted": 1, "cancelled": 0,
-        }, funnel
+        assert funnel["started"] == 1, funnel
+        assert funnel["work_type"] == 1, funnel
+        assert funnel["topic"] == 1, funnel
+        # One completed field is not the full required step set.
+        assert funnel["step"] == 0, funnel
+        assert funnel["submitted"] == 1 and funnel["cancelled"] == 0, funnel
+        required_step = next(row for row in product["form_steps"] if row["id"] == "topic")
+        assert required_step["required"] is True, required_step
+        optional_step = next(row for row in product["form_steps"] if row["id"] == "description")
+        assert optional_step["optional"] is True, optional_step
         assert product["quality"]["event_count"] == 5, product["quality"]
         assert product["quality"]["submitted_count"] == 1, product["quality"]
+        assert next(row for row in product["versions"] if row["version"] == "bot_v1")["submitted"] == 1
         assert product["buttons"][0]["started"] == 1 and product["buttons"][0]["success"] == 1
-        assert product["devices"] == [{"platform": "android", "events": 5}]
+        assert product["devices"] == [{
+            "platform": "android", "events": 5, "visitors": 1, "sessions": 1,
+        }]
 
 
         unpaid_stage = ApplicationDraft(
