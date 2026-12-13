@@ -55,9 +55,13 @@ async def main():
                     assert result.json()['label'] == 'Получение подтверждено'
                     assert (await client.post('/api/executor/payments/paid/feedback',json={'action':'missing'})).status_code == 409
                     assert storage.MemoryStore().executor_payouts[0]['received_at']
-                    with patch('bot.file_service_client.fetch_original', return_value=(b'%PDF-test','application/pdf')):
+                    with patch('bot.file_service_client.fetch_original', return_value=(b'%PDF-test','application/octet-stream')):
                         receipt = await client.get('/api/executor/payments/paid/receipt')
                         assert receipt.content == b'%PDF-test'
+                        assert receipt.headers['content-type'] == 'application/pdf'
+                    with patch('bot.file_service_client.fetch_original', return_value=(b'\x89PNG\r\n\x1a\n', 'application/octet-stream')):
+                        receipt = await client.get('/api/executor/payments/paid/receipt')
+                        assert receipt.headers['content-type'] == 'image/png'
                     assert (await client.post('/api/executor/payments/orders/foreign/message',json={'text':'test'})).status_code == 404
                     assert (await client.post('/api/executor/payments/orders/own/message',json={'text':'Вопрос'})).status_code == 200
                     api.dependency_overrides.clear()

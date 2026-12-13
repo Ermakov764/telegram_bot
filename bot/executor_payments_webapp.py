@@ -194,7 +194,13 @@ async def receipt(payout_id: str, user: WebAppUser = Depends(executor_user)):
         async def load(bot):
             return await download_telegram_file(bot, item['file_id'])
         raw, mime, _ = await _with_bot(load)
-    safe_mime = mime if mime in {'image/jpeg', 'image/png', 'image/webp', 'application/pdf'} else 'application/octet-stream'
+    from bot.manager_chat import resolve_content_mime
+    detected_mime = resolve_content_mime(raw, None, '')
+    if detected_mime == 'application/octet-stream':
+        detected_mime = resolve_content_mime(raw, mime, item.get('name', ''))
+    safe_mime = detected_mime if detected_mime in {
+        'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp', 'application/pdf'
+    } else 'application/octet-stream'
     return Response(raw, media_type=safe_mime, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
 

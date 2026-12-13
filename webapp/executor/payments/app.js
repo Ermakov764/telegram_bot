@@ -88,14 +88,24 @@ function openDetail(id) {
     if (receiptUrl) URL.revokeObjectURL(receiptUrl);
     receiptUrl = URL.createObjectURL(blob);
     $('preview-body').replaceChildren();
-    let viewer;
-    if (blob.type.startsWith('image/')) { viewer = element('img'); viewer.alt = 'Чек перевода'; }
-    else if (blob.type === 'application/pdf') { viewer = element('iframe'); viewer.title = 'Чек перевода PDF'; }
-    if (viewer) { viewer.src = receiptUrl; $('preview-body').append(viewer); }
-    else $('preview-body').append(element('p','Скачайте чек для просмотра.'));
     $('download').href = receiptUrl;
     $('download').download = 'receipt-' + row.number + (blob.type === 'application/pdf' ? '.pdf' : blob.type.startsWith('image/') ? '.' + blob.type.split('/')[1] : '');
     $('preview').showModal();
+    try {
+      if (blob.type.startsWith('image/')) {
+        const viewer = element('img');
+        viewer.alt = 'Чек перевода';
+        viewer.src = receiptUrl;
+        viewer.onerror = () => $('preview-body').replaceChildren(element('p','Не удалось открыть изображение чека. Попробуйте загрузить его повторно.'));
+        $('preview-body').append(viewer);
+      } else if (blob.type === 'application/pdf') {
+        await window.ManagerPdfViewer.renderPdfCanvas($('preview-body'), blob, {fileName:'Чек перевода'});
+      } else {
+        $('preview-body').append(element('p','Предпросмотр этого формата недоступен. Можно скачать оригинал.'));
+      }
+    } catch (error) {
+      $('preview-body').replaceChildren(element('p','Не удалось отобразить чек. Закройте окно и попробуйте ещё раз.'));
+    }
   }));
   if (!['paid','expected','amount_pending'].includes(row.status)) {
     actions.append(action('Реквизиты в боте',async () => {
