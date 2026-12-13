@@ -261,18 +261,7 @@ function renderView(data) {
   hide($("panelPending"));
   hide($("panelBlocked"));
   hide($("panelPay"));
-  hide($("panelQuote"));
   hide($("bannerReject"));
-
-  if (data.can_accept_quote) {
-    show($("panelQuote"));
-    $("quotePrice").textContent = formatRub(data.price_rub_quote || data.total_price_rub) || "—";
-    $("btnAcceptQuote").disabled = false;
-    $("quoteSchedule").innerHTML = (data.payment_schedule || [])
-      .map((row) => `<li>${row.payment_code || "П" + row.sequence}: ${formatRub(row.amount_rub) || "—"}${row.before_delivery ? " — до выдачи" : " — до начала работы"}</li>`)
-      .join("");
-    return;
-  }
 
   if (data.payment_pending) {
     show($("panelPending"));
@@ -288,7 +277,10 @@ function renderView(data) {
 
   if (!data.can_pay) {
     show($("panelBlocked"));
-    if (data.status !== "awaiting_payment") {
+    if (data.status === "awaiting_requisites") {
+      $("blockedTitle").textContent = "Ожидаем реквизиты";
+      $("blockedText").textContent = "Менеджер добавит реквизиты, после этого здесь появится оплата. По вопросам цены напишите менеджеру в боте.";
+    } else if (data.status !== "awaiting_payment") {
       $("blockedTitle").textContent = "Оплата не требуется";
       $("blockedText").textContent =
         "Заявка уже на другом этапе. Вернитесь в бот и откройте карточку.";
@@ -439,28 +431,7 @@ $("btnSubmit")?.addEventListener("click", async () => {
   }
 });
 
-$("btnAcceptQuote")?.addEventListener("click", async () => {
-  if (!appId) return;
-  const btn = $("btnAcceptQuote");
-  btn.disabled = true;
-  btn.textContent = "Принимаем…";
-  try {
-    const res = await fetch(
-      apiUrl(`/api/customer/applications/${encodeURIComponent(appId)}/quote/accept`),
-      { method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: "{}" },
-    );
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(parseApiError(body, res.statusText || "Не удалось принять цену"));
-    tg?.HapticFeedback?.notificationOccurred?.("success");
-    if (body.application) renderView(body.application);
-    else await loadPayment();
-  } catch (e) {
-    btn.disabled = false;
-    tg?.showAlert?.(String(e.message || e));
-  } finally {
-    btn.textContent = "Принять цену";
-  }
-});
+
 
 $("btnCloseTop")?.addEventListener("click", closeApp);
 $("btnErrorClose")?.addEventListener("click", closeApp);

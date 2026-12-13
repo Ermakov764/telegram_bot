@@ -161,7 +161,7 @@ async def quote(st, app, user, payload, *, deliver: bool = True):
             raw_values["fee"] = str(round(tariff["price_rub"] * 0.3))
         payload = {**payload, "values": raw_values}
     values, price, fee, title, description, requisites, client_due, executor_due, stages, stage_mode = validated_quote(payload)
-    require_acceptance = bool(values.get("requireAcceptance", True))
+    require_acceptance = False
     files = panel.file_catalog(st, app)
     selected = [key for key, item in app.manager_panel.get("materials", {}).items() if item.get("selected")]
     require(all(key in files and files[key]["category"] == "material" and app.manager_panel["materials"][key].get("status") == "accepted" for key in selected), "В ТЗ можно включить только одобренные материалы")
@@ -239,7 +239,7 @@ async def _flush_outbox(st, app, bot=None):
                     f"{escape_html(app.topic or 'Работа')}\n\n"
                     f"Стоимость работы — {app.price_rub} ₽\n"
                     f"Текущий платёж — {app.amount_due()} ₽\n\n"
-                    "Откройте экран оплаты, проверьте условия и график. "
+                    "Откройте экран оплаты. "
                     "После перевода по реквизитам приложите чек и отправьте его на проверку.\n"
                     "Вернуться к платежу можно через кнопку «Оплата» в меню бота."
                 )

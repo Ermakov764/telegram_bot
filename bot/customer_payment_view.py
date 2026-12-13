@@ -46,7 +46,7 @@ def customer_payment_payload(app: ApplicationDraft) -> dict[str, Any]:
         "quote_status": app.status,
         "quote_sent_at": app.quote_sent_at,
         "quote_accepted_at": app.quote_accepted_at,
-        "can_accept_quote": app.status == "quote_sent",
+        "can_accept_quote": False,
         "price_rub_quote": app.price_rub,
         "overpayment_rub": sum(
             int(stage.get("overpayment_rub") or 0)

@@ -2987,6 +2987,8 @@ class MemoryStore:
         app = self.applications.get(app_id)
         if not app:
             return None
+        # Price negotiation happens in the customer-manager conversation.
+        require_acceptance = False
         old_price = app.price_rub
         old_schedule = [dict(row) for row in (app.payment_schedule or app.payment_stages)]
         app.price_rub = int(price_rub)
@@ -3056,7 +3058,7 @@ class MemoryStore:
         old_status = app.status
         app.status = "quote_sent" if require_acceptance else "awaiting_payment"
         app.quote_sent_at = utc_now_iso() if require_acceptance else None
-        app.quote_accepted_at = None if require_acceptance else utc_now_iso()
+        app.quote_accepted_at = None
         app.quote_acceptance_required = bool(require_acceptance)
         app.payment_requisites = (payment_requisites or "").strip()[:2000]
         app.quoted_at = utc_now_iso()
@@ -3078,43 +3080,10 @@ class MemoryStore:
         self.save()
         return app
     def accept_quote(self, app_id: str, customer_id: int) -> tuple[ApplicationDraft | None, str | None]:
-        from bot.audit import record_status_change
-
         app = self.applications.get(app_id)
         if not app or app.customer_telegram_id != int(customer_id):
             return None, "Заявка не найдена"
-        if app.status != "quote_sent":
-            return None, "Цена уже принята или ещё не выставлена"
-        old_status = app.status
-        app.quote_accepted_at = utc_now_iso()
-        app.status = "awaiting_requisites"
-        record_status_change(
-            self, entity_type="application", entity_id=app.id, old_status=old_status,
-            new_status=app.status, actor_id=customer_id, actor_role="customer",
-            reason="Заказчик принял цену", source="customer_webapp",
-        )
-        self._create_work_task(
-            "send_requisites", "application", app.id, priority=11,
-            preview="Заказчик принял цену — отправьте реквизиты",
-        )
-        self.push_customer_message(
-            app.customer_telegram_id,
-            "Цена принята. Менеджер отправит реквизиты для первого платежа.",
-            kind="message", application_id=app.id,
-        )
-        self.manager_inbox.append(
-            {
-                "type": "quote_accepted",
-                "application_id": app.id,
-                "text": f"Заказчик {app.customer_number} принял цену — отправьте реквизиты.",
-                "at": utc_now_iso(),
-            }
-        )
-        self.save()
-        from bot.panel_feed import touch_manager_panel_feed
-
-        touch_manager_panel_feed()
-        return app, None
+        return None, "Принятие цены больше не требуется. Откройте оплату или напишите менеджеру."
 
     def send_requisites(
         self,

@@ -26,7 +26,17 @@ async def main():
             foreign.topic = 'Private foreign application'
             foreign.status = 'awaiting_payment'
             with patch.object(customer, 'store', store), patch.object(settings, 'webapp_public_url', 'https://example.test'):
+                app.status = 'quote_sent'
+                app.quote_acceptance_required = True
+                app.payment_requisites = 'Bank details'
                 text, keyboard = customer.customer_payments_page(1)
+                assert app.status == 'awaiting_payment'
+                assert not app.quote_acceptance_required
+                _, error = store.accept_quote(app.id, 1)
+                assert 'больше не требуется' in error
+                updated = store.set_quoted(app.id, 1000, payment_requisites='Bank details', require_acceptance=True)
+                assert updated.status == 'awaiting_payment'
+                assert not updated.quote_acceptance_required
                 assert foreign.topic not in text
                 links = [button for row in keyboard.inline_keyboard for button in row if button.web_app]
                 assert len(links) == 8

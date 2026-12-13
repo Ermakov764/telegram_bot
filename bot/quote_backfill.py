@@ -35,10 +35,20 @@ def _quote_log_rows(app: ApplicationDraft, mem: "MemoryStore") -> list[dict]:
 
 def backfill_quote_fields(app: ApplicationDraft, mem: "MemoryStore") -> bool:
     """Заполнить price_rub / payment_requisites из сообщения kind=quote. Возвращает changed."""
+    migrated = False
+    if app.status == "quote_sent" and app.price_rub:
+        app.status = "awaiting_requisites"
+        app.quote_acceptance_required = False
+        migrated = True
+    if app.status == "awaiting_requisites" and app.price_rub and (app.payment_requisites or "").strip():
+        app.status = "awaiting_payment"
+        app.quote_acceptance_required = False
+        mem.complete_tasks(app.id, task_types={"send_requisites"})
+        migrated = True
     if app.status not in ("awaiting_payment", "awaiting_price"):
-        return False
+        return migrated
     if app.price_rub and (app.payment_requisites or "").strip():
-        return False
+        return migrated
     changed = False
     for row in reversed(_quote_log_rows(app, mem)):
         text = (row.get("text") or "").strip()

@@ -1101,6 +1101,12 @@ def _customer_main_menu_nav(text: str | None) -> bool:
 def customer_payments_page(uid: int, page: int = 0):
     from bot.customer_payment_webapp import customer_payment_webapp_button
     from bot.formatting import escape_html
+    from bot.quote_backfill import backfill_quote_fields
+    changed = False
+    for app in store.customer_applications(uid):
+        changed = backfill_quote_fields(app, store) or changed
+    if changed:
+        store.save()
     pending = [app for app in store.customer_applications(uid)
                if app.status in {"quote_sent", "awaiting_requisites", "awaiting_payment", "payment_reported"}
                or store.has_open_payment_verify(app.id)]
@@ -1111,7 +1117,7 @@ def customer_payments_page(uid: int, page: int = 0):
     for app in pending[page * 8:(page + 1) * 8]:
         number = app.customer_number or app.id[:8]
         checking = store.has_open_payment_verify(app.id)
-        status = "На проверке" if checking else "Согласуйте условия" if app.status == "quote_sent" else "Ожидаем реквизиты" if app.status == "awaiting_requisites" else "К оплате"
+        status = "На проверке" if checking else "Ожидаем реквизиты" if app.status == "awaiting_requisites" else "К оплате"
         lines.append(f"\n<b>{escape_html(number)} · {escape_html((app.topic or 'Заявка')[:100])}</b>\n{status} · {app.amount_due() or 0} ₽")
         button = customer_payment_webapp_button(app.id)
         if button:
@@ -1908,15 +1914,13 @@ async def customer_accept_quote(callback: CallbackQuery) -> None:
     if not app or app.customer_telegram_id != callback.from_user.id:
         await callback.answer("Не найдено", show_alert=True)
         return
-    updated, error = store.accept_quote(app.id, callback.from_user.id)
-    if not updated:
-        await callback.answer(error or "Цена недоступна", show_alert=True)
-        return
-    await callback.answer("Цена принята")
+    from bot.quote_backfill import backfill_quote_fields
+    from bot.customer_payment_webapp import customer_quote_notify_kb
+    if backfill_quote_fields(app, store):
+        store.save()
+    await callback.answer("Принятие цены больше не требуется. Откройте оплату.", show_alert=True)
     if callback.message:
-        await callback.message.answer(
-            "✅ Цена принята. Менеджер отправит реквизиты для первого платежа."
-        )
+        await callback.message.edit_reply_markup(reply_markup=customer_quote_notify_kb(app.id))
 
 
 @router.callback_query(F.data.startswith("cust:pay:req:"))

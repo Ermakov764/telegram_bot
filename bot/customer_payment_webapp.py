@@ -36,12 +36,11 @@ def customer_quote_notify_kb(
     rows: list[list[InlineKeyboardButton]] = []
     payment_button = customer_payment_webapp_button(application_id)
     if payment_button:
-        payment_button.text = "Условия и оплата" if accept_quote else "Открыть оплату"
+        payment_button.text = "Открыть оплату"
         rows.append([payment_button])
     else:
-        if accept_quote:
-            rows.append([InlineKeyboardButton(text="Принять цену", callback_data=f"cust:quote:ok:{p}")])
         rows.append([InlineKeyboardButton(text="Оплатить", callback_data=f"cust:pay:req:{p}")])
+    rows.append([InlineKeyboardButton(text="Написать менеджеру", callback_data=f"cust:chat:{p}")])
     rows.append([InlineKeyboardButton(text="Открыть заявку", callback_data=f"cust:open:{p}")])
     rows.append([InlineKeyboardButton(text="Все оплаты", callback_data="cust:payments:0")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
