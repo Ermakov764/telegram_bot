@@ -54,33 +54,33 @@ def browser(port, st, app):
         assert unchecked.evaluate("e => getComputedStyle(e).borderTopStyle") == "solid"
         page.evaluate("materialDialog.close()")
         page.evaluate("(id) => { selected = id; showModal(); }", app.id)
-        assert page.locator("[data-quote-upload]").is_visible()
-        assert not page.locator("#orderFiles").is_visible()
+        assert page.locator("[data-quote-upload]").count() == 0
         assert page.locator("#matQuoteSelected .file").count() == 1
-        assert "Дополнительные материалы" not in page.locator("#fields").inner_text()
-        with page.expect_file_chooser() as chooser:
-            page.locator("[data-quote-upload]").click()
-        chooser.value.set_files({"name": "manager-notes.txt", "mimeType": "text/plain", "buffer": b"instructions"})
-        page.wait_for_function("document.getElementById('quoteUploadStatus').textContent.includes('Загружено файлов')")
-        assert page.locator("#matQuoteSelected .file").count() == 2, page.evaluate("({html:$('matQuoteSelected').innerHTML, material:quoteRow.materialSpace})")
-        assert "manager-notes.txt" in page.locator("#matQuoteSelected").inner_text()
-        assert sum(x.get("selected", False) for x in app.manager_panel["materials"].values()) == 2
         page.locator("[data-mat-quote]").click()
-        assert page.locator("[data-mat-select]:checked").count() == 2
-        selected_id = page.locator("[data-mat-select]:checked").first.get_attribute("data-mat-select")
-        page.locator(f'[data-mat-select="{selected_id}"]').uncheck()
+        page.locator(".mat-upload summary").click()
+        page.locator("#matUpload").set_input_files({"name": "manager-notes.txt", "mimeType": "text/plain", "buffer": b"instructions"})
+        page.locator("[data-mat-upload]").click()
+        page.wait_for_function("matState(matRow).items.some(item => fileRegistry.get(item.id)?.name === 'manager-notes.txt')")
+        uploaded_id = page.evaluate("matState(matRow).items.find(item => fileRegistry.get(item.id)?.name === 'manager-notes.txt').id")
+        page.locator(f'[data-mat-select="{uploaded_id}"]').check()
         page.wait_for_function("pendingMaterialSelections.size === 0")
         page.locator("[data-mat-close]").last.click()
+        assert page.locator("#matQuoteSelected .file").count() == 2
+        page.locator(f'[data-quote-remove="{uploaded_id}"]').click()
+        page.wait_for_function("pendingMaterialSelections.size === 0")
         assert page.locator("#matQuoteSelected .file").count() == 1
-        page.evaluate("document.getElementById('modal').close()")
+        assert uploaded_id in app.manager_panel["materials"]
+        assert not app.manager_panel["materials"][uploaded_id]["selected"]
+        # File names use the existing preview action.
+        assert page.locator("#matQuoteSelected [data-preview-file]").count() == 1
+        page.evaluate("document.querySelector('[data-quote-section=payment]')?.click()")
+        page.locator("[data-payment-mode=stages]").evaluate("e => e.click()")
+        assert page.locator("#paymentMode").input_value() == "stages"
+        assert page.locator("[data-payment-mode=stages]").get_attribute("aria-pressed") == "true"
         page.reload()
         page.wait_for_function('typeof serverConnected !== "undefined" && serverConnected')
         page.evaluate("(id) => ensureManagerRowHydrated(id).then(() => { selected = id; showModal(); })", app.id)
         assert page.locator("#matQuoteSelected .file").count() == 1
-        assert "manager-notes.txt" in page.locator("#matQuoteSelected").inner_text()
-        page.locator("#matQuoteSelected").scroll_into_view_if_needed()
-        page.wait_for_timeout(400)
-        page.screenshot(path="/tmp/manager-selected-materials.png")
         assert not errors, errors
         b.close()
         print(

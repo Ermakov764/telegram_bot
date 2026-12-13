@@ -5152,3 +5152,12 @@ body.server-offline .shell .foot { pointer-events:auto; opacity:1; filter:none; 
 #matQuoteSelected .file { overflow-wrap: anywhere; }
 .mat-file-top input[type="checkbox"] { flex-shrink: 0; background-color: var(--bg); }
 .mat-file-top input[type="checkbox"]:checked { background-color: var(--blue); }
+
+.quote-selected-file { display: flex; align-items: center; gap: 8px; }
+.quote-selected-file .quote-file-name { flex: 1; min-width: 0; text-align: left; background: transparent; border: 0; color: var(--text); padding: 8px 0; overflow-wrap: anywhere; }
+.quote-selected-file .quote-file-remove { flex: 0 0 36px; width: 36px; min-height: 36px; padding: 6px; }
+#modal.quote-modal label.verify-check { display: flex; align-items: flex-start; gap: 10px; margin: 18px 0; }
+#modal.quote-modal .verify-check input[type="checkbox"] { appearance: auto; width: 20px; height: 20px; flex: 0 0 20px; padding: 0; margin: 2px 0 0; accent-color: var(--blue); }
+.payment-mode-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.payment-mode-buttons button[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: #142033; }
+#paymentMode[hidden] { display: none; }

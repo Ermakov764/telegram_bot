@@ -662,7 +662,8 @@ function refreshOpenDialogs() {
 }
 
 async function uploadManagerFiles(row, files, category, comment = "") {
-  if (requestBusy || !files.length) return [];
+  if (!files.length) return [];
+  if (requestBusy && !(await waitForRequestIdle())) return [];
   if (!serverConnected && !(await ensureServerConnection())) return [];
   const identity = JSON.stringify([row.id, category, comment, ...files.map(file => [file.name, file.size, file.lastModified])]);
   const requestId = uploadIds.get(identity) || crypto.randomUUID();
@@ -673,6 +674,7 @@ async function uploadManagerFiles(row, files, category, comment = "") {
     const snapshot = await serverApi.upload(row.id, files, category, row.version, requestId, comment);
     uploadIds.delete(identity);
     applyServerSnapshot(snapshot, {renderPage:false});
+    mergeRequestDetail(await serverApi.requestDetail(row.id));
     return snapshot.uploadedIds || [];
   } catch (error) {
     toast(error.message);
@@ -1569,49 +1571,11 @@ function queueMaterialSelection(row, fileId, checked) {
   return materialSelectionQueue;
 }
 
-window.addEventListener("input", event => {
-  if (event.target.id === "orderFiles") stopLocal(event);
-}, true);
-
-window.addEventListener("change", event => {
-  if (event.target.id !== "orderFiles" || !quoteRow) return;
+window.addEventListener("click", async event => {
+  const button = event.target.closest("[data-quote-remove]");
+  if (!button || !quoteRow) return;
   stopLocal(event);
-  const input = event.target;
-  const files = [...input.files];
-  input.value = "";
-  if (!files.length) return;
-  const row = quoteRow;
-  const button = document.querySelector("[data-quote-upload]");
-  const status = $("quoteUploadStatus");
-  button.disabled = true;
-  status.textContent = "Загружаем файлы…";
-  materialSelectionQueue = materialSelectionQueue.then(async () => {
-    try {
-      await quoteSaveChain;
-      for (let attempt = 0; requestBusy && attempt < 80; attempt++) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
-      if (requestBusy) throw new Error("Сервер занят. Повторите загрузку.");
-      const ids = await uploadManagerFiles(row, files, "material");
-      if (!ids.length) throw new Error("Загрузка не завершена. Выберите файлы ещё раз.");
-      input.value = "";
-      for (const fileId of ids) {
-        const saved = await runServerCommand(row, "material.update", {
-          fileId, values: {status: "accepted", selected: true},
-        });
-        if (!saved) throw new Error("Файлы загружены в хранилище. Проверьте их выбор в комплекте.");
-      }
-      mergeRequestDetail(await serverApi.requestDetail(row.id));
-      status.textContent = `Загружено файлов · ${ids.length}`;
-    } catch (error) {
-      input.value = "";
-      status.textContent = error.message;
-      toast(error.message);
-    } finally {
-      button.disabled = false;
-      refreshMatEntry();
-    }
-  });
+  await queueMaterialSelection(quoteRow, button.dataset.quoteRemove, false);
 }, true);
 
 window.addEventListener("change", async event => {

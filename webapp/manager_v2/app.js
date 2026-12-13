@@ -2401,7 +2401,7 @@ function initStageForm(r, saved) {
       ? saved.stagePlan
       : r.paymentStages || [];
   $("stageModeHost").innerHTML =
-    `<div class="stage-mode"><label for="paymentMode">Режим оплаты</label><select id="paymentMode"><option value="single">Единовременно</option><option value="fifty_fifty">50% / 50%</option><option value="stages">По этапам</option></select></div><p class="field-note" id="firstPayHint"></p>`;
+    `<div class="stage-mode"><span>Режим оплаты</span><select id="paymentMode" hidden><option value="single">Единовременно</option><option value="fifty_fifty">50% / 50%</option><option value="stages">По этапам</option></select><div class="payment-mode-buttons" role="group" aria-label="Режим оплаты">${[["single", "Единовременно"], ["fifty_fifty", "50% / 50%"], ["stages", "По этапам"]].map(([value, label]) => `<button type="button" class="secondary" data-payment-mode="${value}" aria-pressed="false">${label}</button>`).join("")}</div></div><p class="field-note" id="firstPayHint"></p>`;
   $("paymentMode").value = mode;
   $("stagePlan").innerHTML =
     `<h3><i>05</i> График этапов</h3><p class="field-note">Один заказ, отдельные этапы и расчёты. Первый этап оплачивается до поиска, каждый следующий — до начала выполнения. Укажите конкретный результат, а не только процент.</p><div class="stage-controls"><label>Количество этапов<br><input id="stageCount" type="number" min="2" max="30" step="1" value="${initial.length >= 2 ? initial.length : 3}"></label><button type="button" class="secondary" id="stageResize">Применить количество</button><button type="button" class="secondary" id="stageSplit">Разделить суммы поровну</button></div><div id="stageEditors"></div><div id="stageTotals" class="stage-totals"></div><p id="stageError" class="stage-error" aria-live="polite"></p>`;
@@ -2413,7 +2413,16 @@ function initStageForm(r, saved) {
       )
       .join("");
   }
+  $("stageModeHost").addEventListener("click", event => {
+    const button = event.target.closest("[data-payment-mode]");
+    if (!button) return;
+    $("paymentMode").value = button.dataset.paymentMode;
+    $("paymentMode").dispatchEvent(new Event("change", {bubbles:true}));
+  });
   function modeChange() {
+    document.querySelectorAll("[data-payment-mode]").forEach(button => {
+      button.setAttribute("aria-pressed", String(button.dataset.paymentMode === $("paymentMode").value));
+    });
     const enabled = $("paymentMode").value === "stages";
     $("stagePlan").hidden = !enabled;
     $("stagePlan")
@@ -4790,7 +4799,7 @@ captureMaterials = function (r) {
 function quoteSelectedMaterials(r) {
   const selected = matSelected(r);
   return `<b>Выбрано · ${selected.length}</b>${selected.length
-    ? selected.map(item => `<div class="file">${esc(fileRegistry.get(item.id)?.name || item.name || "Файл")}</div>`).join("")
+    ? selected.map(item => `<div class="file quote-selected-file"><button type="button" class="quote-file-name" data-preview-file="${esc(item.id)}">${esc(fileRegistry.get(item.id)?.name || item.name || "Файл")}</button><button type="button" class="secondary quote-file-remove" data-quote-remove="${esc(item.id)}" aria-label="Убрать из комплекта" title="Убрать из комплекта">🗑</button></div>`).join("")
     : '<p class="field-note">Файлы для исполнителя пока не выбраны.</p>'}`;
 }
 const quoteFields222 = quoteFields;
@@ -4801,10 +4810,8 @@ quoteFields = function (r) {
     `<label>Материалы для исполнителя</label>
     <div class="quote-material-actions">
       <button type="button" class="secondary" data-mat-quote>Выбрать из хранилища заявки</button>
-      <button type="button" class="secondary" data-quote-upload>Загрузить свои файлы</button>
     </div>
     <input id="orderFiles" type="file" multiple hidden>
-    <p class="field-note" id="quoteUploadStatus" role="status" aria-live="polite"></p>
     <div id="matQuoteSelected">${quoteSelectedMaterials(r)}</div>
     <div id="draftFiles" hidden></div>`,
   );
@@ -4839,9 +4846,6 @@ renderChat = function (r) {
     }
   }
 };
-document.addEventListener("click", (event) => {
-  if (event.target.closest("[data-quote-upload]")) $("orderFiles")?.click();
-});
 document.addEventListener(
   "click",
   (e) => {
