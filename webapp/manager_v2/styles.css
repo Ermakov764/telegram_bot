@@ -5158,7 +5158,8 @@ body.server-offline .shell .foot { pointer-events:auto; opacity:1; filter:none; 
 .quote-selected-file .quote-file-remove { flex: 0 0 36px; width: 36px; min-height: 36px; padding: 6px; }
 #modal.quote-modal label.verify-check { display: flex; align-items: flex-start; gap: 10px; margin: 18px 0; }
 #modal.quote-modal .verify-check input[type="checkbox"] { appearance: auto; width: 20px; height: 20px; flex: 0 0 20px; padding: 0; margin: 2px 0 0; accent-color: var(--blue); }
-.payment-mode-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.payment-mode-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+#modal .payment-mode-buttons button { min-height: 36px; padding: 6px 11px; font-size: 13px; line-height: 20px; border-radius: 9px; }
 .payment-mode-buttons button[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: #142033; }
 #paymentMode[hidden] { display: none; }
 
