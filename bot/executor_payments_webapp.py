@@ -193,7 +193,11 @@ async def receipt(payout_id: str, user: WebAppUser = Depends(executor_user)):
         from bot.webapp_files import download_telegram_file
         async def load(bot):
             return await download_telegram_file(bot, item['file_id'])
-        raw, mime, _ = await _with_bot(load)
+        from aiogram.exceptions import TelegramNetworkError
+        try:
+            raw, mime, _ = await asyncio.wait_for(_with_bot(load), timeout=20)
+        except (TelegramNetworkError, TimeoutError) as exc:
+            raise HTTPException(504, 'Telegram временно не отвечает. Повторите загрузку чека.') from exc
     from bot.manager_chat import resolve_content_mime
     detected_mime = resolve_content_mime(raw, None, '')
     if detected_mime == 'application/octet-stream':

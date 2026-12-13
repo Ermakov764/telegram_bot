@@ -14,18 +14,41 @@ function element(tag, text, className) {
   if (className) node.className = className;
   return node;
 }
-async function api(path, body) {
-  const response = await fetch('/api/executor/payments' + path, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: {'X-Telegram-Init-Data': tg?.initData || '', 'Content-Type':'application/json'},
-    body: body === undefined ? undefined : JSON.stringify(body), cache:'no-store'
-  });
-  if (!response.ok) {
-    const result = await response.json().catch(() => ({}));
-    throw new Error(typeof result.detail === 'string' ? result.detail : 'Не удалось выполнить действие. Повторите попытку.');
+async function apiRequest(path, body) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  try {
+    const response = await fetch('/api/executor/payments' + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {'X-Telegram-Init-Data': tg?.initData || '', 'Content-Type':'application/json'},
+      body: body === undefined ? undefined : JSON.stringify(body),
+      cache:'no-store',
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(typeof result.detail === 'string' ? result.detail : 'Не удалось выполнить действие. Повторите попытку.');
+    }
+    return await (path.endsWith('/receipt') ? response.blob() : response.json());
+  } finally {
+    clearTimeout(timeout);
   }
-  return path.endsWith('/receipt') ? response.blob() : response.json();
 }
+async function api(path, body) {
+  const attempts = body === undefined ? 2 : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      return await apiRequest(path, body);
+    } catch (error) {
+      if (!(error instanceof TypeError) && error.name !== 'AbortError') throw error;
+      if (attempt + 1 === attempts) {
+        throw new Error('Соединение прервалось. Проверьте интернет и повторите попытку.');
+      }
+      await new Promise(resolve => setTimeout(resolve, 750));
+    }
+  }
+}
+
 function render() {
   $('totals').replaceChildren();
   for (const [key,label] of [['expected','Ожидается за работу'],['pending','К выплате'],['paid','Переведено']]) {
@@ -58,10 +81,11 @@ function action(label, callback, primary = false) {
     if (busy) return;
     busy = true;
     button.disabled = true;
+    if (label === 'Посмотреть чек') button.textContent = 'Загружаем чек…';
     $('detail-body').querySelector('.feedback-error')?.remove();
     try { await callback(); }
     catch (error) { $('detail-body').append(element('p',error.message,'feedback-error')); }
-    finally { busy = false; button.disabled = false; }
+    finally { busy = false; button.disabled = false; button.textContent = label; }
   };
   return button;
 }
