@@ -2,25 +2,15 @@
 
 from __future__ import annotations
 
-import httpx
-
 from bot.config import settings
+from bot.ufs_client import FileServiceError, UfsClient
 
 
-class FileServiceError(RuntimeError):
-    def __init__(self, code: str, message: str, *, status: int = 400):
-        super().__init__(message)
-        self.code = code
-        self.status = status
-
-
-def _headers(*, scope_id: str | None = None, idempotency_key: str | None = None) -> dict[str, str]:
-    headers = {"X-File-Service-Token": settings.ufs_internal_auth_key}
-    if scope_id:
-        headers["X-Scope-Id"] = scope_id
-    if idempotency_key:
-        headers["Idempotency-Key"] = idempotency_key
-    return headers
+def _client() -> UfsClient:
+    return UfsClient(
+        settings.ufs_base_url,
+        settings.ufs_internal_auth_key,
+    )
 
 
 def ufs_enabled() -> bool:
@@ -39,94 +29,40 @@ def upload_bytes(
 ) -> str:
     if not ufs_enabled():
         raise FileServiceError("DISABLED", "UFS отключён")
-    base = settings.ufs_base_url.rstrip("/")
-    body = {
-        "scope_id": scope_id,
-        "actor_id": str(actor_id),
-        "name": name,
-        "size_bytes": len(raw),
-        "source": source,
-    }
-    if target_file_id:
-        body["target_file_id"] = target_file_id
-    with httpx.Client(timeout=120.0) as client:
-        create = client.post(
-            f"{base}/internal/v1/uploads",
-            json=body,
-            headers=_headers(scope_id=scope_id, idempotency_key=idempotency_key),
-        )
-        if create.status_code >= 400:
-            raise FileServiceError("UPLOAD_FAILED", create.text, status=create.status_code)
-        payload = create.json()
-        upload_id = payload["upload_id"]
-        chunk = int(payload.get("chunk_size") or len(raw))
-        method = payload.get("method") or "single-part"
-        if method == "multipart" and chunk > 0:
-            part_no = 0
-            offset = 0
-            while offset < len(raw):
-                piece = raw[offset : offset + chunk]
-                put = client.put(
-                    f"{base}/internal/v1/uploads/{upload_id}/parts/{part_no}",
-                    content=piece,
-                    headers=_headers(scope_id=scope_id),
-                )
-                if put.status_code >= 400:
-                    raise FileServiceError("UPLOAD_FAILED", put.text, status=put.status_code)
-                offset += len(piece)
-                part_no += 1
-        else:
-            put = client.put(
-                f"{base}/internal/v1/uploads/{upload_id}/parts/0",
-                content=raw,
-                headers=_headers(scope_id=scope_id),
-            )
-            if put.status_code >= 400:
-                raise FileServiceError("UPLOAD_FAILED", put.text, status=put.status_code)
-        done = client.post(
-            f"{base}/internal/v1/uploads/{upload_id}/complete",
-            headers=_headers(scope_id=scope_id),
-        )
-        if done.status_code >= 400:
-            raise FileServiceError("UPLOAD_FAILED", done.text, status=done.status_code)
-        return done.json()["version_id"]
+    return _client().upload(
+        scope_id=scope_id,
+        actor_id=actor_id,
+        name=name,
+        raw=raw,
+        idempotency_key=idempotency_key,
+        source=source,
+        target_file_id=target_file_id,
+    )
 
 
 def fetch_version(version_id: str, scope_id: str) -> dict:
-    base = settings.ufs_base_url.rstrip("/")
-    with httpx.Client(timeout=60.0) as client:
-        response = client.get(
-            f"{base}/internal/v1/versions/{version_id}",
-            headers=_headers(scope_id=scope_id),
-        )
-        if response.status_code >= 400:
-            raise FileServiceError("FILE_NOT_FOUND", response.text, status=response.status_code)
-        return response.json()
+    return _client().request_json(
+        "GET",
+        f"/internal/v1/versions/{version_id}",
+        scope_id=scope_id,
+        error_code="FILE_NOT_FOUND",
+    )
 
 
 def fetch_derivatives(version_id: str, scope_id: str) -> dict:
-    base = settings.ufs_base_url.rstrip("/")
-    with httpx.Client(timeout=60.0) as client:
-        response = client.get(
-            f"{base}/internal/v1/versions/{version_id}/derivatives",
-            headers=_headers(scope_id=scope_id),
-        )
-        if response.status_code >= 400:
-            raise FileServiceError("FILE_NOT_FOUND", response.text, status=response.status_code)
-        return response.json()
+    return _client().request_json(
+        "GET",
+        f"/internal/v1/versions/{version_id}/derivatives",
+        scope_id=scope_id,
+        error_code="FILE_NOT_FOUND",
+    )
 
 
 def fetch_original(version_id: str, scope_id: str) -> tuple[bytes, str]:
-    base = settings.ufs_base_url.rstrip("/")
-    with httpx.Client(timeout=120.0) as client:
-        response = client.get(
-            f"{base}/internal/v1/versions/{version_id}/original",
-            headers=_headers(scope_id=scope_id),
-        )
-        if response.status_code >= 400:
-            raise FileServiceError("FILE_NOT_FOUND", response.text, status=response.status_code)
-        mime = response.headers.get("content-type") or "application/octet-stream"
-        return response.content, mime
+    return _client().request_bytes(
+        f"/internal/v1/versions/{version_id}/original",
+        scope_id=scope_id,
+    )
 
 
 def _ufs_json(
@@ -139,20 +75,13 @@ def _ufs_json(
 ) -> dict:
     if not ufs_enabled():
         raise FileServiceError("DISABLED", "UFS отключён")
-    base = settings.ufs_base_url.rstrip("/")
-    with httpx.Client(timeout=60.0) as client:
-        response = client.request(
-            method,
-            f"{base}{path}",
-            params=params,
-            json=json_body,
-            headers=_headers(scope_id=scope_id),
-        )
-        if response.status_code >= 400:
-            raise FileServiceError("UFS_ERROR", response.text, status=response.status_code)
-        if response.status_code == 204:
-            return {}
-        return response.json()
+    return _client().request_json(
+        method,
+        path,
+        scope_id=scope_id,
+        params=params,
+        json_body=json_body,
+    )
 
 
 def list_version_sheets(version_id: str, scope_id: str) -> dict:
@@ -190,16 +119,7 @@ def ufs_search(scope_id: str, query: str, *, mode: str = "metadata", cursor: int
 def _ufs_json_post_no_scope(path: str, body: dict) -> dict:
     if not ufs_enabled():
         raise FileServiceError("DISABLED", "UFS отключён")
-    base = settings.ufs_base_url.rstrip("/")
-    with httpx.Client(timeout=60.0) as client:
-        response = client.post(
-            f"{base}{path}",
-            json=body,
-            headers=_headers(),
-        )
-        if response.status_code >= 400:
-            raise FileServiceError("UFS_ERROR", response.text, status=response.status_code)
-        return response.json()
+    return _client().request_json("POST", path, json_body=body)
 
 
 def ufs_completeness_check(items: list[dict], requirements: list[dict]) -> dict:
@@ -265,16 +185,10 @@ def fetch_derivative_bytes(version_id: str, scope_id: str, kind: str) -> tuple[b
             break
     if not target_id:
         raise FileServiceError("DERIVATIVE_NOT_READY", f"Производный объект {kind} не готов")
-    base = settings.ufs_base_url.rstrip("/")
-    with httpx.Client(timeout=120.0) as client:
-        response = client.get(
-            f"{base}/internal/v1/derivatives/{target_id}/content",
-            headers=_headers(scope_id=scope_id),
-        )
-        if response.status_code >= 400:
-            raise FileServiceError("FILE_NOT_FOUND", response.text, status=response.status_code)
-        mime = response.headers.get("content-type") or "application/octet-stream"
-        return response.content, mime
+    return _client().request_bytes(
+        f"/internal/v1/derivatives/{target_id}/content",
+        scope_id=scope_id,
+    )
 
 
 def build_preview_from_ufs(version_id: str, name: str, scope_id: str, catalog_file_id: str) -> dict:

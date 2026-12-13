@@ -265,7 +265,8 @@ def gateway_tests(ctx: Ctx) -> None:
     links = (ROOT / "bot/manager_material_links.py").read_text()
     fail_closed = "mirror_to_ufs_or_fail" in mgr and "except FileServiceError:\n                        pass" not in mgr
     record("T01", fail_closed and "ufs_version_id" in mgr, "UFS-first fail-closed manager upload", "gateway")
-    record("T02", "multipart" in (ROOT / "bot/file_service_client.py").read_text(), "multipart client upload_bytes", "gateway")
+    ufs_client = (ROOT / "bot/ufs_client.py").read_text() + (ROOT / "bot/file_service_client.py").read_text()
+    record("T02", "multipart" in ufs_client, "multipart client upload_bytes", "gateway")
     record(
         "T03",
         "mirror_to_ufs_or_fail" in links and "except FileServiceError:\n                        pass" not in links,
