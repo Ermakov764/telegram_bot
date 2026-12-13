@@ -77,6 +77,39 @@ def browser(port, st, app):
         page.locator("[data-payment-mode=stages]").evaluate("e => e.click()")
         assert page.locator("#paymentMode").input_value() == "stages"
         assert page.locator("[data-payment-mode=stages]").get_attribute("aria-pressed") == "true"
+        page.evaluate("""() => {
+            $('price').value = '10000';
+            $('fee').disabled = false;
+            $('fee').value = '6000';
+            $('stageSplit').click();
+        }""")
+        totals = page.evaluate("readStagePlan().reduce((s, x) => [s[0] + Number(x.price), s[1] + Number(x.fee)], [0,0])")
+        assert totals == [10000, 6000], totals
+        assert page.locator("#stageBudget").text_content().count("Распределено полностью") == 2, (page.locator("#stageBudget").text_content(), errors)
+        page.evaluate("""() => {
+            const editors = document.querySelectorAll('[data-stage-editor]');
+            editors[0].querySelector('[data-stage-field=price]').value = '2000';
+            editors[0].querySelector('[data-stage-field=fee]').value = '1000';
+            editors[1].querySelector('[data-stage-field=price]').value = '3000';
+            editors[1].querySelector('[data-stage-field=fee]').value = '2000';
+            editors[2].querySelector('[data-stage-remainder]').click();
+        }""")
+        last = page.evaluate("readStagePlan()[2]")
+        assert last['price'] == '5000' and last['fee'] == '3000', last
+        page.evaluate("""() => {
+            document.querySelector('[data-stage-field=price]').value = '4000';
+            validateStagePlan();
+        }""")
+        assert "Превышение на" in page.locator("#stageBudget").text_content()
+        assert page.locator('[data-stage-budget-price]').first.text_content()
+        assert page.locator("#confirm").is_disabled()
+        page.evaluate("$('price').value = '12000'; validateStagePlan();")
+        assert "Превышение на" not in page.locator("#stageBudget").text_content()
+        assert page.evaluate("readStagePlan()[0].price") == '4000'
+        page.evaluate("document.querySelector('[data-quote-block=stages]').open = true")
+        page.locator("#stageBudget").scroll_into_view_if_needed()
+        page.wait_for_timeout(300)
+        page.screenshot(path="/tmp/manager-stage-budget.png")
         page.reload()
         page.wait_for_function('typeof serverConnected !== "undefined" && serverConnected')
         page.evaluate("(id) => ensureManagerRowHydrated(id).then(() => { selected = id; showModal(); })", app.id)

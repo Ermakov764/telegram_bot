@@ -2395,6 +2395,16 @@ function defaultStage(i) {
     clientDue: "",
   };
 }
+function stageMarginCard(price, fee) {
+  const margin = price - fee;
+  const share = price > 0 ? Math.max(0, Math.min(100, fee / price * 100)) : 0;
+  return `<div class="stage-margin-card"><div><span>Заказчик<strong>${rub(price)}</strong></span><span>Исполнитель<strong>${rub(fee)}</strong></span><span>Маржа до расходов<strong>${rub(margin)}${price > 0 ? ` · ${(margin / price * 100).toLocaleString("ru-RU", {maximumFractionDigits: 1})}%` : ""}</strong></span></div><div class="stage-margin-bar" aria-hidden="true"><i style="width:${share}%"></i></div></div>`;
+}
+function stageBudgetRow(label, total, allocated) {
+  const remaining = total - allocated;
+  const progress = total > 0 ? Math.max(0, Math.min(100, allocated / total * 100)) : 0;
+  return `<div class="stage-budget-row ${remaining < 0 ? "over-budget" : ""}"><div><b>${label}</b><span>${rub(allocated)} из ${rub(total)}</span></div><progress max="100" value="${progress}" aria-label="Распределено — ${label}"></progress><small>${remaining < 0 ? `Превышение на ${rub(-remaining)}` : remaining > 0 ? `Осталось распределить ${rub(remaining)}` : "Распределено полностью"}</small></div>`;
+}
 function initStageForm(r, saved) {
   const mode = saved?.stageMode || (r.paymentStages ? "stages" : "fifty_fifty"),
     initial = saved?.stagePlan?.length
@@ -2404,12 +2414,12 @@ function initStageForm(r, saved) {
     `<div class="stage-mode"><span>Режим оплаты</span><select id="paymentMode" hidden><option value="single">Единовременно</option><option value="fifty_fifty">50% / 50%</option><option value="stages">По этапам</option></select><div class="payment-mode-buttons" role="group" aria-label="Режим оплаты">${[["single", "Единовременно"], ["fifty_fifty", "50% / 50%"], ["stages", "По этапам"]].map(([value, label]) => `<button type="button" class="secondary" data-payment-mode="${value}" aria-pressed="false">${label}</button>`).join("")}</div></div><p class="field-note" id="firstPayHint"></p>`;
   $("paymentMode").value = mode;
   $("stagePlan").innerHTML =
-    `<h3><i>05</i> График этапов</h3><p class="field-note">Один заказ, отдельные этапы и расчёты. Первый этап оплачивается до поиска, каждый следующий — до начала выполнения. Укажите конкретный результат, а не только процент.</p><div class="stage-controls"><label>Количество этапов<br><input id="stageCount" type="number" min="2" max="30" step="1" value="${initial.length >= 2 ? initial.length : 3}"></label><button type="button" class="secondary" id="stageResize">Применить количество</button><button type="button" class="secondary" id="stageSplit">Разделить суммы поровну</button></div><div id="stageEditors"></div><div id="stageTotals" class="stage-totals"></div><p id="stageError" class="stage-error" aria-live="polite"></p>`;
+    `<h3><i>05</i> График этапов</h3><p class="field-note">Один заказ, отдельные этапы и расчёты. Первый этап оплачивается до поиска, каждый следующий — до начала выполнения. Распределите бюджет из раздела «Финансовые условия» между этапами.</p><div id="stageBudget" aria-live="polite"></div><div class="stage-controls"><label>Количество этапов<br><input id="stageCount" type="number" min="2" max="30" step="1" value="${initial.length >= 2 ? initial.length : 3}"></label><button type="button" class="secondary" id="stageResize">Применить количество</button><button type="button" class="secondary" id="stageSplit">Разделить суммы поровну</button></div><div id="stageEditors"></div><div id="stageTotals" class="stage-totals"></div><p id="stageError" class="stage-error" aria-live="polite"></p>`;
   function draw(plan) {
     $("stageEditors").innerHTML = plan
       .map(
         (x, i) =>
-          `<details class="stage-editor" data-stage-editor ${i === 0 ? "open" : ""}><summary>Этап ${i + 1} · <span data-stage-summary>${esc(x.name || "Без названия")}</span></summary><div class="stage-fields"><div class="stage-wide"><label>Название *</label><input data-stage-field="name" value="${esc(x.name)}" placeholder="Название этапа"></div><div class="stage-wide"><label>Что получает заказчик *</label><textarea rows="2" data-stage-field="result" placeholder="Конкретный результат и критерии приёмки">${esc(x.result)}</textarea></div><div><label>Платит заказчик, ₽ *</label><input data-stage-field="price" type="number" min="1" step="1" value="${esc(x.price)}"></div><div><label>Получит исполнитель, ₽ *</label><input data-stage-field="fee" type="number" min="0" step="1" value="${esc(x.fee)}"></div><div><label>Срок исполнителя *</label><input data-stage-field="execDue" type="datetime-local" value="${esc(x.execDue)}"></div><div><label>Срок заказчика *</label><input data-stage-field="clientDue" type="datetime-local" value="${esc(x.clientDue)}"></div><div class="stage-wide field-note" data-stage-margin></div></div></details>`,
+          `<details class="stage-editor" data-stage-editor ${i === 0 ? "open" : ""}><summary>Этап ${i + 1} · <span data-stage-summary>${esc(x.name || "Без названия")}</span></summary><div class="stage-fields"><div class="stage-wide"><label>Название *</label><input data-stage-field="name" value="${esc(x.name)}" placeholder="Название этапа"></div><div class="stage-wide"><label>Что получает заказчик *</label><textarea rows="2" data-stage-field="result" placeholder="Конкретный результат и критерии приёмки">${esc(x.result)}</textarea></div><div><label>Платит заказчик, ₽ *</label><input data-stage-field="price" type="number" min="1" step="1" value="${esc(x.price)}"><small data-stage-budget-price class="stage-field-error"></small></div><div><label>Получит исполнитель, ₽ *</label><input data-stage-field="fee" type="number" min="0" step="1" value="${esc(x.fee)}"><small data-stage-budget-fee class="stage-field-error"></small></div><div class="stage-wide"><button type="button" class="secondary" data-stage-remainder="${i}">Остаток в этот этап</button></div><div><label>Срок исполнителя *</label><input data-stage-field="execDue" type="datetime-local" value="${esc(x.execDue)}"></div><div><label>Срок заказчика *</label><input data-stage-field="clientDue" type="datetime-local" value="${esc(x.clientDue)}"></div><div class="stage-wide field-note" data-stage-margin></div></div></details>`,
       )
       .join("");
   }
@@ -2437,6 +2447,25 @@ function initStageForm(r, saved) {
   );
   modeChange();
   $("paymentMode").addEventListener("change", modeChange);
+  $("stageEditors").onclick = event => {
+    const button = event.target.closest("[data-stage-remainder]");
+    if (!button) return;
+    const index = Number(button.dataset.stageRemainder);
+    const plan = readStagePlan();
+    const others = plan.filter((_, i) => i !== index);
+    const price = Number($("price").value) - others.reduce((sum, stage) => sum + Number(stage.price), 0);
+    const fee = Number($("fee").value) - others.reduce((sum, stage) => sum + Number(stage.fee), 0);
+    if (!Number.isSafeInteger(price) || !Number.isSafeInteger(fee) || price < 1 || fee < 0 || fee > price) {
+      toast("Проверьте общие суммы и распределение остальных этапов. Остаток должен покрывать выплату исполнителю.");
+      return;
+    }
+    const editor = button.closest("[data-stage-editor]");
+    editor.querySelector('[data-stage-field="price"]').value = String(price);
+    editor.querySelector('[data-stage-field="fee"]').value = String(fee);
+    $("stagePlan").dispatchEvent(new Event("stage-change"));
+    updateMargin();
+    saveQuoteDraft();
+  };
   $("stageResize").onclick = () => {
     let n = Number($("stageCount").value),
       old = readStagePlan();
@@ -2508,6 +2537,8 @@ function validateStagePlan() {
     b = 0,
     errors = [];
   const validMoney = (v) => Number.isSafeInteger(Number(v)) && Number(v) > 0;
+  const allocatedPrice = plan.reduce((sum, stage) => sum + Number(stage.price), 0);
+  const allocatedFee = plan.reduce((sum, stage) => sum + Number(stage.fee), 0);
   plan.forEach((x, i) => {
     const p = Number(x.price),
       f = Number(x.fee);
@@ -2517,10 +2548,13 @@ function validateStagePlan() {
     const el = document.querySelectorAll("[data-stage-editor]")[i];
     el.querySelector("[data-stage-summary]").textContent =
       (x.name || "Без названия") + (p > 0 ? " · " + rub(p) : "");
-    el.querySelector("[data-stage-margin]").textContent =
-      p > 0 && f > 0
-        ? `Маржа ${rub(p - f)} · ${((100 * (p - f)) / p).toFixed(1)}%`
-        : "";
+    el.querySelector("[data-stage-margin]").innerHTML = stageMarginCard(p, f);
+    const priceError = allocatedPrice > price ? `Общий бюджет превышен на ${rub(allocatedPrice - price)}` : "";
+    const feeError = allocatedFee > fee ? `Общая выплата превышена на ${rub(allocatedFee - fee)}` : f > p ? "Выплата превышает цену этапа" : "";
+    el.querySelector("[data-stage-budget-price]").textContent = priceError;
+    el.querySelector("[data-stage-budget-fee]").textContent = feeError;
+    el.querySelector('[data-stage-field="price"]').setAttribute("aria-invalid", String(Boolean(priceError)));
+    el.querySelector('[data-stage-field="fee"]').setAttribute("aria-invalid", String(Boolean(feeError)));
     if (
       !x.name.trim() ||
       !x.result.trim() ||
@@ -2546,8 +2580,8 @@ function validateStagePlan() {
     errors.push(
       "Суммы этапов должны совпадать с общей ценой и вознаграждением",
     );
-  $("stageTotals").innerHTML =
-    `<span>Заказчик<br><b>${rub(a)} / ${rub(price)}</b></span><span>Исполнитель<br><b>${rub(b)} / ${rub(fee)}</b></span><span>Маржа<br><b>${rub(a - b)}</b></span>`;
+  $("stageBudget").innerHTML = `<div class="stage-budget-summary">${stageMarginCard(price, fee)}${stageBudgetRow("Заказчик", price, a)}${stageBudgetRow("Исполнитель", fee, b)}</div>`;
+  $("stageTotals").innerHTML = `<span>Распределено по этапам</span>${stageMarginCard(a, b)}`;
   $("stageError").textContent = errors.join(" · ");
   hint.textContent =
     "Первый платёж: " +

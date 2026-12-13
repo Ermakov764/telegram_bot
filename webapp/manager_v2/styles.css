@@ -5161,3 +5161,19 @@ body.server-offline .shell .foot { pointer-events:auto; opacity:1; filter:none; 
 .payment-mode-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .payment-mode-buttons button[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: #142033; }
 #paymentMode[hidden] { display: none; }
+
+.stage-budget-summary { display: grid; gap: 14px; padding: 16px; margin-bottom: 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; }
+.stage-margin-card > div:first-child { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; }
+.stage-margin-card span { color: var(--sub); font-size: 12px; }
+.stage-margin-card strong { display: block; color: var(--text); font-size: 15px; margin-top: 5px; }
+.stage-margin-bar { display: flex; height: 8px; background: #54b999; border-radius: 5px; overflow: hidden; margin-top: 12px; }
+.stage-margin-bar i { display: block; height: 100%; background: var(--blue); }
+.stage-budget-row > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 13px; }
+.stage-budget-row progress { width: 100%; height: 8px; accent-color: var(--blue); margin: 8px 0; }
+.stage-budget-row small { display: block; color: var(--sub); }
+.stage-budget-row.over-budget small, .stage-field-error { color: #e77e7e; }
+.stage-field-error { display: block; margin-top: 6px; }
+.stage-field-error:empty { display: none; }
+#stagePlan input[aria-invalid="true"] { border-color: #e77e7e; }
+#stageTotals { display: block; }
+#stageTotals > span { display: block; margin-bottom: 12px; color: var(--sub); }
