@@ -13,7 +13,7 @@ const context = {
   window:{addEventListener:(name, fn)=>{listener=fn;}},
   matRow:row, materialDialog:{open:true,querySelector:()=>null}, serverConnected:true,
   document:{createElement:()=>({setAttribute(){}})},
-  matState:r=>r.materialSpace, stopLocal:()=>{}, matRender:()=>{}, toast:()=>{},
+  refreshMatEntry:()=>{}, matState:r=>r.materialSpace, stopLocal:()=>{}, matRender:()=>{}, toast:()=>{},
   runServerCommand:async (r, command, payload)=>{
     calls.push(payload);
     if(calls.length===1) await first;

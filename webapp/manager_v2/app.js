@@ -4597,6 +4597,8 @@ function openMaterials(r, view = "manager") {
   if (!materialDialog.open) materialDialog.showModal();
 }
 function refreshMatEntry() {
+  if (quoteRow && $("matQuoteSelected"))
+    $("matQuoteSelected").innerHTML = quoteSelectedMaterials(quoteRow);
   if (quoteRow && $("matQuoteSummary"))
     $("matQuoteSummary").textContent =
       matSummary(quoteRow) + " · выбрано " + matSelected(quoteRow).length;
@@ -4785,12 +4787,26 @@ captureMaterials = function (r) {
   capture222(r);
   syncMat(r);
 };
+function quoteSelectedMaterials(r) {
+  const selected = matSelected(r);
+  return `<b>Выбрано · ${selected.length}</b>${selected.length
+    ? selected.map(item => `<div class="file">${esc(fileRegistry.get(item.id)?.name || item.name || "Файл")}</div>`).join("")
+    : '<p class="field-note">Файлы для исполнителя пока не выбраны.</p>'}`;
+}
 const quoteFields222 = quoteFields;
 quoteFields = function (r) {
   const html = quoteFields222(r);
   return html.replace(
-    '<label for="orderFiles">Материалы заказчика</label>',
-    `<label>Материалы для исполнителя</label><button type="button" class="secondary" data-mat-quote>Выбрать из хранилища заявки</button><p class="field-note" id="matQuoteSummary">${esc(matSummary(r))} · выбрано ${matSelected(r).length}</p><label for="orderFiles">Дополнительные материалы</label>`,
+    /<label for="orderFiles">Материалы заказчика<\/label>[\s\S]*?<input id="orderFiles" type="file" multiple>/,
+    `<label>Материалы для исполнителя</label>
+    <div class="quote-material-actions">
+      <button type="button" class="secondary" data-mat-quote>Выбрать из хранилища заявки</button>
+      <button type="button" class="secondary" data-quote-upload>Загрузить свои файлы</button>
+    </div>
+    <input id="orderFiles" type="file" multiple hidden>
+    <p class="field-note" id="quoteUploadStatus" role="status" aria-live="polite"></p>
+    <div id="matQuoteSelected">${quoteSelectedMaterials(r)}</div>
+    <div id="draftFiles" hidden></div>`,
   );
 };
 const detail222 = renderDetail;
@@ -4823,6 +4839,9 @@ renderChat = function (r) {
     }
   }
 };
+document.addEventListener("click", (event) => {
+  if (event.target.closest("[data-quote-upload]")) $("orderFiles")?.click();
+});
 document.addEventListener(
   "click",
   (e) => {

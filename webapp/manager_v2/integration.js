@@ -1513,6 +1513,7 @@ const renderMaterialsBeforeQueue = matRender;
 matRender = function () {
   if (matRow) overlayMaterialSelections(matRow);
   renderMaterialsBeforeQueue();
+  refreshMatEntry();
   const pending = [...pendingMaterialSelections.values()].filter(item => item.rowId === matRow?.id).length;
   if (pending) {
     const status = document.createElement("span");
@@ -1560,12 +1561,58 @@ function queueMaterialSelection(row, fileId, checked) {
         if (!saved) toast("Выбор файла не сохранён. Повторите попытку.");
       }
       overlayMaterialSelections(row);
+      refreshMatEntry();
       if (materialDialog.open && matRow?.id === row.id) matRender();
     }
     return saved;
   });
   return materialSelectionQueue;
 }
+
+window.addEventListener("input", event => {
+  if (event.target.id === "orderFiles") stopLocal(event);
+}, true);
+
+window.addEventListener("change", event => {
+  if (event.target.id !== "orderFiles" || !quoteRow) return;
+  stopLocal(event);
+  const input = event.target;
+  const files = [...input.files];
+  input.value = "";
+  if (!files.length) return;
+  const row = quoteRow;
+  const button = document.querySelector("[data-quote-upload]");
+  const status = $("quoteUploadStatus");
+  button.disabled = true;
+  status.textContent = "Загружаем файлы…";
+  materialSelectionQueue = materialSelectionQueue.then(async () => {
+    try {
+      await quoteSaveChain;
+      for (let attempt = 0; requestBusy && attempt < 80; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      if (requestBusy) throw new Error("Сервер занят. Повторите загрузку.");
+      const ids = await uploadManagerFiles(row, files, "material");
+      if (!ids.length) throw new Error("Загрузка не завершена. Выберите файлы ещё раз.");
+      input.value = "";
+      for (const fileId of ids) {
+        const saved = await runServerCommand(row, "material.update", {
+          fileId, values: {status: "accepted", selected: true},
+        });
+        if (!saved) throw new Error("Файлы загружены в хранилище. Проверьте их выбор в комплекте.");
+      }
+      mergeRequestDetail(await serverApi.requestDetail(row.id));
+      status.textContent = `Загружено файлов · ${ids.length}`;
+    } catch (error) {
+      input.value = "";
+      status.textContent = error.message;
+      toast(error.message);
+    } finally {
+      button.disabled = false;
+      refreshMatEntry();
+    }
+  });
+}, true);
 
 window.addEventListener("change", async event => {
   const element = event.target;

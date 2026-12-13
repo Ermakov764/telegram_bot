@@ -5123,7 +5123,7 @@ body.server-offline .shell .foot { pointer-events:auto; opacity:1; filter:none; 
   height: 22px;
   padding: 0;
   margin: 2px 0 0;
-  border: 2px solid var(--muted);
+  border: 2px solid var(--sub, #a9bad0);
   border-radius: 5px;
   background: transparent;
   display: grid;
@@ -5144,3 +5144,11 @@ body.server-offline .shell .foot { pointer-events:auto; opacity:1; filter:none; 
 }
 .mat-file-top input[type="checkbox"]:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 .mat-file-top input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
+
+.quote-material-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.quote-material-actions button { flex: 1 1 220px; }
+#orderFiles[hidden] { display: none; }
+#matQuoteSelected > b { display: block; margin-bottom: 8px; }
+#matQuoteSelected .file { overflow-wrap: anywhere; }
+.mat-file-top input[type="checkbox"] { flex-shrink: 0; background-color: var(--bg); }
+.mat-file-top input[type="checkbox"]:checked { background-color: var(--blue); }
