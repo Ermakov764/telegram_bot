@@ -237,6 +237,19 @@ async def main():
                 await click("parts:3", customer.on_parts)
                 await write("Введение\nАнализ\nВыводы")
             assert await state.get_state() == NewApplication.attachments.state, code
+            if code in ("article_vak1", "article_vak2", "article_vak3"):
+                callback = await transport.callback(state, "parts:3")
+                await state.clear()
+                recovery = next(
+                    handler for handler in customer.router.callback_query.handlers
+                    if handler.callback == customer.recover_draft_callback
+                )
+                matches, _ = await recovery.check(callback, raw_state=None)
+                assert matches
+                await customer.recover_draft_callback(callback, state)
+                assert (await state.get_data())["app_id"] == app.id
+                assert await state.get_state() == NewApplication.attachments.state
+                assert app.parts_count == 0
             app.draft_attachments = [{"file_id": str(i)} for i in range(3)]
             await click("app:att:done", customer.on_attachments_done)
             await click("draft:edit")

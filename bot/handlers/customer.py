@@ -500,6 +500,38 @@ async def on_work_type(callback: CallbackQuery, state: FSMContext) -> None:
     await _draft_advance(callback.message, state, app, "work_type")
 
 
+@router.callback_query(
+    StateFilter(None),
+    F.data.startswith(("draft:", "wt:", "parts:", "app:att:"))
+    | F.data.in_({"app:submit", "app:cancel"}),
+)
+async def recover_draft_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    """Restore the persisted draft when an old keyboard survives a restart."""
+    if not await _deny_unless_customer(callback):
+        return
+    drafts = [
+        app for app in store.customer_applications(callback.from_user.id)
+        if app.status == "draft"
+    ]
+    if not drafts:
+        await callback.answer(
+            "Эта форма уже закрыта. Откройте «Новая заявка» в меню.",
+            show_alert=True,
+        )
+        return
+    app = max(drafts, key=lambda item: item.created_at)
+    await state.update_data(
+        app_id=app.id,
+        draft_cleanup_ids=[],
+        draft_screen_mid=callback.message.message_id,
+    )
+    if callback.data in {"app:cancel", "wt:cancel"}:
+        await _abort_new_application_draft(callback, state, toast="Заявка отменена")
+        return
+    await callback.answer("Черновик восстановлен. Продолжите заполнение.")
+    await _next_type_details(callback.message, state, app)
+
+
 @router.callback_query(F.data == "app:cancel")
 async def cancel_app_draft(callback: CallbackQuery, state: FSMContext) -> None:
     if not await _deny_unless_customer(callback):
