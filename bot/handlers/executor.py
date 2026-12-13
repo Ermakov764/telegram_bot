@@ -189,7 +189,10 @@ async def offer_callback(callback: CallbackQuery) -> None:
         await callback.answer()
 
 
-@router.message(F.text.regexp(r"^(?:🔴 )?Мои заказы(?: \(\d+\))?$"))
+@router.message(
+    F.text.regexp(r"^(?:🔴 )?Мои заказы(?: \(\d+\))?$"),
+    F.func(lambda message: bool(message.from_user) and store.get_role(message.from_user.id) == "executor"),
+)
 async def my_orders(message: Message) -> None:
     eid = _executor_id(message)
     if eid is None:
