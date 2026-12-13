@@ -106,6 +106,23 @@ def browser(port, st, app):
         page.evaluate("$('price').value = '12000'; validateStagePlan();")
         assert "Превышение на" not in page.locator("#stageBudget").text_content()
         assert page.evaluate("readStagePlan()[0].price") == '4000'
+        page.evaluate("$('price').value = '15000'; updateMargin();")
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        page.locator('[data-budget-mode=stages]').evaluate("e => e.click()")
+        assert page.locator('#budgetMode').input_value() == 'fixed'
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.locator('[data-budget-mode=stages]').evaluate("e => e.click()")
+        assert page.locator('#price').input_value() == '12000'
+        assert page.locator('#price').evaluate('e => e.readOnly')
+        page.evaluate("document.querySelector('[data-stage-field=price]').value = '5000'; updateMargin();")
+        assert page.locator('#price').input_value() == '13000'
+        assert page.locator('#stageSplit').evaluate('e => e.hidden')
+        page.locator('[data-budget-mode=fixed]').evaluate('e => e.click()')
+        assert page.locator('#price').input_value() == '13000'
+        assert not page.locator('#price').evaluate('e => e.readOnly')
+        page.locator('[data-budget-mode=stages]').evaluate('e => e.click()')
+        page.wait_for_function("document.getElementById('quoteDraftState').textContent.includes('Сохранено на сервере')")
+        assert app.manager_panel['quote_draft']['values']['budgetMode'] == 'stages'
         page.evaluate("document.querySelector('[data-quote-block=stages]').open = true")
         page.locator("#stageBudget").scroll_into_view_if_needed()
         page.wait_for_timeout(300)
@@ -114,6 +131,9 @@ def browser(port, st, app):
         page.wait_for_function('typeof serverConnected !== "undefined" && serverConnected')
         page.evaluate("(id) => ensureManagerRowHydrated(id).then(() => { selected = id; showModal(); })", app.id)
         assert page.locator("#matQuoteSelected .file").count() == 1
+        assert page.locator("#budgetMode").input_value() == "stages"
+        assert page.locator("#price").input_value() == "13000"
+        assert page.locator("#price").evaluate("e => e.readOnly")
         assert not errors, errors
         b.close()
         print(

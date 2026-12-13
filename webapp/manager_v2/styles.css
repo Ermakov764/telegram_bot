@@ -5178,3 +5178,8 @@ body.server-offline .shell .foot { pointer-events:auto; opacity:1; filter:none; 
 #stagePlan input[aria-invalid="true"] { border-color: #e77e7e; }
 #stageTotals { display: block; }
 #stageTotals > span { display: block; margin-bottom: 12px; color: var(--sub); }
+
+#budgetModeControls { margin-bottom: 16px; }
+#budgetModeControls > span { display: block; margin-bottom: 8px; }
+#modal input[readonly] { background: var(--bg); color: var(--sub); }
+#stagePlan button[hidden] { display: none; }
