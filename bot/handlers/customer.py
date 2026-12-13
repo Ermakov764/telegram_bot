@@ -1280,10 +1280,55 @@ async def customer_list_page_cb(
         )
 
 
+@router.callback_query(F.data.startswith("cust:file:"))
+async def customer_history_file(callback: CallbackQuery) -> None:
+    if not await _deny_unless_customer(callback):
+        return
+    parts = callback.data.split(":", 3)
+    if len(parts) != 4:
+        return await callback.answer("Файл не найден", show_alert=True)
+    app = store.find_by_id_prefix(parts[2])
+    if not app or app.customer_telegram_id != callback.from_user.id:
+        return await callback.answer("Файл недоступен", show_alert=True)
+    row = store.inbox_row_by_msg_id(app.id, parts[3])
+    if not row or not row.get("file_id"):
+        return await callback.answer("Файл не найден", show_alert=True)
+    await callback.answer("Открываем файл…")
+    file_id = row["file_id"]
+    kind = row.get("content_kind") or row.get("kind")
+    try:
+        if file_id.startswith("ufs:"):
+            from aiogram.types import BufferedInputFile
+            from bot.catalog_file_bytes import download_catalog_item_bytes
+            from bot.manager_panel import file_catalog
+
+            item = next(
+                (
+                    item
+                    for item in file_catalog(store, app).values()
+                    if item.get("file_id") == file_id
+                ),
+                None,
+            )
+            if not item:
+                raise ValueError("File missing")
+            raw, mime, name = await download_catalog_item_bytes(callback.bot, app, item)
+            file_id = BufferedInputFile(raw, filename=name)
+        if kind == "photo":
+            await callback.bot.send_photo(callback.from_user.id, file_id)
+        elif kind == "video":
+            await callback.bot.send_video(callback.from_user.id, file_id)
+        else:
+            await callback.bot.send_document(callback.from_user.id, file_id)
+    except Exception:
+        log.exception("Customer file preview failed app=%s", app.id)
+        await callback.message.answer(
+            "Не удалось открыть файл. Попробуйте ещё раз или напишите менеджеру."
+        )
+
+
 @router.callback_query(F.data.startswith("cust:hist:"))
-async def customer_history_page(
-    callback: CallbackQuery, state: FSMContext
-) -> None:
+async def customer_history_page(callback: CallbackQuery, state: FSMContext) -> None:
     parts = callback.data.split(":")
     if len(parts) != 4:
         await callback.answer("Ошибка кнопки", show_alert=True)
@@ -1410,6 +1455,10 @@ async def customer_open_app(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     msg = callback.message
     uid = callback.from_user.id
+    old_nav = store.get_customer_apps_list_mid(uid)
+    if old_nav and old_nav != msg.message_id:
+        await delete_message_ids(callback.bot, msg.chat.id, [old_nav])
+    store.clear_customer_apps_list_mid(uid)
     was_in_chat = await _customer_was_in_chat(state, uid)
     if msg and msg.bot:
         await dismiss_customer_notify(
@@ -1436,7 +1485,8 @@ async def customer_open_app(callback: CallbackQuery, state: FSMContext) -> None:
     if msg and message_is_customer_notify(msg.text):
         msg = None
     if msg and (
-        message_is_customer_apps_list(msg.text)
+        message_is_customer_application_card(msg.text)
+        or message_is_customer_apps_list(msg.text)
         or message_is_customer_history(msg.text)
         or message_is_customer_chat_panel(msg.text)
         or message_is_customer_edit_menu(msg.text)
@@ -1445,10 +1495,7 @@ async def customer_open_app(callback: CallbackQuery, state: FSMContext) -> None:
             await msg.edit_text(screen, reply_markup=kb)  # type: ignore[union-attr]
             store.pop_customer_chat_panel(callback.from_user.id, app.id)
             store.pop_customer_nav_orphan(callback.from_user.id, app.id)
-            if message_is_customer_apps_list(msg.text):
-                store.set_customer_apps_list_mid(
-                    callback.from_user.id, msg.message_id
-                )
+            store.set_customer_apps_list_mid(callback.from_user.id, msg.message_id)
             if was_in_chat and msg.bot:
                 await _customer_restore_main_menu_after_chat(
                     msg.bot,  # type: ignore[union-attr]
@@ -2231,7 +2278,7 @@ async def _deliver_customer_chat_messages(
                 await chat_track_msg(state, bot_reply)
     elif sent == 0:
         await anchor.answer(
-            "Текст, документ (📎) или фото. Для альбома подождите ~1 с."
+            "Текст, документ или фото. Для альбома подождите ~1 с."
         )
 
 
@@ -2296,7 +2343,7 @@ async def _dispatch_customer_chat(
 
 async def _reject_files_outside_dialog(message: Message, *, reason: str) -> None:
     await message.answer(
-        f"📎 Файл <b>не отправлен</b> менеджеру.\n{reason}\n"
+        f"Файл <b>не отправлен</b> менеджеру.\n{reason}\n"
         "Менеджеру вложения — только через "
         "<b>💬 Диалог с менеджером</b> в карточке заявки."
     )
@@ -2445,7 +2492,7 @@ async def customer_work_files(callback: CallbackQuery) -> None:
     keyboard = [
         [
             InlineKeyboardButton(
-                text=f"{'✅' if row['slot'] in opened else '📎'} {row['slot'] + 1}. {(row.get('name') or 'Файл')[:35]}",
+                text=f"{'Просмотрено ·' if row['slot'] in opened else ''} {row['slot'] + 1}. {(row.get('name') or 'Файл')[:35]}",
                 callback_data=f"cust:workfile:{order.id[:8]}:{parts[3]}:{row['slot']}",
             )
         ]

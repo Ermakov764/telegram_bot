@@ -28,11 +28,11 @@ def _who_label(row: dict) -> str:
 
 
 def _format_message_body(row: dict) -> str:
-    raw = (row.get("text") or "").strip()
+    raw = (row.get("text") or "").replace("📎", "").strip()
     kind = row.get("content_kind", "text")
     is_file = kind in ("file", "photo") or raw.startswith("📎")
     if is_file:
-        tail = raw if raw.startswith("📎") else f"📎 {raw}"
+        tail = raw
         if not raw.lower().startswith("прикреплен"):
             raw = f"Прикреплен файл {tail}"
     if len(raw) > MAX_CHARS_PER_MESSAGE:
@@ -49,9 +49,9 @@ def _reply_quote_html(row: dict) -> str:
     if not ref:
         return ""
     who = "Вы" if ref.get("who") == "client" else "Менеджер"
-    raw = (ref.get("text") or "").strip()
+    raw = (ref.get("text") or "").replace("📎", "").strip()
     if not raw and ref.get("file_id"):
-        raw = "📎 вложение"
+        raw = "Вложение"
     if len(raw) > 140:
         raw = raw[:137] + "…"
     return (
@@ -73,7 +73,7 @@ def _format_message_block(
     time_bit = f" · <i>{ts}</i>" if ts else ""
     head = f"<b>{who}</b>{time_bit}"
     quote = _reply_quote_html(row)
-    if newest_on_screen:
+    if newest_on_screen and row.get("who") == "manager":
         return (
             "<blockquote>"
             f"<b>Новое сообщение</b>\n{quote}{head}\n{body}"
@@ -102,7 +102,7 @@ def customer_thread_summary(application_id: str) -> str:
     if not total:
         return "💬 Переписки пока нет — нажмите «Написать»."
     who = _who_label(last) if last else "—"
-    raw = (last.get("text") or "").replace("\n", " ") if last else ""
+    raw = (last.get("text") or "").replace("📎", "").replace("\n", " ") if last else ""
     tail = escape_html(raw[:70])
     if len(raw) > 70:
         tail += "…"
@@ -254,7 +254,7 @@ def history_page_text(
     per_page = per_page or MESSAGES_PER_PAGE
     chunk, page, pages = _slice_newest_first(rows, page, per_page)
     app = store.applications.get(application_id)
-    tag = application_id[:8]
+    tag = escape_html(str(app.customer_number or application_id[:8])) if app else application_id[:8]
     header = (
         f"<b>Переписка</b> · <code>{tag}</code>\n"
         f"{escape_html((app.work_type_name if app else '')[:40])}\n"
@@ -320,6 +320,12 @@ def customer_history_kb(application_id: str, page: int, pages: int) -> InlineKey
     rows: list[list[InlineKeyboardButton]] = []
     if nav:
         rows.append(nav)
+    history = store.conversation_for_application(application_id, limit=None)
+    chunk, _, _ = _slice_newest_first(history, page, MESSAGES_PER_PAGE)
+    for item in chunk:
+        if item.get("file_id") and item.get("msg_id"):
+            name = (item.get("text") or "Вложение").replace("📎", "").replace("Прикреплен файл", "").strip()
+            rows.append([InlineKeyboardButton(text=f"Открыть · {name[:40]}", callback_data=f"cust:file:{p}:{item['msg_id']}")])
     rows.append(
         [
             InlineKeyboardButton(text="Написать менеджеру", callback_data=f"cust:chat:{p}"),

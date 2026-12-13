@@ -22,6 +22,17 @@ def test_build_preview_units() -> None:
     assert ".pdf" in cap["inline"]
     assert ".zip" in cap["listing_only"]
 
+    from PIL import Image
+    import base64
+    for extension, image_format in (("jpg", "JPEG"), ("png", "PNG"), ("webp", "WEBP")):
+        image_bytes = BytesIO()
+        Image.new("RGB", (40, 20), "red").save(image_bytes, format=image_format)
+        preview = build_preview(image_bytes.getvalue(), f"Фото.{extension}", "application/octet-stream")
+        assert preview["kind"] == "image"
+        decoded = base64.b64decode(preview["url"].split(",", 1)[1])
+        assert Image.open(BytesIO(decoded)).size == (40, 20)
+        assert "." + extension in cap["inline"]
+
     csv_raw = "a,b\n1,2\n".encode()
     body = build_preview(csv_raw, "t.csv")
     assert body["kind"] == "csv" and "1" in body["html"]
@@ -73,6 +84,22 @@ async def test_capabilities_api() -> None:
             data = caps.json()
             assert data["inline"]
             assert data["listing_only"]
+            from unittest.mock import AsyncMock, patch
+            from PIL import Image
+            from bot.manager_panel import file_catalog
+            app = st.create_application(1)
+            app.draft_attachments = [{"file_id": "jpg-test", "name": "receipt.jpg", "kind": "file"}]
+            st.submit_application(app.id)
+            assert st.claim_application(app.id, 2)[0]
+            catalog_id = next(iter(file_catalog(st, app)))
+            image = BytesIO()
+            Image.new("RGB", (50, 30), "blue").save(image, format="JPEG")
+            with patch.object(api, "_with_bot", new_callable=AsyncMock) as load:
+                load.return_value = (image.getvalue(), "application/octet-stream", "file.jpg")
+                preview = await client.get(f"/api/manager/files/{catalog_id}/preview")
+            assert preview.status_code == 200, preview.text
+            assert preview.json()["kind"] == "image"
+
 
 
 async def main() -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import base64
 import json
 import os
 import shutil
@@ -80,6 +81,7 @@ def preview_capabilities() -> dict:
         ".mp4",
         ".webm",
     ]
+    inline.extend([".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"])
     listing = [".zip"]
     download_only = [".ppt", ".heic"]
     if _libreoffice_bin():
@@ -122,6 +124,21 @@ def build_preview(raw: bytes, name: str, mime: str = "") -> dict:
     if len(raw) > MAX_ZIP_UNCOMPRESSED * 4:
         raise HTTPException(413, "Файл слишком большой для предпросмотра")
     suffix = PurePath(name or "file").suffix.lower()
+    if suffix in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}:
+        from PIL import Image, ImageOps
+
+        try:
+            with Image.open(BytesIO(raw)) as image:
+                image = ImageOps.exif_transpose(image)
+                image.thumbnail((2400, 2400))
+                output = BytesIO()
+                image.convert("RGBA").save(output, format="PNG")
+                encoded = base64.b64encode(output.getvalue()).decode("ascii")
+                return {"kind": "image", "url": f"data:image/png;base64,{encoded}"}
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise HTTPException(
+                422, "Не удалось прочитать изображение. Скачайте оригинал."
+            ) from exc
     if suffix == ".pdf":
         return _preview_pdf(raw, mime)
     if suffix == ".docx":

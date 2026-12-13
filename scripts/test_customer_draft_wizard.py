@@ -136,10 +136,14 @@ async def main():
         await click("wt:coursework", customer.on_work_type)
         await write("Игра")
         await write("Культуроведение")
+        keyboard = next(call.reply_markup for call in reversed(transport.calls) if isinstance(call, EditMessageText))
+        assert any(button.callback_data.startswith("draft:date:") for row in keyboard.inline_keyboard for button in row)
         await click("draft:calendar:2027-01")
         assert "Выберите дату" in transport.messages[mid]
         await click("draft:date:2026-12-14")
-        await click("draft:time:09:00")
+        keyboard = next(call.reply_markup for call in reversed(transport.calls) if isinstance(call, EditMessageText))
+        assert not any(button.callback_data.startswith("draft:time:") or button.callback_data == "draft:manual_time" for row in keyboard.inline_keyboard for button in row)
+        await write("09:00")
         assert await state.get_state() == NewApplication.deadline_time.state
         assert (await state.get_data())["draft_date"] == "2026-12-14"
         assert "Ближайший" in transport.messages[mid]

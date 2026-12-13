@@ -52,7 +52,7 @@ PROMPTS = {
     "topic": "Напишите тему работы, от 3 до 500 символов.",
     "discipline": "Напишите дисциплину или предмет.",
     "customer_deadline": "Когда нужна готовая работа? Время выберем следующим шагом.\nМожно написать дату, например 22.12, 22.12.26, или «завтра».",
-    "deadline_time": "К какому времени нужна работа? Время московское.\nВыберите вариант или напишите время, например 10:30.",
+    "deadline_time": "К какому времени нужна работа? Время московское.\nНапишите время сообщением, например 10:30.",
     "description": "Добавьте пожелания к работе или нажмите «Пропустить».",
     "complexity": "Выберите сложность работы.",
     "positions": "Укажите от 1 до 5 позиций, каждую с новой строки.\nНапример\nМеханика — Физика",
@@ -179,16 +179,6 @@ def step_keyboard(app, step):
             [button("Через 2 недели", "draft:days:14")],
             [button("Выбрать дату", "draft:calendar:current")],
         ]
-    elif step == "deadline_time":
-        rows = [
-            [button(label, f"draft:time:{clock}")]
-            for label, clock in [
-                ("Утром · 09:00", "09:00"),
-                ("Днём · 15:00", "15:00"),
-                ("Вечером · 21:00", "21:00"),
-            ]
-        ]
-        rows.append([button("Указать время", "draft:manual_time")])
     elif step in ("description", "journal"):
         rows = [[button("Пропустить", "draft:skip")]]
     elif step == "complexity":
@@ -304,4 +294,9 @@ async def show_step(target, state, app, step, *, error=""):
         lines.append(f"Количество частей — {app.parts_count}.")
     if error:
         lines += ["", escape_html(error)]
-    await render(target, state, "\n".join(lines), step_keyboard(app, step))
+    keyboard = step_keyboard(app, step)
+    if step == "customer_deadline":
+        month = local_now().date()
+        keyboard = calendar_keyboard(month.year, month.month)
+        keyboard.inline_keyboard[-1] = navigation(app, step)
+    await render(target, state, "\n".join(lines), keyboard)

@@ -17,7 +17,7 @@ def _file_caption(doc: Document) -> str:
     name = doc.file_name or "файл"
     size = doc.file_size or 0
     kb = f" · {size // 1024} КБ" if size else ""
-    return f"📎 {name}{kb}"
+    return f"{name}{kb}"
 
 
 def _photo_caption(photo: PhotoSize, *, user_caption: str | None) -> str:
@@ -25,7 +25,7 @@ def _photo_caption(photo: PhotoSize, *, user_caption: str | None) -> str:
         return user_caption.strip()[:4000]
     size = photo.file_size or 0
     kb = f" · {size // 1024} КБ" if size else ""
-    return f"📎 фото{kb}"
+    return f"фото{kb}"
 
 
 async def deliver_customer_message(
@@ -143,12 +143,12 @@ def customer_disallowed_media_reason(message: Message) -> str | None:
     if message.voice:
         return (
             "🎤 <b>Голосовые не принимаются</b> — напишите текстом "
-            "или пришлите <b>документ</b> (📎) / фото."
+            "или пришлите <b>документ</b> / фото."
         )
     if message.video_note:
         return (
             "⭕ <b>Кружки не принимаются</b> — напишите текстом "
-            "или приложите фото / видео <b>файлом</b> (📎)."
+            "или приложите фото / видео <b>файлом</b>."
         )
     return None
 
@@ -173,7 +173,7 @@ def batch_ack(
 ) -> str:
     if sent <= 0:
         return (
-            "Не принято: отправьте <b>документ</b> (📎 Файл) "
+            "Не принято: отправьте <b>документ</b> (Файл) "
             "или фото. Альбомы обрабатываются пачкой.\n"
             "<i>Голосовые и кружки не поддерживаются.</i>"
         )

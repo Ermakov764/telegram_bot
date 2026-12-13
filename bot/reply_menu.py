@@ -32,7 +32,7 @@ def remember_menu_anchor(
 async def _drop_ephemeral_menu_anchor(
     bot: Bot, chat_id: int, user_id: int
 ) -> None:
-    if not store.customer_menu_anchor_ephemeral(user_id):
+    if not (store.customer_menu_anchor_ephemeral(user_id) or store.customer_menu_dismiss_on_nav_pending(user_id)):
         return
     old = store.get_customer_menu_anchor(user_id)
     if not old:
@@ -183,7 +183,7 @@ async def _attach_main_menu_reply(
         return False
     dismiss = text == _AFTER_CHAT_TEXT
     remember_menu_anchor(
-        user_id, sent.message_id, ephemeral=ephemeral, dismiss_on_nav=dismiss
+        user_id, sent.message_id, ephemeral=True, dismiss_on_nav=dismiss
     )
     if dismiss:
         store.set_customer_finish_plaque(user_id, sent.message_id)

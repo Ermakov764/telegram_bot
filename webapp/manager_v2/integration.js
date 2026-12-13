@@ -113,7 +113,7 @@ function chatOverlayActive() {
   );
 }
 function chatMessageHtml(message, who) {
-  return `<div class="msg ${message.me ? "me" : ""}"><div>${esc(message.text)}</div>${message.fileIds?.length ? fileStack(message.fileIds, false, true) : message.file ? `<div class="file">▤ ${esc(message.file)} · содержимое не загружено</div>` : ""}<div class="msg-meta"><span>${message.me ? esc(message.manager || "Менеджер") : esc(who)}</span><span>${esc(message.time || "")}</span></div></div>`;
+  return `<div class="msg ${message.me ? "me" : ""}"><div>${esc((message.text || "").replace(/📎\s*/gu, ""))}</div>${message.fileIds?.length ? fileStack(message.fileIds, false, true) : message.file ? `<div class="file">▤ ${esc(message.file)} · содержимое не загружено</div>` : ""}<div class="msg-meta"><span>${message.me ? esc(message.manager || "Менеджер") : esc(who)}</span><span>${esc(message.time || "")}</span></div></div>`;
 }
 function appendChatMessages(row, role, fromIndex) {
   const thread = $("thread");
@@ -1505,7 +1505,15 @@ window.addEventListener("change", async event => {
   const element = event.target;
   if (element.dataset.matSelect) {
     stopLocal(event);
-    await runServerCommand(matRow, "material.update", {fileId:element.dataset.matSelect, values:{selected:element.checked}});
+    const material = matState(matRow).items.find(item => item.id === element.dataset.matSelect);
+    const values = {selected:element.checked};
+    if (element.checked && material?.status === "new") values.status = "accepted";
+    element.disabled = true;
+    try {
+      await runServerCommand(matRow, "material.update", {fileId:element.dataset.matSelect, values});
+    } finally {
+      matRender();
+    }
   } else if (element.dataset.matField) {
     stopLocal(event);
     await runServerCommand(matRow, "material.update", {fileId:element.dataset.mid, values:{[element.dataset.matField]:element.value}});

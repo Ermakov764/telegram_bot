@@ -122,7 +122,7 @@ def try_add_draft_attachment(
             }
         )
     else:
-        return False, "Отправьте <b>документ</b> (📎) или фото."
+        return False, "Отправьте <b>документ</b> или фото."
     store.save()
     n = len(app.draft_attachments)
     return True, f"✓ Прикреплено ({n}/{limit}). Можно ещё или «Готово»."
@@ -160,7 +160,7 @@ async def commit_and_forward_draft_files(bot: Bot, app: ApplicationDraft) -> Non
         return
     app_line = f"\nЗаявка {app.id[:8]}: {app.work_type_name} — {app.topic[:50]}"
     for att in app.draft_attachments:
-        body = f"Прикреплен файл 📎 {att.get('name', 'файл')}"
+        body = f"Прикреплен файл {att.get('name', 'файл')}"
         store.manager_inbox.append(
             {
                 "type": "message",
@@ -184,7 +184,7 @@ async def commit_and_forward_draft_files(bot: Bot, app: ApplicationDraft) -> Non
         if not fid:
             continue
         name = att.get("name", "файл")
-        cap = f"📎 <b>К заявке</b>{app_line}\n{escape_html(name)}"
+        cap = f"<b>К заявке</b>{app_line}\n{escape_html(name)}"
         kind = att.get("kind", "file")
         queue_manager_event(
             app,
