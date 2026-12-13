@@ -16,7 +16,7 @@ from bot.identifiers import payment_code
 MIN_PAYMENT_RUB = 500
 FIRST_PAYMENT_MIN_PERCENT = 50
 MAX_PAYMENTS = 3
-PART_TYPES = {"thesis_higher", "thesis_spo", "article_vak1"}
+PART_TYPES = {"thesis_higher", "thesis_spo"}
 DEFAULT_PARAMS = {
     "first_min_percent": FIRST_PAYMENT_MIN_PERCENT,
     "min_amount_rub": MIN_PAYMENT_RUB,

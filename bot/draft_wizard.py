@@ -125,7 +125,7 @@ def steps(app) -> list[str]:
         result += ["page_count"]
     if app.detailed_form and app.work_type_code == "article_rinc":
         result += ["journal"]
-    if app.work_type_code in ("thesis_higher", "thesis_spo", "article_vak1"):
+    if app.work_type_code in ("thesis_higher", "thesis_spo"):
         result += ["parts_count"]
         if app.detailed_form:
             result += ["part_titles"]

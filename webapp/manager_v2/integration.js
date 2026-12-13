@@ -328,6 +328,7 @@ function mergeRequestDetail(bundle) {
   const idx = rows.findIndex((r) => r.id === id);
   if (idx >= 0) Object.assign(rows[idx], bundle.row, { _lite: false });
   else rows.push({ ...bundle.row, _lite: false });
+  overlayMaterialSelections(rows.find(row => row.id === id));
   Object.assign(logs, bundle.messages || {});
   if (bundle.notes) Object.assign(notesByOrder, bundle.notes);
   if (bundle.unreadByRole) Object.assign(unreadByRole, bundle.unreadByRole);
@@ -406,7 +407,9 @@ function applyServerSnapshot(snapshot, { renderPage = true } = {}) {
       delete chatBatchIds[key];
       saveChatDrafts();
     }
-    return Object.assign(previous || {}, row);
+    const updated = Object.assign(previous || {}, row);
+    overlayMaterialSelections(updated);
+    return updated;
   });
   for (const row of rows) {
     if (Object.hasOwn(savedDraftAssignments, row.id) && savedDraftAssignments[row.id] !== (row.conversationId || "")) {
@@ -1454,6 +1457,7 @@ window.addEventListener("submit", async event => {
   } else if (form.id === "chatForm") {
     await sendIntegratedChat(get());
   } else if (form.id === "form") {
+    await materialSelectionQueue;
     clearTimeout(quoteSaveTimer);
     if (action === "new") await runServerCommand(row, "request.claim", {}, () => $("modal").close());
     else if (action === "quote" && validateQuote()) {
@@ -1501,19 +1505,73 @@ window.addEventListener("click", async event => {
   }
 }, true);
 
+// Persist rapid material choices in order while keeping pending choices visible.
+const pendingMaterialSelections = new Map();
+let materialSelectionQueue = Promise.resolve();
+
+const renderMaterialsBeforeQueue = matRender;
+matRender = function () {
+  if (matRow) overlayMaterialSelections(matRow);
+  renderMaterialsBeforeQueue();
+  const pending = [...pendingMaterialSelections.values()].filter(item => item.rowId === matRow?.id).length;
+  if (pending) {
+    const status = document.createElement("span");
+    status.setAttribute("role", "status");
+    status.textContent = `Сохраняем выбор файлов · ${pending}`;
+    materialDialog.querySelector(".mat-footer")?.prepend(status);
+  }
+};
+
+function overlayMaterialSelections(row) {
+  for (const pending of pendingMaterialSelections.values()) {
+    if (pending.rowId !== row.id) continue;
+    const item = row.materialSpace?.items.find(item => item.id === pending.fileId);
+    if (item) Object.assign(item, pending.values);
+  }
+}
+
+function queueMaterialSelection(row, fileId, checked) {
+  const item = matState(row).items.find(item => item.id === fileId);
+  if (!item) return Promise.resolve(false);
+  const values = {selected:checked};
+  if (checked && item.status === "new") values.status = "accepted";
+  const key = `${row.id}|${fileId}`;
+  const pending = {rowId:row.id, fileId, values, previous:{selected:item.selected, status:item.status}};
+  pendingMaterialSelections.set(key, pending);
+  Object.assign(item, values);
+  matRender();
+  materialSelectionQueue = materialSelectionQueue.then(async () => {
+    // Every click keeps its own desired value, including rapid deselection.
+    let saved = false;
+    try {
+      saved = await runServerCommand(row, "material.update", {fileId, values});
+      if (!saved && serverConnected) {
+        // Refresh the version before retrying an idempotent material update.
+        mergeRequestDetail(await serverApi.requestDetail(row.id));
+        saved = await runServerCommand(row, "material.update", {fileId, values});
+      }
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      if (pendingMaterialSelections.get(key) === pending) {
+        pendingMaterialSelections.delete(key);
+        const current = matState(row).items.find(item => item.id === fileId);
+        if (current) Object.assign(current, saved ? values : pending.previous);
+        if (!saved) toast("Выбор файла не сохранён. Повторите попытку.");
+      }
+      overlayMaterialSelections(row);
+      if (materialDialog.open && matRow?.id === row.id) matRender();
+    }
+    return saved;
+  });
+  return materialSelectionQueue;
+}
+
 window.addEventListener("change", async event => {
   const element = event.target;
   if (element.dataset.matSelect) {
     stopLocal(event);
-    const material = matState(matRow).items.find(item => item.id === element.dataset.matSelect);
-    const values = {selected:element.checked};
-    if (element.checked && material?.status === "new") values.status = "accepted";
-    element.disabled = true;
-    try {
-      await runServerCommand(matRow, "material.update", {fileId:element.dataset.matSelect, values});
-    } finally {
-      matRender();
-    }
+    await queueMaterialSelection(matRow, element.dataset.matSelect, element.checked);
   } else if (element.dataset.matField) {
     stopLocal(event);
     await runServerCommand(matRow, "material.update", {fileId:element.dataset.mid, values:{[element.dataset.matField]:element.value}});

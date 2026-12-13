@@ -5113,3 +5113,34 @@ body.server-offline .shell .foot { pointer-events:auto; opacity:1; filter:none; 
 .manager-chat-reply span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .manager-chat-reply button, .manager-chat-reply-button { min-height:30px; padding:4px 8px; font-size:12px; }
 .manager-chat-reply-quote { margin:0 0 6px; padding-left:8px; border-left:3px solid var(--blue); color:var(--sub); }
+
+/* Material selectors keep a consistent size in Telegram WebKit and Chromium. */
+.mat-file-top input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin: 2px 0 0;
+  border: 2px solid var(--muted);
+  border-radius: 5px;
+  background: transparent;
+  display: grid;
+  place-content: center;
+  cursor: pointer;
+}
+.mat-file-top input[type="checkbox"]:checked {
+  background: var(--blue);
+  border-color: var(--blue);
+}
+.mat-file-top input[type="checkbox"]:checked::after {
+  content: "";
+  width: 5px;
+  height: 10px;
+  border: solid #142033;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.mat-file-top input[type="checkbox"]:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+.mat-file-top input[type="checkbox"]:disabled { opacity: .45; cursor: default; }

@@ -214,6 +214,8 @@ async def main():
             "thesis_higher",
             "thesis_spo",
             "article_vak1",
+            "article_vak2",
+            "article_vak3",
         ):
             await customer.new_application(transport.message("Новая заявка"), state)
             app = store.applications[(await state.get_data())["app_id"]]
@@ -231,7 +233,7 @@ async def main():
                 await write("20")
             elif code == "article_rinc":
                 await click("draft:skip")
-            else:
+            elif code in ("thesis_higher", "thesis_spo"):
                 await click("parts:3", customer.on_parts)
                 await write("Введение\nАнализ\nВыводы")
             assert await state.get_state() == NewApplication.attachments.state, code

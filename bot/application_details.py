@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 LAB_TYPES = {'lab', 'practice'}
-PART_TYPES = {'thesis_higher', 'thesis_spo', 'article_vak1'}
+PART_TYPES = {'thesis_higher', 'thesis_spo'}
 
 def parse_customer_deadline(text: str, now=None) -> str:
     local = datetime.strptime(text.strip(), '%d.%m.%Y %H:%M').replace(tzinfo=ZoneInfo('Europe/Moscow'))
@@ -13,7 +13,7 @@ def parse_customer_deadline(text: str, now=None) -> str:
     return local.astimezone(timezone.utc).isoformat()
 
 def required_attachments(app) -> int:
-    return max(1, app.parts_count) if app.work_type_code == 'article_vak1' else 1
+    return 1
 
 def validate_application_details(app, now=None) -> str | None:
     if not app.detailed_form: return None
@@ -51,5 +51,5 @@ def format_application_details(app) -> str:
         lines.append('• Позиции: ' + '; '.join(f'{escape_html(p["topic"][:50])} — {escape_html(p["discipline"][:50])}' for p in details['positions']))
     if details.get('page_count'): lines.append(f'• Страниц: {details["page_count"]}')
     if details.get('journal_target'): lines.append(f'• Журнал: {escape_html(details["journal_target"][:100])}')
-    if details.get('parts'): lines.append('• Части: ' + '; '.join(escape_html(p[:40]) for p in details['parts']))
+    if app.work_type_code in PART_TYPES and details.get('parts'): lines.append('• Части: ' + '; '.join(escape_html(p[:40]) for p in details['parts']))
     return '\n'.join(lines) + ('\n' if lines else '')

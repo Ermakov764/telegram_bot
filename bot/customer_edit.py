@@ -18,7 +18,7 @@ def customer_edit_menu_text(app_id: str) -> str:
     app = store.applications.get(app_id)
     if not app:
         return "Заявка не найдена."
-    parts = f"\nЧастей: {app.parts_count}" if app.parts_count else ""
+    parts = f"\nЧастей: {app.parts_count}" if app.parts_count and work_type_needs_parts(app.work_type_code) else ""
     return (
         "✏️ <b>Редактирование заявки</b>\n"
         f"<code>{app.id[:8]}</code> · пока статус «ждёт цену».\n\n"

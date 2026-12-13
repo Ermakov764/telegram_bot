@@ -1594,6 +1594,8 @@ async def customer_edit_pick_field(
             reply_markup=work_types_kb(),
         )
         return
+    if field == "parts" and app.work_type_code not in ("thesis_higher", "thesis_spo"):
+        return await callback.answer("Для этой услуги части не указываются.", show_alert=True)
     if field == "parts":
         await state.set_state(EditApplication.parts_count)
         await callback.message.answer(  # type: ignore[union-attr]

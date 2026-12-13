@@ -3000,7 +3000,7 @@ class MemoryStore:
             )
             if not 2 <= len(payment_stages) <= 30 or not valid_stages:
                 return None
-            is_part_work = app.work_type_code in {"thesis_higher", "thesis_spo", "article_vak1"} and app.parts_count >= 2
+            is_part_work = app.work_type_code in {"thesis_higher", "thesis_spo"} and app.parts_count >= 2
             if require_acceptance and len(payment_stages) > 3 and not is_part_work:
                 return None
             if sum(stage["amount_rub"] for stage in payment_stages) != price_rub:

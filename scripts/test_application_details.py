@@ -25,7 +25,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(attachments_kb(app).inline_keyboard[0])==1
     assert st.submit_application(app.id) and st.submit_application(app.id) is None
     thesis=storage.ApplicationDraft(id='vak',customer_telegram_id=1,detailed_form=True,work_type_code='article_vak1',topic='Тема',description='—',discipline='История',customer_deadline_at=(datetime.now(timezone.utc)+timedelta(days=3)).isoformat(),parts_count=2,work_details={'parts':['Часть 1','Часть 2']},draft_attachments=[{'file_id':'1'}])
-    assert required_attachments(thesis)==2 and validate_application_details(thesis)
+    assert required_attachments(thesis)==1 and validate_application_details(thesis) is None
+    for code in ('article_vak1', 'article_vak2', 'article_vak3'):
+        thesis.work_type_code = code
+        thesis.parts_count = 0
+        thesis.work_details = {}
+        assert validate_application_details(thesis) is None
     thesis.draft_attachments.append({'file_id':'2'})
     assert validate_application_details(thesis) is None
     formatting=storage.ApplicationDraft(id='fmt',customer_telegram_id=1,detailed_form=True,work_type_code='formatting',topic='Тема',description='—',discipline='Информатика',customer_deadline_at=(datetime.now(timezone.utc)+timedelta(days=3)).isoformat(),work_details={'page_count':12},draft_attachments=[{'file_id':'f'}])

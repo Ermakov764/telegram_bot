@@ -2,28 +2,44 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const source = fs.readFileSync('webapp/manager_v2/integration.js', 'utf8');
-const start = source.indexOf('window.addEventListener("change", async event => {');
+const start = source.indexOf('const pendingMaterialSelections = new Map();');
 const end = source.indexOf('\n$("reloadSnapshot")', start);
 let listener;
-let sent;
-let renders = 0;
-const material = {id:'file', status:'new'};
+const calls = [];
+const row = {id:'app', materialSpace:{items:[{id:'one',status:'new',selected:false},{id:'two',status:'new',selected:false}]}};
+let resolveFirst;
+const first = new Promise(resolve=>{resolveFirst=resolve;});
 const context = {
   window:{addEventListener:(name, fn)=>{listener=fn;}},
-  matRow:{id:'app'}, matState:()=>({items:[material]}),
-  stopLocal:()=>{}, matRender:()=>{renders++;},
-  runServerCommand:async (row, command, payload)=>{sent=payload;},
+  matRow:row, materialDialog:{open:true,querySelector:()=>null}, serverConnected:true,
+  document:{createElement:()=>({setAttribute(){}})},
+  matState:r=>r.materialSpace, stopLocal:()=>{}, matRender:()=>{}, toast:()=>{},
+  runServerCommand:async (r, command, payload)=>{
+    calls.push(payload);
+    if(calls.length===1) await first;
+    return true;
+  },
 };
-vm.runInNewContext(source.slice(start,end),context);
+vm.createContext(context);
+vm.runInContext(source.slice(start,end),context);
 (async()=>{
-  const element={dataset:{matSelect:'file'},checked:true};
-  await listener({target:element});
-  assert.equal(sent.values.status,'accepted');
-  assert.equal(sent.values.selected,true);
-  assert.equal(renders,1);
-  material.status='accepted'; element.checked=false;
-  await listener({target:element});
-  assert.equal(sent.values.selected,false);
-  assert.equal(sent.values.status,undefined);
-  console.log('PASS: new material approval and selection are sent atomically; deselection preserves approval');
+  const choose=(id,checked)=>listener({target:{dataset:{matSelect:id},checked}});
+  const a=choose('one',true);
+  const b=choose('two',true);
+  await Promise.resolve();
+  assert.equal(calls.length,1);
+  // Simulate a polling response while both choices are pending.
+  row.materialSpace.items.forEach(item=>{item.selected=false;item.status='new';});
+  context.overlayMaterialSelections(row);
+  assert(row.materialSpace.items.every(item=>item.selected));
+  resolveFirst();
+  await Promise.all([a,b]);
+  assert.equal(calls.length,2);
+  assert(calls.every(call=>call.values.status==='accepted' && call.values.selected));
+  await choose('one',false);
+  assert.equal(row.materialSpace.items[0].selected,false);
+  assert.equal(row.materialSpace.items[1].selected,true);
+  assert.equal(calls[2].values.status,undefined);
+  assert.equal(vm.runInContext('pendingMaterialSelections.size',context),0);
+  console.log('PASS: rapid multi-select, sequential persistence, polling overlay and deselection');
 })().catch(error=>{console.error(error);process.exitCode=1;});
