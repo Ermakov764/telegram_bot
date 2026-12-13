@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from bot.formatting import STATUS_RU, status_label
+from bot.status_catalog import STATUS_RU
 from bot.storage import ApplicationDraft, store as default_store
 
 if TYPE_CHECKING:
@@ -17,7 +17,7 @@ def application_status_label(
     mem = mem or default_store
     if app.status == "awaiting_payment" and mem.has_open_payment_verify(app.id):
         return STATUS_RU.get("payment_verification", "на проверке оплаты")
-    return status_label(app.status)
+    return STATUS_RU.get(app.status, app.status)
 
 
 def application_status_key(

@@ -4,12 +4,14 @@ from __future__ import annotations
 from uuid import uuid4
 
 from bot import crm_db
+from bot.notification_events import CURRENT_EVENT_VERSION, OutboxEvent
 
 
-def append_manager_outbox(app, event: dict | None = None, **fields) -> dict:
+def append_manager_outbox(app, event: dict | None = None, **fields) -> OutboxEvent:
     row = dict(event or {})
     row.setdefault("id", uuid4().hex)
     row.setdefault("pending", True)
+    row.setdefault("schema_version", CURRENT_EVENT_VERSION)
     row.update(fields)
     app.manager_panel.setdefault("outbox", []).append(row)
     crm_db.enqueue_outbox(app.id, row)

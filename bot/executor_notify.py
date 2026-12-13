@@ -219,7 +219,7 @@ async def notification_retry_loop(bot: Bot) -> None:
             await retry_stage_notifications(bot)
             from bot.manager_stage_specs import notify_stage_specs
             await notify_stage_specs(bot)
-            from bot.manager_panel_commands import flush_outbox
+            from bot.manager_outbox_delivery import flush_outbox
             for application in list(store.applications.values()):
                 if application.manager_panel.get("outbox"):
                     await flush_outbox(store, application, bot)

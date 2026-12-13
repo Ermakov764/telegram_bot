@@ -4,10 +4,8 @@ Actions reuse storage transitions and Telegram delivery paths used by the bot.
 """
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timezone
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
@@ -15,27 +13,9 @@ from bot import manager_panel as panel
 from bot.config import settings
 from bot.storage import utc_now_iso
 
-_outbox_locks: dict[str, asyncio.Lock] = {}
-
-
-from bot.crm_validators import money_integer as integer, require, telegram_id
-from bot.payment_verify_contract import validate_manager_payment_confirm
-
-
-def date_value(value, label):
-    try:
-        parsed = datetime.fromisoformat(value)
-    except (ValueError, TypeError):
-        raise HTTPException(422, f"Укажите {label}")
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=ZoneInfo("Europe/Moscow"))
-    return parsed.astimezone(timezone.utc).isoformat()
-
-
-def text_value(payload, key, label, *, limit=4000):
-    value = payload.get(key)
-    require(isinstance(value, str) and bool(value.strip()) and len(value.strip()) <= limit, f"Укажите {label}")
-    return value.strip()
+from bot.crm_validators import date_value, money_integer as integer, require, telegram_id, text_value
+from bot.manager_outbox_delivery import flush_outbox
+from bot.manager_quote_validation import validated_quote
 
 
 def order_for(st, app):
@@ -104,45 +84,6 @@ async def quote_draft(st, app, user, payload):
     store_quote_draft(st, app, user, values)
 
 
-def validated_quote(payload):
-    values = payload.get("values", payload)
-    require(isinstance(values, dict), "Некорректная форма")
-    price = integer(values.get("price"), "цену заказчика", minimum=1)
-    fee = integer(values.get("fee"), "вознаграждение исполнителя")
-    require(fee <= price, "Вознаграждение превышает цену заказчика")
-    title = text_value(values, "orderTitle", "название", limit=300)
-    description = text_value(values, "orderDesc", "техническое задание", limit=12000)
-    requisites = text_value(values, "req", "реквизиты", limit=2000)
-    customer_due = date_value(values.get("customerDeadline"), "срок заказчика")
-    executor_due = date_value(values.get("executorDeadline") or values.get("customerDeadline"), "срок исполнителя")
-    require(executor_due <= customer_due, "Срок исполнителя должен быть не позже срока заказчика")
-    stages = None
-    stage_mode = str(values.get("stageMode") or "single")
-    if stage_mode == "stages":
-        plan = values.get("stagePlan")
-        require(isinstance(plan, list) and 2 <= len(plan) <= 30, "Укажите от 2 до 30 этапов")
-        stages = []
-        previous_due = ""
-        for stage in plan:
-            require(isinstance(stage, dict), "Некорректный этап")
-            stage_price = integer(stage.get("price"), "цену этапа", minimum=1)
-            stage_fee = integer(stage.get("fee"), "вознаграждение этапа")
-            require(stage_fee <= stage_price, "Вознаграждение этапа превышает его цену")
-            client_due = date_value(stage.get("clientDue"), "срок заказчика для этапа")
-            exec_due = date_value(stage.get("execDue"), "срок исполнителя для этапа")
-            require(exec_due <= client_due <= customer_due and previous_due <= client_due, "Проверьте последовательность сроков этапов")
-            previous_due = client_due
-            stages.append({"id": uuid4().hex, "name": text_value(stage, "name", "название этапа", limit=300),
-                           "description": text_value(stage, "result", "результат этапа", limit=1000),
-                           "amount_rub": stage_price, "executor_fee_kopecks": stage_fee * 100,
-                           "customer_deadline": client_due, "executor_deadline": exec_due})
-        require(sum(stage["amount_rub"] for stage in stages) == price, "Суммы этапов должны совпадать с общей ценой")
-        require(sum(stage["executor_fee_kopecks"] for stage in stages) == fee * 100, "Вознаграждения этапов должны совпадать с итогом")
-    elif stage_mode not in {"single", "fifty_fifty", "auto"}:
-        require(False, "Неизвестный режим оплаты")
-    return values, price, fee, title, description, requisites, customer_due, executor_due, stages, stage_mode
-
-
 async def quote(st, app, user, payload, *, deliver: bool = True):
     require(app.status in ("awaiting_price", "quote_sent", "awaiting_requisites", "awaiting_payment") and not st.has_open_payment_verify(app.id) and not st.order_for_application(app.id), "Изменение условий доступно до оплаты", 409)
     raw_values = payload.get("values", payload)
@@ -161,7 +102,6 @@ async def quote(st, app, user, payload, *, deliver: bool = True):
             raw_values["fee"] = str(round(tariff["price_rub"] * 0.3))
         payload = {**payload, "values": raw_values}
     values, price, fee, title, description, requisites, client_due, executor_due, stages, stage_mode = validated_quote(payload)
-    require_acceptance = False
     files = panel.file_catalog(st, app)
     selected = [key for key, item in app.manager_panel.get("materials", {}).items() if item.get("selected")]
     require(all(key in files and files[key]["category"] == "material" and app.manager_panel["materials"][key].get("status") == "accepted" for key in selected), "В ТЗ можно включить только одобренные материалы")
@@ -180,7 +120,7 @@ async def quote(st, app, user, payload, *, deliver: bool = True):
         payment_requisites=requisites,
         payment_stages=stages,
         schedule_mode="custom" if stages else stage_mode,
-        require_acceptance=require_acceptance,
+        require_acceptance=False,
         quote_snapshot=quote_snapshot(
             st, price_rub=price, executor_fee_kopecks=fee * 100,
             tariff=values.get("tariff") if isinstance(values.get("tariff"), dict) else None,
@@ -193,11 +133,7 @@ async def quote(st, app, user, payload, *, deliver: bool = True):
     app.manager_panel["package"] = package
     app.manager_panel.setdefault("packages", []).append(package)
     app.manager_panel.pop("quote_draft", None)
-    quote_line = (
-        f"Цена: {price} ₽. Проверьте график платежей и нажмите «Принять цену»."
-        if require_acceptance else
-        f"Согласована цена: {price} ₽. К оплате сейчас {app.amount_due()} ₽."
-    )
+    quote_line = f"Согласована цена: {price} ₽. К оплате сейчас {app.amount_due()} ₽."
     st.log_manager_out(app.id, quote_line,
                        customer_telegram_id=app.customer_telegram_id,
                        manager_telegram_id=user.telegram_id, kind="quote")
@@ -209,68 +145,6 @@ async def quote(st, app, user, payload, *, deliver: bool = True):
     st.save()
     if deliver:
         await flush_outbox(st, app)
-
-
-async def flush_outbox(st, app, bot=None):
-    async with _outbox_locks.setdefault(app.id, asyncio.Lock()):
-        await _flush_outbox(st, app, bot)
-
-
-async def _flush_outbox(st, app, bot=None):
-    from bot.bot_client import with_bot as _with_bot
-    from bot.customer_payment_webapp import customer_quote_notify_kb
-    for event in app.manager_panel.get("outbox", []):
-        if not event.get("pending"):
-            continue
-        async def send(bot):
-            if event["kind"] == "quote":
-                hint = (
-                    "Проверьте цену и график платежей и нажмите «Принять цену»."
-                    if app.status == "quote_sent"
-                    else f"К оплате {app.amount_due()} ₽. После перевода приложите чек."
-                )
-                if not event.get("unread_recorded"):
-                    st.bump_customer_unread(app.id)
-                    event["unread_recorded"] = True
-                    st.save()
-                from bot.formatting import escape_html
-                body = (
-                    f"<b>Условия и оплата заявки {escape_html(app.customer_number or app.id[:8])}</b>\n"
-                    f"{escape_html(app.topic or 'Работа')}\n\n"
-                    f"Стоимость работы — {app.price_rub} ₽\n"
-                    f"Текущий платёж — {app.amount_due()} ₽\n\n"
-                    "Откройте экран оплаты. "
-                    "После перевода по реквизитам приложите чек и отправьте его на проверку.\n"
-                    "Вернуться к платежу можно через кнопку «Оплата» в меню бота."
-                )
-                from bot.customer_payment_webapp import upsert_customer_payment_notice
-                await upsert_customer_payment_notice(
-                    bot, app, body,
-                    reply_markup=customer_quote_notify_kb(app.id, accept_quote=app.status == "quote_sent"),
-                )
-                st.save()
-            else:
-                from bot.formatting import escape_html
-                if event["kind"] == "receipt":
-                    await bot.send_document(event["recipient"], event["receipt"]["file_id"], caption=escape_html(event["text"]))
-                else:
-                    await bot.send_message(event["recipient"], escape_html(event["text"]))
-        try:
-            if bot is None:
-                await _with_bot(send)
-            else:
-                await send(bot)
-        except Exception as exc:
-            import logging
-            from bot.crm_outbox import outbox_delivery_failed
-
-            logging.getLogger(__name__).exception("Manager panel notification pending for %s", app.id)
-            outbox_delivery_failed(app, event, str(exc))
-            continue
-        from bot.crm_outbox import outbox_delivery_finished
-
-        outbox_delivery_finished(app, event)
-        st.save()
 
 
 async def payment_verify(st, app, user, payload):
@@ -470,17 +344,6 @@ async def payment_extend(st, app, user, payload):
     st.save()
 
 
-COMMANDS = {
-    "request.claim": claim, "request.transfer": transfer, "note.create": note, "message.send": message_send,
-    "quote.save_draft": quote_draft, "order.create": quote, "order.update_terms": quote,
-    "order.send_requisites": send_requisites, "request.materials": request_materials,
-    "payment.extend": payment_extend,
-    "payment.verify": payment_verify, "payment.reject": payment_reject,
-    "material.update": material_update, "conversation.read": conversation_read,
-    "conversation.mark_unread": conversation_unread, "assignment.reject": assignment_reject,
-}
-
-
 async def material_select_approved(st, app, user, payload):
     catalog = panel.file_catalog(st, app)
     for key, item in catalog.items():
@@ -546,7 +409,14 @@ async def payment_resend(st, app, user, payload):
     await flush_outbox(st, app)
 
 
-COMMANDS.update({
+COMMANDS = {
+    "request.claim": claim, "request.transfer": transfer, "note.create": note, "message.send": message_send,
+    "quote.save_draft": quote_draft, "order.create": quote, "order.update_terms": quote,
+    "order.send_requisites": send_requisites, "request.materials": request_materials,
+    "payment.extend": payment_extend,
+    "payment.verify": payment_verify, "payment.reject": payment_reject,
+    "material.update": material_update, "conversation.read": conversation_read,
+    "conversation.mark_unread": conversation_unread, "assignment.reject": assignment_reject,
     "material.select_approved": material_select_approved,
     "material.restore": material_restore,
     "materials.create_link": create_material_link,
@@ -554,4 +424,4 @@ COMMANDS.update({
     "materials.revoke_link": revoke_material_link,
     "materials.send_link": send_material_link,
     "payment.resend": payment_resend,
-})
+}

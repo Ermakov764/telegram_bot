@@ -1,6 +1,9 @@
 """Shared input validators for CRM mutations (audit CRM-01)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
 from fastapi import HTTPException
 
 
@@ -31,3 +34,19 @@ def telegram_id(value, label="ID"):
     if not 0 < uid <= 2**63 - 1:
         raise HTTPException(422, f"Некорректный {label}")
     return uid
+
+
+def date_value(value, label):
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (ValueError, TypeError):
+        raise HTTPException(422, f"Укажите {label}")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=ZoneInfo("Europe/Moscow"))
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def text_value(payload, key, label, *, limit=4000):
+    value = payload.get(key)
+    require(isinstance(value, str) and bool(value.strip()) and len(value.strip()) <= limit, f"Укажите {label}")
+    return value.strip()

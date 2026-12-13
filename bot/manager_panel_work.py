@@ -145,13 +145,13 @@ async def refund_confirm(st, app, user, payload):
 
 
 async def dispute_resolve(st, app, user, payload):
-    from bot.customer_disputes import resolve_dispute
+    from bot.dispute_service import resolve_dispute
     order = order_for(st, app)
     dispute = next((item for item in order.disputes if item.get("id") == payload.get("disputeId") and item.get("status") == "open"), None)
     require(dispute is not None, "Спор уже закрыт или не найден", 409)
     decision = text_value(payload, "decision", "решение по спору", limit=2000)
     require(len(decision) >= 5, "Опишите решение подробнее")
-    require(resolve_dispute(order, dispute, user.telegram_id, decision), "Спор уже закрыт", 409)
+    require(resolve_dispute(st, order, dispute, user.telegram_id, decision), "Спор уже закрыт", 409)
 
 
 async def cancellation_decline(st, app, user, payload):

@@ -1,6 +1,5 @@
 """Спор заказчика приостанавливает выдачу и выплату по заказу."""
 import logging
-from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
@@ -52,18 +51,11 @@ async def notify_disputes(bot):
             except Exception: log.exception('Dispute notification failed')
 
 def resolve_dispute(order, dispute, manager_id, decision):
-    if dispute.get('status') != 'open': return False
-    now = datetime.now(timezone.utc)
-    # Время разбирательства не сокращает окно правок.
-    if order.review_deadline_at:
-        try:
-            opened = datetime.fromisoformat(dispute['opened_at'])
-            deadline = datetime.fromisoformat(order.review_deadline_at)
-            if opened.tzinfo and deadline.tzinfo:
-                order.review_deadline_at = (deadline + max(timedelta(0), now-opened)).isoformat()
-        except (ValueError, TypeError, KeyError): pass
-    dispute.update(status='resolved', decision=decision[:2000], resolved_at=now.isoformat(), manager_id=manager_id, customer_notice_pending=True)
-    store.save(); return True
+    """Compatibility entry point for callers using this module's store."""
+    from bot.dispute_service import resolve_dispute as resolve
+
+    return resolve(store, order, dispute, manager_id, decision)
+
 
 async def notify_dispute_resolutions(bot):
     for order in list(store.orders.values()):
