@@ -40,9 +40,9 @@ def push_payment_receipt_inbox(
 
 def payment_submitted_customer_html(app: ApplicationDraft) -> str:
     topic = escape_html((app.topic or "—")[:120])
-    num = escape_html(app.id[:8])
+    num = escape_html(app.customer_number or app.id[:8])
     return (
-        "💳 <b>Оплата отправлена на подтверждение</b>\n"
+        "<b>Оплата отправлена на проверку</b>\n"
         f"Заявка <code>{num}</code> · {topic}\n\n"
         "Ожидайте ответа менеджера."
     )
@@ -62,8 +62,6 @@ async def notify_customer_payment_submitted(
     *,
     customer_telegram_id: int | None = None,
 ) -> None:
-    from bot.customer_dialogue import customer_app_kb
-
     cid = customer_telegram_id if customer_telegram_id is not None else app.customer_telegram_id
     plain = payment_submitted_customer_plain(app)
     store.push_customer_message(
@@ -74,11 +72,12 @@ async def notify_customer_payment_submitted(
     )
     store.save()
     try:
-        await bot.send_message(
-            cid,
-            payment_submitted_customer_html(app),
-            reply_markup=customer_app_kb(app.id),
+        from bot.customer_payment_webapp import upsert_customer_payment_notice, customer_quote_notify_kb
+        await upsert_customer_payment_notice(
+            bot, app, payment_submitted_customer_html(app),
+            reply_markup=customer_quote_notify_kb(app.id),
         )
+        store.save()
     except Exception:
         log.exception("payment submitted notify customer app=%s", app.id[:8])
 

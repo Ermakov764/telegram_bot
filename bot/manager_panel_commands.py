@@ -218,7 +218,6 @@ async def flush_outbox(st, app, bot=None):
 
 async def _flush_outbox(st, app, bot=None):
     from bot.webapp_api import _with_bot
-    from bot.customer_notify import _notify_body, _show_notify_plaque, _upsert_notify_plaque
     from bot.customer_payment_webapp import customer_quote_notify_kb
     for event in app.manager_panel.get("outbox", []):
         if not event.get("pending"):
@@ -234,16 +233,22 @@ async def _flush_outbox(st, app, bot=None):
                     st.bump_customer_unread(app.id)
                     event["unread_recorded"] = True
                     st.save()
-                show, test_mode = _show_notify_plaque(app, panel.owner(st, app))
-                if not show:
-                    return
-                body = _notify_body(app, kind="quote", n=app.customer_unread_manager, hint=hint, test_mode=test_mode)
-                delivered = await _upsert_notify_plaque(
-                    bot, app, body,
-                    customer_quote_notify_kb(app.id, accept_quote=app.status == "quote_sent"),
+                from bot.formatting import escape_html
+                body = (
+                    f"<b>Условия и оплата заявки {escape_html(app.customer_number or app.id[:8])}</b>\n"
+                    f"{escape_html(app.topic or 'Работа')}\n\n"
+                    f"Стоимость работы — {app.price_rub} ₽\n"
+                    f"Текущий платёж — {app.amount_due()} ₽\n\n"
+                    "Откройте экран оплаты, проверьте условия и график. "
+                    "После перевода по реквизитам приложите чек и отправьте его на проверку.\n"
+                    "Вернуться к платежу можно через кнопку «Оплата» в меню бота."
                 )
-                if not delivered:
-                    raise RuntimeError("Quote notification delivery pending")
+                from bot.customer_payment_webapp import upsert_customer_payment_notice
+                await upsert_customer_payment_notice(
+                    bot, app, body,
+                    reply_markup=customer_quote_notify_kb(app.id, accept_quote=app.status == "quote_sent"),
+                )
+                st.save()
             else:
                 from bot.formatting import escape_html
                 if event["kind"] == "receipt":

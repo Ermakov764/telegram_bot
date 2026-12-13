@@ -2398,6 +2398,27 @@ function defaultStage(i) {
     clientDue: "",
   };
 }
+function syncFinalStageDeadlines() {
+  const editors = [...document.querySelectorAll("#stagePlan [data-stage-editor]")];
+  if ($("stageDeadlineSummary")) $("stageDeadlineSummary").textContent = `Общие сроки · исполнитель — ${$("executorDeadline")?.value || $("customerDeadline")?.value ? fmtDue($("executorDeadline")?.value || $("customerDeadline")?.value) : "не задан"} · заказчик — ${$("customerDeadline")?.value ? fmtDue($("customerDeadline").value) : "не задан"}. Время московское.`;
+  editors.forEach((editor, index) => {
+    const last = index === editors.length - 1;
+    for (const [field, source] of [["clientDue", "customerDeadline"], ["execDue", "executorDeadline"]]) {
+      const input = editor.querySelector(`[data-stage-field="${field}"]`);
+      input.readOnly = last;
+      if (last) input.value = $(source)?.value || $("customerDeadline")?.value || "";
+      input.max = $(source)?.value || $("customerDeadline")?.value || "";
+    }
+    let hint = editor.querySelector("[data-stage-date-hint]");
+    if (!hint) {
+      hint = document.createElement("p");
+      hint.className = "stage-wide field-note";
+      hint.dataset.stageDateHint = "";
+      editor.querySelector(".stage-fields").append(hint);
+    }
+    hint.textContent = last ? "Финальный этап — сроки из раздела 2 «Сроки выполнения». Измените общий срок там, чтобы перенести завершение заказа." : "Сроки этого этапа должны идти после предыдущего и укладываться в общие сроки заказа из раздела 2.";
+  });
+}
 function syncStageBudgetMode() {
   const active = $("paymentMode")?.value === "stages";
   const calculated = active && $("budgetMode")?.value === "stages";
@@ -2457,7 +2478,7 @@ function initStageForm(r, saved) {
   };
 
   $("stagePlan").innerHTML =
-    `<h3><i>05</i> График этапов</h3><p class="field-note">Один заказ, отдельные этапы и расчёты. Первый этап оплачивается до поиска, каждый следующий — до начала выполнения. <span id="stageBudgetExplanation">Распределите бюджет из раздела «Финансовые условия» между этапами.</span></p><div id="stageBudget" aria-live="polite"></div><div class="stage-controls"><label>Количество этапов<br><input id="stageCount" type="number" min="2" max="30" step="1" value="${initial.length >= 2 ? initial.length : 3}"></label><button type="button" class="secondary" id="stageResize">Применить количество</button><button type="button" class="secondary" id="stageSplit">Разделить суммы поровну</button></div><div id="stageEditors"></div><div id="stageTotals" class="stage-totals"></div><p id="stageError" class="stage-error" aria-live="polite"></p>`;
+    `<h3><i>05</i> График этапов</h3><p class="field-note">Один заказ, отдельные этапы и расчёты. Первый этап оплачивается до поиска, каждый следующий — до начала выполнения. <span id="stageBudgetExplanation">Распределите бюджет из раздела «Финансовые условия» между этапами.</span></p><div id="stageBudget" aria-live="polite"></div><p id="stageDeadlineSummary" class="field-note"></p><button type="button" class="secondary" id="stageSpreadDates">Распределить сроки равномерно</button><div class="stage-controls"><label>Количество этапов<br><input id="stageCount" type="number" min="2" max="30" step="1" value="${initial.length >= 2 ? initial.length : 3}"></label><button type="button" class="secondary" id="stageResize">Применить количество</button><button type="button" class="secondary" id="stageSplit">Разделить суммы поровну</button></div><div id="stageEditors"></div><div id="stageTotals" class="stage-totals"></div><p id="stageError" class="stage-error" aria-live="polite"></p>`;
   function draw(plan) {
     $("stageEditors").innerHTML = plan
       .map(
@@ -2507,6 +2528,25 @@ function initStageForm(r, saved) {
     editor.querySelector('[data-stage-field="price"]').value = String(price);
     editor.querySelector('[data-stage-field="fee"]').value = String(fee);
     $("stagePlan").dispatchEvent(new Event("stage-change"));
+    updateMargin();
+    saveQuoteDraft();
+  };
+  $("stageSpreadDates").onclick = () => {
+    const editors = [...document.querySelectorAll("[data-stage-editor]")];
+    const nowText = new Intl.DateTimeFormat("sv-SE", {timeZone:"Europe/Moscow", year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hour12:false}).format(new Date()).replace(" ", "T");
+    const start = Date.parse(nowText + "Z");
+    const customer = Date.parse($("customerDeadline").value + "Z");
+    const executor = Date.parse(($("executorDeadline").value || $("customerDeadline").value) + "Z");
+    if (!Number.isFinite(customer) || !Number.isFinite(executor) || executor > customer || executor - start < editors.length * 60000) {
+      toast("Укажите общие сроки в разделе 2. До срока исполнителя должно оставаться хотя бы по минуте на каждый этап.");
+      return;
+    }
+    if (readStagePlan().slice(0, -1).some(stage => stage.execDue || stage.clientDue) && !confirm("Заменить введённые сроки промежуточных этапов равномерным графиком?")) return;
+    editors.forEach((editor, index) => {
+      for (const [field, end] of [["execDue", executor], ["clientDue", customer]]) {
+        editor.querySelector(`[data-stage-field="${field}"]`).value = new Date(start + Math.floor((end - start) * (index + 1) / editors.length / 60000) * 60000).toISOString().slice(0, 16);
+      }
+    });
     updateMargin();
     saveQuoteDraft();
   };
@@ -2562,6 +2602,7 @@ function initStageForm(r, saved) {
   };
 }
 function validateStagePlan() {
+  syncFinalStageDeadlines();
   syncStageBudgetMode();
   const mode = $("paymentMode");
   if (!mode) return true;
@@ -2600,24 +2641,31 @@ function validateStagePlan() {
     el.querySelector("[data-stage-budget-fee]").textContent = feeError;
     el.querySelector('[data-stage-field="price"]').setAttribute("aria-invalid", String(Boolean(priceError)));
     el.querySelector('[data-stage-field="fee"]').setAttribute("aria-invalid", String(Boolean(feeError)));
-    if (
-      !x.name.trim() ||
-      !x.result.trim() ||
-      !validMoney(x.price) ||
-      !(x.fee.trim() !== "" && Number.isSafeInteger(f) && f >= 0) ||
-      f > p ||
-      !x.execDue ||
-      !x.clientDue ||
-      x.execDue > x.clientDue ||
-      x.clientDue > c ||
-      x.execDue > ex ||
-      (prev && (x.clientDue <= prev.clientDue || x.execDue <= prev.execDue))
-    )
-      errors.push(
-        "Этап " +
-          (i + 1) +
-          ": проверьте результат, суммы и последовательность сроков",
-      );
+    const issues = [];
+    if (!x.name.trim()) issues.push(["name", "Укажите название этапа"]);
+    if (!x.result.trim()) issues.push(["result", "Укажите, что получит заказчик"]);
+    if (!validMoney(x.price)) issues.push(["price", "Цена этапа должна быть целым числом больше нуля"]);
+    if (!(x.fee.trim() !== "" && Number.isSafeInteger(f) && f >= 0)) issues.push(["fee", "Укажите выплату исполнителю от 0 ₽"]);
+    if (f > p) issues.push(["fee", "Выплата превышает цену этапа"]);
+    for (const [field, limit, label] of [["clientDue", c, "заказчика"], ["execDue", ex, "исполнителя"]]) {
+      if (!x[field]) issues.push([field, `Укажите срок ${label}`]);
+      else if (limit && x[field] > limit) issues.push([field, `Срок ${label} позже общего срока ${fmtDue(limit)}. Измените дату этапа или общий срок в разделе 2.`]);
+      else if (prev?.[field] && x[field] <= prev[field]) issues.push([field, `Срок ${label} должен быть позже этапа ${i} — ${fmtDue(prev[field])}`]);
+    }
+    if (x.execDue && x.clientDue && x.execDue > x.clientDue) issues.push(["execDue", "Исполнитель должен сдать работу не позже срока заказчика"]);
+    el.querySelectorAll("[data-stage-validation]").forEach(node => node.remove());
+    el.querySelectorAll("[data-stage-field]").forEach(input => {
+      const fieldIssues = issues.filter(([field]) => field === input.dataset.stageField);
+      const budgetError = input.dataset.stageField === "price" ? priceError : input.dataset.stageField === "fee" ? feeError : "";
+      input.setAttribute("aria-invalid", String(Boolean(fieldIssues.length || budgetError)));
+      if (!fieldIssues.length) return;
+      const note = document.createElement("small");
+      note.className = "stage-field-error";
+      note.dataset.stageValidation = "";
+      note.textContent = fieldIssues.map(([, message]) => message).join(". ");
+      input.after(note);
+    });
+    errors.push(...issues.map(([, message]) => `Этап ${i + 1} — ${message}`));
   });
   if (Number($("stageCount").value) !== plan.length)
     errors.push("Примените количество этапов");

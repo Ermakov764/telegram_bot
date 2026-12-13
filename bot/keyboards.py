@@ -27,7 +27,7 @@ def main_menu_kb(role: str, *, customer_unread: int = 0, customer_review_pending
             [KeyboardButton(text="Новая заявка")],
             [KeyboardButton(text="Мои заявки"), KeyboardButton(text="Мои заказы · проверить" if customer_review_pending else "Мои заказы")],
             [KeyboardButton(text=f"Сообщения ({customer_unread})" if customer_unread else "Сообщения")],
-            [KeyboardButton(text="Написать менеджеру")],
+            [KeyboardButton(text="Оплата"), KeyboardButton(text="Написать менеджеру")],
             [KeyboardButton(text="Сменить роль")],
         ]
     elif role == "executor":

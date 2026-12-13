@@ -26,7 +26,7 @@ def customer_payment_webapp_button(application_id: str) -> InlineKeyboardButton 
     url = customer_payment_url(application_id)
     if not url:
         return None
-    return InlineKeyboardButton(text="📱 Экран оплаты", web_app=WebAppInfo(url=url))
+    return InlineKeyboardButton(text="Открыть оплату", web_app=WebAppInfo(url=url))
 
 
 def customer_quote_notify_kb(
@@ -34,24 +34,16 @@ def customer_quote_notify_kb(
 ) -> InlineKeyboardMarkup:
     p = application_id[:8]
     rows: list[list[InlineKeyboardButton]] = []
-    if accept_quote:
-        rows.append(
-            [InlineKeyboardButton(text="✅ Принять цену", callback_data=f"cust:quote:ok:{p}")]
-        )
-    rows.append([InlineKeyboardButton(text="💳 Оплатить", callback_data=f"cust:pay:req:{p}")])
-    rows.extend(
-        [
-            [InlineKeyboardButton(text="📂 Открыть заявку", callback_data=f"cust:open:{p}")],
-            [
-                InlineKeyboardButton(
-                    text="📜 Переписка", callback_data=f"cust:hist:{p}:0"
-                ),
-                InlineKeyboardButton(
-                    text="📋 Мои заявки", callback_data="cust:list:active:0"
-                ),
-            ],
-        ]
-    )
+    payment_button = customer_payment_webapp_button(application_id)
+    if payment_button:
+        payment_button.text = "Условия и оплата" if accept_quote else "Открыть оплату"
+        rows.append([payment_button])
+    else:
+        if accept_quote:
+            rows.append([InlineKeyboardButton(text="Принять цену", callback_data=f"cust:quote:ok:{p}")])
+        rows.append([InlineKeyboardButton(text="Оплатить", callback_data=f"cust:pay:req:{p}")])
+    rows.append([InlineKeyboardButton(text="Открыть заявку", callback_data=f"cust:open:{p}")])
+    rows.append([InlineKeyboardButton(text="Все оплаты", callback_data="cust:payments:0")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -89,7 +81,9 @@ async def notify_customer_payment_rejected(
     kb = customer_quote_notify_kb(app.id)
     if customer_payment_public_base():
         try:
-            await bot.send_message(app.customer_telegram_id, text, reply_markup=kb)
+            await upsert_customer_payment_notice(bot, app, text, reply_markup=kb)
+            from bot.storage import store
+            store.save()
             return
         except Exception:
             pass
@@ -118,3 +112,20 @@ def customer_quote_message_html(
         f"<b>{price_rub} ₽</b>{escape_html(parts_note)}\n"
         f"{tail}"
     )
+
+
+async def upsert_customer_payment_notice(bot, app, text, *, reply_markup=None):
+    """Keep the payment card separate from general conversation notifications."""
+    from aiogram.exceptions import TelegramBadRequest
+    message_id = app.manager_panel.get("customer_payment_notice_mid")
+    if message_id:
+        try:
+            await bot.edit_message_text(text, chat_id=app.customer_telegram_id,
+                                        message_id=message_id, reply_markup=reply_markup)
+            return
+        except TelegramBadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+    message = await bot.send_message(app.customer_telegram_id, text, reply_markup=reply_markup)
+    if isinstance(message.message_id, int):
+        app.manager_panel["customer_payment_notice_mid"] = message.message_id

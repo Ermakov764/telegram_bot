@@ -123,6 +123,21 @@ def browser(port, st, app):
         page.locator('[data-budget-mode=stages]').evaluate('e => e.click()')
         page.wait_for_function("document.getElementById('quoteDraftState').textContent.includes('Сохранено на сервере')")
         assert app.manager_panel['quote_draft']['values']['budgetMode'] == 'stages'
+        page.evaluate("""() => {
+            $('customerDeadline').value = '2028-03-20T18:00';
+            $('executorDeadline').value = '2028-03-18T12:00';
+            updateMargin();
+        }""")
+        last = page.evaluate('readStagePlan().at(-1)')
+        assert last['clientDue'] == '2028-03-20T18:00'
+        assert last['execDue'] == '2028-03-18T12:00'
+        assert page.locator('[data-stage-field=clientDue]').last.evaluate('e => e.readOnly')
+        page.locator('#stageSpreadDates').evaluate('e => e.click()')
+        plan = page.evaluate('readStagePlan()')
+        assert all(plan[i]['clientDue'] < plan[i + 1]['clientDue'] for i in range(len(plan) - 1))
+        assert all(stage['execDue'] <= stage['clientDue'] for stage in plan)
+        assert page.locator('[data-stage-validation]').count() > 0
+        assert 'Укажите, что получит заказчик' in page.locator('#stageError').text_content()
         page.evaluate("document.querySelector('[data-quote-block=stages]').open = true")
         page.locator("#stageBudget").scroll_into_view_if_needed()
         page.wait_for_timeout(300)

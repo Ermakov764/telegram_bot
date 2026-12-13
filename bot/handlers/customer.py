@@ -155,7 +155,7 @@ def _pick_application_kb(apps: list) -> InlineKeyboardMarkup:
 
 
 _CUSTOMER_CHAT_BLOCKED = frozenset(
-    {"Новая заявка", "Мои заявки", "Мои заказы", "Мои заказы · проверить", "Написать менеджеру", "Сменить роль"}
+    {"Оплата", "Новая заявка", "Мои заявки", "Мои заказы", "Мои заказы · проверить", "Написать менеджеру", "Сменить роль"}
 )
 
 _OTHER_ROLE_MENU = frozenset(
@@ -742,7 +742,8 @@ async def draft_navigation(callback: CallbackQuery, state: FSMContext) -> None:
         NewApplication.page_count,
         NewApplication.journal,
         NewApplication.part_titles,
-    )
+    ),
+    F.text != "Оплата",
 )
 async def draft_text_input(message: Message, state: FSMContext) -> None:
     if not _require_customer(message):
@@ -1095,6 +1096,72 @@ def _customer_main_menu_nav(text: str | None) -> bool:
     if text in _CUSTOMER_CHAT_BLOCKED:
         return True
     return "Мои заявки" in text or text == "Сообщения" or text.startswith("Сообщения (")
+
+
+def customer_payments_page(uid: int, page: int = 0):
+    from bot.customer_payment_webapp import customer_payment_webapp_button
+    from bot.formatting import escape_html
+    pending = [app for app in store.customer_applications(uid)
+               if app.status in {"quote_sent", "awaiting_requisites", "awaiting_payment", "payment_reported"}
+               or store.has_open_payment_verify(app.id)]
+    pending.sort(key=lambda app: app.created_at, reverse=True)
+    page = max(0, min(page, max(0, (len(pending) - 1) // 8)))
+    lines = ["<b>Оплата</b>"]
+    rows = []
+    for app in pending[page * 8:(page + 1) * 8]:
+        number = app.customer_number or app.id[:8]
+        checking = store.has_open_payment_verify(app.id)
+        status = "На проверке" if checking else "Согласуйте условия" if app.status == "quote_sent" else "Ожидаем реквизиты" if app.status == "awaiting_requisites" else "К оплате"
+        lines.append(f"\n<b>{escape_html(number)} · {escape_html((app.topic or 'Заявка')[:100])}</b>\n{status} · {app.amount_due() or 0} ₽")
+        button = customer_payment_webapp_button(app.id)
+        if button:
+            button.text = f"{number} · {status} · {app.amount_due() or 0} ₽"
+        else:
+            button = InlineKeyboardButton(text=f"{number} · Открыть оплату", callback_data=f"cust:pay:req:{app.id[:8]}")
+        rows.append([button])
+    if not pending:
+        lines.append("\nОжидающих оплаты заявок и платежей на проверке нет.")
+    navigation = []
+    if page:
+        navigation.append(InlineKeyboardButton(text="Назад", callback_data=f"cust:payments:{page - 1}"))
+    if (page + 1) * 8 < len(pending):
+        navigation.append(InlineKeyboardButton(text="Далее", callback_data=f"cust:payments:{page + 1}"))
+    if navigation:
+        rows.append(navigation)
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.message(F.text == "Оплата")
+async def customer_payments(message: Message, state: FSMContext) -> None:
+    if not _require_customer(message):
+        return
+    uid = message.from_user.id
+    if await _customer_was_in_chat(state, uid):
+        await _leave_customer_chat(uid, store.get_customer_active_dialog(uid), state)
+    text, keyboard = customer_payments_page(uid)
+    previous = store.get_customer_apps_list_mid(uid)
+    if previous:
+        try:
+            await message.bot.delete_message(message.chat.id, previous)
+        except TelegramBadRequest:
+            pass
+    sent = await message.answer(text, reply_markup=keyboard)
+    store.set_customer_apps_list_mid(uid, sent.message_id)
+    await consume_user_nav(message)
+
+
+@router.callback_query(F.data.startswith("cust:payments:"))
+async def customer_payments_navigation(callback: CallbackQuery) -> None:
+    if not await _deny_unless_customer(callback):
+        return
+    page = callback.data.rsplit(":", 1)[-1]
+    text, keyboard = customer_payments_page(callback.from_user.id, int(page) if page.isdigit() else 0)
+    await callback.answer()
+    try:
+        await callback.message.edit_text(text, reply_markup=keyboard)
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
 
 
 @router.message(F.func(lambda m: bool(m.text) and "Мои заявки" in m.text))

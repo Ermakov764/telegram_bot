@@ -100,14 +100,14 @@ async def notify_next_stage_payment(bot, app, st=store):
     stage = app.payment_stages[app.current_stage]
     if not stage.get('customer_notice_pending'):
         return
-    from bot.customer_payment_webapp import customer_quote_notify_kb
+    from bot.customer_payment_webapp import customer_quote_notify_kb, upsert_customer_payment_notice
     try:
         continuation = ("После проверки чека задание получит согласованный исполнитель."
                         if app.manager_panel.get("settlement_per_stage")
                         else "После проверки чека задание получит тот же исполнитель.")
-        await bot.send_message(
-            app.customer_telegram_id,
-            f"✅ Часть принята. Оплатите часть {app.current_stage + 1} из {len(app.payment_stages)} — {stage['amount_rub']} ₽. {continuation}",
+        await upsert_customer_payment_notice(
+            bot, app,
+            f"Часть принята. Оплатите часть {app.current_stage + 1} из {len(app.payment_stages)} — {stage['amount_rub']} ₽. {continuation}",
             reply_markup=customer_quote_notify_kb(app.id),
         )
     except Exception:

@@ -145,6 +145,18 @@ async def confirm_payment(
         hint=line,
         manager_id=manager_id,
     )
+    from bot.customer_payment_webapp import upsert_customer_payment_notice, customer_quote_notify_kb
+    from bot.formatting import escape_html
+    number = escape_html(updated.customer_number or updated.id[:8])
+    order = store.order_for_application(updated.id)
+    payment_text = f"<b>{escape_html(line)}</b>\nЗаявка {number} · {escape_html(updated.topic or 'Работа')}"
+    if order and updated.status != "awaiting_payment":
+        payment_text += "\nЗаявка оформлена как заказ. Статус доступен в разделе «Мои заказы»."
+    try:
+        await upsert_customer_payment_notice(bot, updated, payment_text, reply_markup=customer_quote_notify_kb(updated.id))
+        store.save()
+    except Exception:
+        logging.getLogger(__name__).exception("Payment status notification failed for %s", updated.id)
     order = store.order_for_application(updated.id)
     if order:
         from bot.executor_offers import notify_pending_offers
