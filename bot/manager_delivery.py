@@ -7,6 +7,7 @@ import logging
 from collections.abc import Iterable
 from uuid import uuid4
 
+from bot.event_contracts import EVENT_SCHEMA_VERSION, ManagerNotification
 from bot.config import settings
 
 log = logging.getLogger("manager_delivery")
@@ -57,7 +58,7 @@ def queue_manager_event(
     file_id: str | None = None,
     content_kind: str = "text",
     keyboard: str = "open",
-) -> dict:
+) -> ManagerNotification:
     """Сохранить событие до успешной доставки всем актуальным получателям."""
     from bot.storage import store, utc_now_iso
 
@@ -69,6 +70,7 @@ def queue_manager_event(
         return existing
     row = {
         "id": uuid4().hex,
+        "schema_version": EVENT_SCHEMA_VERSION,
         "key": key,
         "application_id": app.id,
         "text": text,

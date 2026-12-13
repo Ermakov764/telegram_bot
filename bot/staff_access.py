@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bot.domain_statuses import TERMINAL_STATUSES
+
 import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -208,8 +210,8 @@ def _active_work(telegram_id: int, role: str) -> int:
     if role == "manager":
         applications = sum(
             manager_panel.owner(st, app) == telegram_id
-            and app.status not in {"closed", "cancelled"}
-            and (not (order := st.order_for_application(app.id)) or order.status not in {"closed", "cancelled"})
+            and app.status not in TERMINAL_STATUSES
+            and (not (order := st.order_for_application(app.id)) or order.status not in TERMINAL_STATUSES)
             for app in st.applications.values()
         )
         tasks = sum(task.claimed_by == telegram_id and task.status in {"queued", "claimed"}

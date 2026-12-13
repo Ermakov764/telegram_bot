@@ -1,16 +1,16 @@
 """Persisted manager outbox contracts. Existing rows without a version are v1."""
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired
+
+from bot.event_contracts import EVENT_SCHEMA_VERSION, PersistedEvent
 
 
 ManagerEventKind = Literal["quote", "text", "receipt", "manager_materials"]
-CURRENT_EVENT_VERSION = 1
+CURRENT_EVENT_VERSION = EVENT_SCHEMA_VERSION
 
 
-class OutboxEvent(TypedDict):
-    id: str
+class OutboxEvent(PersistedEvent):
     pending: bool
     kind: ManagerEventKind
-    schema_version: NotRequired[int]
 
 
 class QuoteEvent(OutboxEvent):

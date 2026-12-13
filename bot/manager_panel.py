@@ -5,6 +5,8 @@ Existing Telegram records remain the source for messages, receipts and submissio
 """
 from __future__ import annotations
 
+from bot.domain_statuses import TERMINAL_STATUSES
+
 import hashlib
 import json
 import re
@@ -170,7 +172,7 @@ def result_versions(st, order, catalog, stage_index):
 
 
 def row_status(st, app, order):
-    if app.status in ("closed", "cancelled") or (order and order.status in ("closed", "cancelled")):
+    if app.status in TERMINAL_STATUSES or (order and order.status in TERMINAL_STATUSES):
         return "closed"
     if app.status == "awaiting_price":
         return "quote" if owner(st, app) else "new"

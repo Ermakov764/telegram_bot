@@ -4,6 +4,8 @@ Actions reuse storage transitions and Telegram delivery paths used by the bot.
 """
 from __future__ import annotations
 
+from bot.domain_statuses import TERMINAL_STATUSES
+
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -163,7 +165,7 @@ async def material_update(st, app, user, payload):
     file_id = payload.get("fileId")
     catalog = panel.file_catalog(st, app)
     require(file_id in catalog and catalog[file_id]["category"] == "material", "Материал не найден", 404)
-    require(app.status not in ("closed", "cancelled"), "Заявка завершена", 409)
+    require(app.status not in TERMINAL_STATUSES, "Заявка завершена", 409)
     values = payload.get("values", {})
     require(isinstance(values, dict), "Некорректные свойства материала")
     allowed = {"status", "selected", "stage", "internal", "executorNote", "rejectReason", "supersedes"}
@@ -364,7 +366,7 @@ async def material_restore(st, app, user, payload):
 async def create_material_link(st, app, user, payload):
     import secrets
     from datetime import timedelta
-    require(app.status not in {"closed", "cancelled"}, "Заявка завершена", 409)
+    require(app.status not in TERMINAL_STATUSES, "Заявка завершена", 409)
     require(settings.webapp_public_url.startswith("https://"), "Задайте HTTPS-адрес панели в WEBAPP_PUBLIC_URL", 409)
     app.manager_panel["share_token"] = secrets.token_urlsafe(32)
     app.manager_panel["share_expires_at"] = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
@@ -372,7 +374,7 @@ async def create_material_link(st, app, user, payload):
 
 async def extend_material_link(st, app, user, payload):
     from datetime import timedelta
-    require(app.status not in {"closed", "cancelled"}, "Заявка завершена", 409)
+    require(app.status not in TERMINAL_STATUSES, "Заявка завершена", 409)
     require(app.manager_panel.get("share_token"), "Ссылка ещё не создана", 409)
     days = integer(payload.get("days") or 30, "срок продления", minimum=1)
     require(days <= 90, "Срок продления не более 90 дней")

@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
+from bot.domain_statuses import ApplicationStatus, OrderStatus, TaskStatus
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -28,7 +30,7 @@ class ApplicationDraft:
     work_details: dict[str, Any] = field(default_factory=dict)
     detailed_form: bool = False
     parts_count: int = 0
-    status: str = "draft"
+    status: str = ApplicationStatus.DRAFT.value
     customer_number: str = ""
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     customer_unread_manager: int = 0
@@ -91,7 +93,7 @@ class OrderDraft:
     topic: str = ""
     description: str = ""
     parts_count: int = 0
-    status: str = "awaiting_executor"
+    status: str = OrderStatus.AWAITING_EXECUTOR.value
     manager_telegram_id: int | None = None
     executor_telegram_id: int | None = None
     created_at: str = field(default_factory=utc_now_iso)
@@ -129,7 +131,7 @@ class WorkTask:
     entity_type: str
     entity_id: str
     priority: int = 0
-    status: str = "queued"
+    status: str = TaskStatus.QUEUED.value
     claimed_by: int | None = None
     preview: str = ""
     created_at: str = field(default_factory=utc_now_iso)

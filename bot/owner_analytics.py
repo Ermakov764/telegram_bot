@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bot.domain_statuses import TERMINAL_STATUSES
+
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
@@ -575,7 +577,7 @@ def team_analytics(st, *, date_from=None, date_to=None, timezone_name=None) -> d
             "applications": len(in_period_apps), "paid_orders": len(paid_apps),
             "completed": len(completed), "receipts_rub": money_rub(receipts),
             "refunds_rub": money_rub(refunds), "conversion": percent(len(paid_apps), len(in_period_apps)),
-            "active_now": len([app for app in owned if app.status not in {"closed", "cancelled"}]),
+            "active_now": len([app for app in owned if app.status not in TERMINAL_STATUSES]),
             "open_tasks": sum(1 for task in st.work_tasks.values() if task.claimed_by == manager_id and task.status in {"queued", "claimed"}),
             "transfers_in": transfers_in, "transfers_out": transfers_out,
             "issue_count": len((st.manager_workspace.get(str(manager_id)) or {}).get("issues") or []),
@@ -1581,7 +1583,7 @@ def overview(st, *, date_from=None, date_to=None, timezone_name=None) -> dict:
     )
     active_orders = [
         order for order in st.orders.values()
-        if order.status not in {"closed", "cancelled"}
+        if order.status not in TERMINAL_STATUSES
     ]
     free_apps = [
         app for app in st.applications.values()

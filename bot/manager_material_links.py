@@ -1,4 +1,6 @@
 """Revocable, application-scoped links for customer material uploads."""
+
+from bot.domain_statuses import TERMINAL_STATUSES
 import asyncio
 import hashlib
 import secrets
@@ -21,7 +23,7 @@ def linked_application(token):
     if len(token) != 43:
         raise HTTPException(404, "Ссылка недоступна")
     app = next((item for item in store.applications.values() if secrets.compare_digest(item.manager_panel.get("share_token", ""), token)), None)
-    if not app or app.status in {"closed", "cancelled"} or app.manager_panel.get("share_expires_at", "") <= utc_now_iso():
+    if not app or app.status in TERMINAL_STATUSES or app.manager_panel.get("share_expires_at", "") <= utc_now_iso():
         raise HTTPException(404, "Ссылка истекла или отозвана. Обратитесь к менеджеру")
     return app
 

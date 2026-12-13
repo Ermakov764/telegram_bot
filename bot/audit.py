@@ -13,7 +13,8 @@ import json
 from typing import Any
 from uuid import uuid4
 
-from bot.storage import utc_now_iso
+from bot.domain_models import utc_now_iso
+from bot.event_contracts import EVENT_SCHEMA_VERSION, AuditEvent, StatusEvent, TaskEvent
 
 
 def _row_hash(row: dict[str, Any], previous_hash: str) -> str:
@@ -37,7 +38,7 @@ def record_audit(
     request_id: str = "",
     entity_label: str = "",
     ip_address: str = "",
-) -> dict[str, Any]:
+) -> AuditEvent:
     log = getattr(store, "audit_log", None)
     if log is None:
         log = []
@@ -45,6 +46,7 @@ def record_audit(
     previous_hash = str(log[-1].get("hash") or "") if log else ""
     row = {
         "id": uuid4().hex,
+        "schema_version": EVENT_SCHEMA_VERSION,
         "actor_id": "" if actor_id is None else str(actor_id),
         "actor_role": actor_role,
         "action": action,
@@ -77,13 +79,14 @@ def record_status_change(
     reason: str = "",
     source: str = "backend",
     request_id: str = "",
-) -> dict[str, Any]:
+) -> StatusEvent:
     history = getattr(store, "status_history", None)
     if history is None:
         history = []
         setattr(store, "status_history", history)
     row = {
         "id": uuid4().hex,
+        "schema_version": EVENT_SCHEMA_VERSION,
         "entity_type": entity_type,
         "entity_id": str(entity_id),
         "old_status": old_status,
@@ -119,13 +122,14 @@ def record_task_event(
     event: str,
     actor_id: int | str | None = None,
     payload: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+) -> TaskEvent:
     events = getattr(store, "task_events", None)
     if events is None:
         events = []
         setattr(store, "task_events", events)
     row = {
         "id": uuid4().hex,
+        "schema_version": EVENT_SCHEMA_VERSION,
         "task_id": str(task_id),
         "event": event,
         "actor_id": "" if actor_id is None else str(actor_id),
@@ -151,6 +155,7 @@ def record_login_view(
         setattr(store, "login_view_log", rows)
     row = {
         "id": uuid4().hex,
+        "schema_version": EVENT_SCHEMA_VERSION,
         "actor_id": str(actor_id),
         "actor_role": actor_role,
         "target_user_id": str(target_user_id),
@@ -189,6 +194,7 @@ def record_file_access(
         setattr(store, "file_access_logs", rows)
     row = {
         "id": uuid4().hex,
+        "schema_version": EVENT_SCHEMA_VERSION,
         "actor_id": str(actor_id),
         "actor_role": actor_role,
         "file_id": str(file_id),

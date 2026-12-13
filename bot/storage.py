@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bot.domain_statuses import TERMINAL_STATUSES
+
 import json
 import os
 from dataclasses import asdict
@@ -965,13 +967,13 @@ class MemoryStore:
                 return t
         return None
 
-    _TERMINAL_APP_STATUSES = frozenset({"closed", "cancelled"})
+    _TERMINAL_APP_STATUSES = TERMINAL_STATUSES
     _MANAGER_MAY_REFUSE_STATUSES = frozenset({
         "awaiting_price", "quote_sent", "needs_materials",
         "awaiting_requisites", "awaiting_payment",
     })
     _MANAGER_MAY_COMPLETE_STATUSES = frozenset({"in_progress"})
-    _TERMINAL_ORDER_STATUSES = frozenset({"closed", "cancelled"})
+    _TERMINAL_ORDER_STATUSES = TERMINAL_STATUSES
     _ORDER_MAY_REFUSE_STATUSES = frozenset({"awaiting_executor"})
     _ORDER_MAY_CLOSE_STATUSES = frozenset({"delivered"})
 

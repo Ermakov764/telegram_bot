@@ -10,6 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 from bot import crm_db
+from bot.event_contracts import EVENT_SCHEMA_VERSION
 from bot.config import settings
 from bot.owner_model import link_by_code, new_id, now_iso, now_utc, parse_dt, settings_document
 
@@ -400,7 +401,7 @@ def resolve_start(st, *, telegram_id: int, payload: str, update_id: int | None =
     event = {
         "event_id": new_id(),
         "event_name": "bot_started",
-        "schema_version": 1,
+        "schema_version": EVENT_SCHEMA_VERSION,
         "occurred_at": now,
         "received_at": now,
         "origin": "bot",
@@ -468,7 +469,7 @@ def record_domain_event(
     if external_id and find_event(st, event_name=event_name, external_id=external_id):
         return None
     row = {
-        "event_id": new_id(), "event_name": event_name, "schema_version": 1,
+        "event_id": new_id(), "event_name": event_name, "schema_version": EVENT_SCHEMA_VERSION,
         "occurred_at": occurred_at or now_iso(), "received_at": now_iso(),
         "origin": "domain", "visitor_id": None, "session_id": None,
         "attempt_id": request_key, "request_key": request_key, "root_order_id": order_id,
@@ -509,7 +510,7 @@ def record_product_event(
     parsed_occurred = parse_dt(occurred_at) or parse_dt(now_iso())
     assert parsed_occurred is not None
     row = {
-        "event_id": new_id(), "event_name": event_name, "schema_version": 1,
+        "event_id": new_id(), "event_name": event_name, "schema_version": EVENT_SCHEMA_VERSION,
         "occurred_at": parsed_occurred.isoformat(), "received_at": now_iso(),
         "origin": "miniapp", "visitor_id": visitor_key(telegram_id),
         "session_id": (session_id or "")[:80] or None,

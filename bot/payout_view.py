@@ -1,6 +1,8 @@
 """Executor payout presentation shared by Telegram cards and the Mini App."""
 from __future__ import annotations
 
+from bot.domain_statuses import TERMINAL_STATUSES
+
 from typing import TYPE_CHECKING
 
 from bot.domain_models import OrderDraft
@@ -65,7 +67,7 @@ def payments_payload(st: MemoryStore, uid: int) -> dict:
         if order and payout.get("executor_id", order.executor_telegram_id) == uid:
             rows.append(payout_row(st, payout, order))
     for order in st.orders.values():
-        if order.executor_telegram_id != uid or order.status in {"closed", "cancelled"}:
+        if order.executor_telegram_id != uid or order.status in TERMINAL_STATUSES:
             continue
         app = st.applications.get(order.application_id)
         if app and app.payment_stages and app.manager_panel.get("settlement_per_stage"):

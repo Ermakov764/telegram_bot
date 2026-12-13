@@ -15,7 +15,6 @@ from aiogram import Bot
 from aiogram.types import BufferedInputFile, InputMediaDocument, InputMediaPhoto
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -25,6 +24,27 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from bot import manager_order_service as order_service
+from bot.template_api import (
+    router as template_router,
+    RequisitesTemplateIn,
+    MessageTemplateIn,
+    TemplateOrderIn,
+    get_requisites_templates,
+    post_requisites_template,
+    put_requisites_template,
+    delete_requisites_template,
+    get_global_message_templates,
+    get_message_templates,
+    executor_message_templates,
+    create_executor_message_template,
+    order_executor_message_templates,
+    update_executor_message_template,
+    delete_executor_message_template,
+    post_message_template,
+    put_message_templates_order,
+    put_message_template,
+    delete_message_template_api,
+)
 from bot.config import settings
 from bot.webapp_auth import init_data_from_request as _init_data_from_request
 from bot.webapp_dependencies import get_customer_webapp_user, get_webapp_user
@@ -81,13 +101,7 @@ from bot.webapp_manager_actions import (
     refuse_order as action_refuse_order,
     reject_payment as action_reject_payment,
 )
-from bot.message_templates import (
-    delete_message_template,
-    list_message_templates,
-    reorder_message_templates,
-    upsert_message_template,
-)
-from bot.requisites_templates import delete_template, list_templates, upsert_template
+
 from bot.webapp_order_inbox import (
     ORDER_ATTENTION_LABEL,
     manager_attention_orders,
@@ -233,61 +247,12 @@ async def api_contract_idempotency(request: Request, call_next):
     )
 
 
-_API_CONTRACT_ERROR_CODES = {
-    400: "BAD_REQUEST",
-    401: "UNAUTHORIZED",
-    403: "FORBIDDEN",
-    404: "NOT_FOUND",
-    409: "CONFLICT",
-    410: "GONE",
-    413: "PAYLOAD_TOO_LARGE",
-    422: "VALIDATION_ERROR",
-    429: "RATE_LIMITED",
-}
+from bot.api_errors import api_contract_http_error, api_contract_validation_error, domain_error_response
+from bot.domain_errors import DomainError
 
-
-@app.exception_handler(StarletteHTTPException)
-async def api_contract_http_error(request: Request, exc: StarletteHTTPException):
-    if request.url.path.startswith("/api/v1"):
-        return JSONResponse(
-            {
-                "success": False,
-                "data": None,
-                "error": {
-                    "code": _API_CONTRACT_ERROR_CODES.get(exc.status_code, f"HTTP_{exc.status_code}"),
-                    "message": str(exc.detail),
-                },
-            },
-            status_code=exc.status_code,
-            headers=getattr(exc, "headers", None),
-        )
-    return JSONResponse(
-        {"detail": exc.detail},
-        status_code=exc.status_code,
-        headers=getattr(exc, "headers", None),
-    )
-
-
-@app.exception_handler(RequestValidationError)
-async def api_contract_validation_error(request: Request, exc: RequestValidationError):
-    if request.url.path.startswith("/api/v1"):
-        details = [
-            {"loc": list(error.get("loc") or []), "msg": error.get("msg"), "type": error.get("type")}
-            for error in exc.errors()
-        ]
-        return JSONResponse(
-            {
-                "success": False,
-                "data": None,
-                "error": {
-                    "code": "VALIDATION_ERROR",
-                    "message": "Проверьте параметры запроса",
-                    "details": details,
-                },
-            },
-            status_code=422,
-        )
-    return await request_validation_exception_handler(request, exc)
+app.add_exception_handler(StarletteHTTPException, api_contract_http_error)
+app.add_exception_handler(RequestValidationError, api_contract_validation_error)
+app.add_exception_handler(DomainError, domain_error_response)
 
 
 @app.middleware("http")
@@ -468,20 +433,6 @@ class QuoteIn(BaseModel):
     price_rub: int = Field(gt=0, lt=50_000_000)
     payment_requisites: str = Field(min_length=3, max_length=2000)
     payment_stages: list[PaymentStageIn] | None = None
-
-
-class RequisitesTemplateIn(BaseModel):
-    title: str = Field(min_length=1, max_length=80)
-    body: str = Field(min_length=3, max_length=2000)
-
-
-class MessageTemplateIn(BaseModel):
-    title: str = Field(min_length=1, max_length=40)
-    body: str = Field(min_length=1, max_length=4000)
-
-
-class TemplateOrderIn(BaseModel):
-    ids: list[str] = Field(min_length=1, max_length=80)
 
 
 class RejectPaymentIn(BaseModel):
@@ -913,162 +864,6 @@ async def manager_me(user: WebAppUser = Depends(get_webapp_user)) -> dict:
         "username": user.username,
         "panel_url": (settings.webapp_public_url or "").strip() or None,
     }
-
-
-@app.get("/api/manager/requisites-templates")
-async def get_requisites_templates(
-    user: WebAppUser = Depends(get_webapp_user),
-) -> dict:
-    rows = list_templates(store, user.telegram_id)
-    return {"templates": rows}
-
-
-@app.post("/api/manager/requisites-templates")
-async def post_requisites_template(
-    body: RequisitesTemplateIn,
-    user: WebAppUser = Depends(get_webapp_user),
-) -> dict:
-    row = upsert_template(
-        store,
-        user.telegram_id,
-        template_id=None,
-        title=body.title,
-        body=body.body,
-    )
-    return {"template": row}
-
-
-@app.put("/api/manager/requisites-templates/{template_id}")
-async def put_requisites_template(
-    template_id: str,
-    body: RequisitesTemplateIn,
-    user: WebAppUser = Depends(get_webapp_user),
-) -> dict:
-    row = upsert_template(
-        store,
-        user.telegram_id,
-        template_id=template_id,
-        title=body.title,
-        body=body.body,
-    )
-    if not row:
-        raise HTTPException(404, "Шаблон не найден")
-    return {"template": row}
-
-
-@app.delete("/api/manager/requisites-templates/{template_id}")
-async def delete_requisites_template(
-    template_id: str,
-    user: WebAppUser = Depends(get_webapp_user),
-) -> dict:
-    if not delete_template(store, user.telegram_id, template_id):
-        raise HTTPException(404, "Шаблон не найден")
-    return {"ok": True}
-
-
-@app.get("/api/manager/global-message-templates")
-async def get_global_message_templates(
-    user: WebAppUser = Depends(get_webapp_user),
-) -> dict:
-    from bot import global_macros
-
-    if not is_manager(user.telegram_id):
-        raise HTTPException(403, "Недостаточно прав")
-    rows = global_macros.list_global_macros(store)
-    return {
-        "customer": [r for r in rows if r.get("role") == "customer"],
-        "executor": [r for r in rows if r.get("role") == "executor"],
-    }
-
-
-@app.get("/api/manager/message-templates")
-async def get_message_templates(
-    user: WebAppUser = Depends(get_webapp_user),
-) -> dict:
-    rows = list_message_templates(store, user.telegram_id)
-    return {"templates": rows}
-
-
-@app.get("/api/manager/executor-message-templates")
-async def executor_message_templates(user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    return {"templates": list_message_templates(store, f"{user.telegram_id}:executor")}
-
-
-@app.post("/api/manager/executor-message-templates")
-async def create_executor_message_template(body: MessageTemplateIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    return {"template": upsert_message_template(store, f"{user.telegram_id}:executor", template_id=None, title=body.title, body=body.body)}
-
-
-@app.put("/api/manager/executor-message-templates/order")
-async def order_executor_message_templates(body: TemplateOrderIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    return {"templates": reorder_message_templates(store, f"{user.telegram_id}:executor", body.ids)}
-
-
-@app.put("/api/manager/executor-message-templates/{template_id}")
-async def update_executor_message_template(template_id: str, body: MessageTemplateIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    row = upsert_message_template(store, f"{user.telegram_id}:executor", template_id=template_id, title=body.title, body=body.body)
-    if not row:
-        raise HTTPException(404, "Шаблон не найден")
-    return {"template": row}
-
-
-@app.delete("/api/manager/executor-message-templates/{template_id}")
-async def delete_executor_message_template(template_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    if not delete_message_template(store, f"{user.telegram_id}:executor", template_id):
-        raise HTTPException(404, "Шаблон не найден")
-    return {"ok": True}
-
-
-@app.post("/api/manager/message-templates")
-async def post_message_template(
-    body: MessageTemplateIn,
-    user: WebAppUser = Depends(get_webapp_user),
-) -> dict:
-    row = upsert_message_template(
-        store,
-        user.telegram_id,
-        template_id=None,
-        title=body.title,
-        body=body.body,
-    )
-    return {"template": row}
-
-
-@app.put("/api/manager/message-templates/order")
-async def put_message_templates_order(
-    body: TemplateOrderIn,
-    user: WebAppUser = Depends(get_webapp_user),
-) -> dict:
-    rows = reorder_message_templates(store, user.telegram_id, body.ids)
-    return {"templates": rows}
-
-
-@app.put("/api/manager/message-templates/{template_id}")
-async def put_message_template(
-    template_id: str,
-    body: MessageTemplateIn,
-    user: WebAppUser = Depends(get_webapp_user),
-) -> dict:
-    row = upsert_message_template(
-        store,
-        user.telegram_id,
-        template_id=template_id,
-        title=body.title,
-        body=body.body,
-    )
-    if not row:
-        raise HTTPException(404, "Шаблон не найден")
-    return {"template": row}
-
-
-@app.delete("/api/manager/message-templates/{template_id}")
-async def delete_message_template_api(
-    template_id: str,
-    user: WebAppUser = Depends(get_webapp_user),
-) -> dict:
-    if not delete_message_template(store, user.telegram_id, template_id):
-        raise HTTPException(404, "Шаблон не найден")
-    return {"ok": True}
 
 
 @app.get("/api/manager/applications")
@@ -2690,6 +2485,7 @@ from bot.manager_handoffs_api import router as manager_handoffs_router
 from bot.manager_panel_api import router as manager_panel_router
 from bot.ufs_admin_api import router as ufs_admin_router
 
+app.include_router(template_router)
 app.include_router(admin_panel_router)
 app.include_router(owner_access_router)
 app.include_router(owner_router)
