@@ -24,33 +24,11 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from bot import manager_order_service as order_service
-from bot.template_api import (
-    router as template_router,
-    RequisitesTemplateIn,
-    MessageTemplateIn,
-    TemplateOrderIn,
-    get_requisites_templates,
-    post_requisites_template,
-    put_requisites_template,
-    delete_requisites_template,
-    get_global_message_templates,
-    get_message_templates,
-    executor_message_templates,
-    create_executor_message_template,
-    order_executor_message_templates,
-    update_executor_message_template,
-    delete_executor_message_template,
-    post_message_template,
-    put_message_templates_order,
-    put_message_template,
-    delete_message_template_api,
-)
+from bot.template_api import router as template_router
 from bot.config import settings
 from bot.webapp_auth import init_data_from_request as _init_data_from_request
 from bot.webapp_dependencies import get_customer_webapp_user, get_webapp_user
 from bot.webapp_files import content_disposition_filename as _content_disposition_filename
-from bot.application_status import application_status_key, application_status_label
-from bot.formatting import order_status_label, status_label
 from bot.manager_chat import (
     deliver_attachment_to_customer,
     deliver_attachments_batch,
@@ -68,28 +46,24 @@ from bot.webapp_auth import (
     parse_init_data,
 )
 from bot.customer_payment_view import customer_payment_payload
-from bot.payment_schedule import schedule_summary
 from bot.customer_payment_report import finalize_payment_report, make_receipt_record
-from bot.payment_receipt_util import (
-    make_receipt_bundle,
-    receipt_file_entries,
-    receipt_summary_name,
-)
+from bot.payment_receipt_util import make_receipt_bundle
 from bot.payment_receipt_upload import store_receipt_in_telegram
 from bot.customer_limits import attachment_too_large
-from bot.webapp_inbox import (
-    ATTENTION_LABEL,
-    action_hint,
-    manager_attention_applications,
-)
+from bot.webapp_inbox import manager_attention_applications
 from bot.webapp_files import (
     application_files,
     attachment_display_filename,
     download_telegram_file,
     file_belongs_to_application,
-    message_attachment_name,
 )
 from bot.xlsx_preview import xlsx_preview_html
+from bot.manager_presenters import (
+    application_item,
+    application_item_from_queue,
+    message_item,
+    order_item,
+)
 from bot.webapp_manager_actions import (
     advance_order_step as action_advance_order,
     claim_application as action_claim,
@@ -102,12 +76,7 @@ from bot.webapp_manager_actions import (
     reject_payment as action_reject_payment,
 )
 
-from bot.webapp_order_inbox import (
-    ORDER_ATTENTION_LABEL,
-    manager_attention_orders,
-    order_action_hint,
-    order_next_action,
-)
+from bot.webapp_order_inbox import manager_attention_orders
 
 WEBAPP_DIR = Path(__file__).resolve().parent.parent / "webapp" / "manager"
 CUSTOMER_PAYMENT_DIR = (
@@ -499,6 +468,22 @@ _CLAIM_ERR = {
 }
 
 
+def _app_item(a, **kwargs) -> dict:
+    return application_item(store, a, **kwargs)
+
+
+def _order_item(o, **kwargs) -> dict:
+    return order_item(store, o, **kwargs)
+
+
+def _app_item_from_queue(it: dict, **kwargs) -> dict:
+    return application_item_from_queue(store, it, **kwargs)
+
+
+def _message_item(m: dict, *, application_id: str) -> dict:
+    return message_item(store, m, application_id=application_id)
+
+
 def _queue_by_application() -> dict[str, dict]:
     """Один проход queue_items() на весь HTTP-запрос списка."""
     return {
@@ -506,340 +491,6 @@ def _queue_by_application() -> dict[str, dict]:
         for it in store.queue_items()
         if it.get("kind") == "application" and it.get("application_id")
     }
-
-
-def _app_item(
-    a,
-    *,
-    manager_telegram_id: int,
-    attention_kind: str | None = None,
-    queue_by_app: dict[str, dict] | None = None,
-) -> dict:
-    if queue_by_app is not None:
-        entry = queue_by_app.get(a.id) or {}
-    else:
-        entry = store.application_queue_entry(a.id) or {}
-    msgs = store.client_messages_for_app(a.id)
-    last_client_at = (msgs[-1].get("at") or "") if msgs else ""
-    preview = (entry.get("preview") or "").strip()
-    if not preview and msgs:
-        preview = msgs[-1]["text"][:80]
-    claimed = store.application_claimed_by(a.id)
-    can_act, act_tip = store.manager_may_act_on_application(a.id, manager_telegram_id)
-    open_tasks = store.open_tasks_for_entity(a.id)
-    receipt = a.payment_receipt if isinstance(a.payment_receipt, dict) else None
-    order = store.order_for_application(a.id)
-    order_allowed = bool(order and store.manager_may_act_on_order(order.id, manager_telegram_id)[0])
-    return {
-        "entity": "application",
-        "id": a.id,
-        "application_id": a.id,
-        "order_id": order.id if order_allowed else None,
-        "executor_telegram_id": order.executor_telegram_id if order_allowed else None,
-        "id_short": a.id[:8],
-        "display_id": a.customer_number or a.id[:8],
-        "customer_number": a.customer_number,
-        "order_number": getattr(order, "number", "") if order else "",
-        "work_type": a.work_type_name,
-        "work_type_code": a.work_type_code,
-        "topic": a.topic,
-        "description": (a.description or "")[:300],
-        "status": a.status,
-        "status_key": application_status_key(a),
-        "status_label": application_status_label(a),
-        "needs_awaiting_transfer": (
-            a.status == "awaiting_payment"
-            and not store.has_open_payment_verify(a.id)
-            and bool(a.price_rub)
-            and bool((a.payment_requisites or "").strip())
-        ),
-        "needs_payment_setup": a.status == "awaiting_price"
-        or (
-            a.status == "awaiting_payment"
-            and not store.has_open_payment_verify(a.id)
-            and (
-                not a.price_rub
-                or not (a.payment_requisites or "").strip()
-            )
-        ),
-        "customer_label": f"Заказчик {a.customer_number or '#' + a.id[:8]}",
-        "parts_count": a.parts_count,
-        "discipline": a.discipline,
-        "customer_deadline_at": a.customer_deadline_at,
-        "work_details": a.work_details,
-        "client_message_count": len(msgs),
-        "last_preview": preview or "—",
-        "queue_badges": list(entry.get("badges") or []),
-        "needs_price": a.status == "awaiting_price",
-        "needs_payment_form": (
-            a.status == "awaiting_payment"
-            and not store.has_open_payment_verify(a.id)
-            and not a.payment_stages
-        ),
-        "needs_payment_verify": store.has_open_payment_verify(a.id),
-        "claimed_by": claimed,
-        "claimed_by_me": claimed == manager_telegram_id,
-        "claimed_by_other": claimed is not None and claimed != manager_telegram_id,
-        "is_unclaimed": claimed is None,
-        "can_claim": claimed is None and bool(open_tasks),
-        "can_act": can_act,
-        "act_tip": act_tip,
-        "created_at": a.created_at or "",
-        "customer_telegram_id": a.customer_telegram_id,
-        "payment_receipt_name": receipt_summary_name(receipt),
-        "payment_receipt_version": a.payment_receipt_version,
-        "payment_receipt_primary_name": (
-            receipt_file_entries(receipt)[0].get("name")
-            if receipt and receipt_file_entries(receipt)
-            else None
-        ),
-        "payment_receipt_file_id": (receipt or {}).get("file_id") if receipt else None,
-        "payment_receipt_kind": (receipt or {}).get("kind") if receipt else None,
-        "payment_receipt_count": len(receipt_file_entries(receipt)) if receipt else 0,
-        "payment_receipt_files": [
-            {
-                "file_id": pr["file_id"],
-                "kind": pr.get("kind", "file"),
-                "name": str(pr.get("name") or "чек"),
-                "content_url": f"/api/manager/applications/{a.id}/files/{pr['file_id']}/content",
-            }
-            for pr in receipt_file_entries(receipt)
-        ],
-        "price_rub": a.amount_due(),
-        "amount_due": a.amount_due(),
-        "total_price_rub": a.price_rub,
-        "payment_stages": a.payment_stages,
-        "payment_schedule": a.payment_schedule,
-        "payment_schedule_summary": schedule_summary(a),
-        "schedule_mode": a.schedule_mode,
-        "quote_status": a.status,
-        "quote_sent_at": a.quote_sent_at,
-        "quote_accepted_at": a.quote_accepted_at,
-        "quote_acceptance_required": a.quote_acceptance_required,
-        "quote_snapshot": a.quote_snapshot,
-        "current_stage": a.current_stage,
-        "payment_requisites": (a.payment_requisites or "").strip() or None,
-        "attachments_count": len(a.draft_attachments or []),
-        "last_client_at": last_client_at,
-        "action_hint": action_hint(a, manager_telegram_id=manager_telegram_id, can_act=can_act),
-        "attention_kind": attention_kind,
-        "attention_label": ATTENTION_LABEL.get(attention_kind or "", "") if attention_kind else "",
-        "can_refuse": can_act
-        and a.status in store._MANAGER_MAY_REFUSE_STATUSES
-        and a.status not in store._TERMINAL_APP_STATUSES,
-        "can_complete": can_act
-        and a.status in store._MANAGER_MAY_COMPLETE_STATUSES
-        and a.status not in store._TERMINAL_APP_STATUSES,
-        "refuse_tip": (
-            "Отказ — пока заявка ждёт цену или оплату (до начала работы)."
-            if a.status not in store._MANAGER_MAY_REFUSE_STATUSES
-            else (act_tip or "")
-        ),
-        "complete_tip": (
-            "Завершить можно только после подтверждения оплаты (в работе)."
-            if a.status not in store._MANAGER_MAY_COMPLETE_STATUSES
-            else (act_tip or "")
-        ),
-        "payment_reject_history": [
-            {
-                "at": h.get("at") or "",
-                "note": h.get("note") or "",
-                "customer_text": h.get("customer_text") or h.get("note") or "",
-            }
-            for h in (a.payment_reject_history or [])[-8:]
-        ],
-    }
-
-
-def _order_item(
-    o,
-    *,
-    manager_telegram_id: int,
-    attention_kind: str | None = None,
-) -> dict:
-    entry = store.order_queue_entry(o.id) or {}
-    app = store.applications.get(o.application_id)
-    msgs = store.client_messages_for_app(o.application_id) if app else []
-    last_client_at = (msgs[-1].get("at") or "") if msgs else ""
-    preview = (entry.get("preview") or "").strip()
-    if not preview and msgs:
-        preview = msgs[-1]["text"][:80]
-    claimed = store.order_claimed_by(o.id)
-    can_act, act_tip = store.manager_may_act_on_order(o.id, manager_telegram_id)
-    open_tasks = [
-        t
-        for t in store.open_tasks_for_entity(o.id)
-        if t.entity_type == "order"
-    ]
-    next_action, next_label = order_next_action(o, can_act=can_act)
-    submissions = store.submissions_for_order(o.id)
-    latest = submissions[-1] if submissions else None
-    work_file_count = len((latest or {}).get("files") or [])
-    work_delivered_count = len({i for i in (latest or {}).get("customer_delivered_indices", []) if isinstance(i, int) and 0 <= i < work_file_count})
-    work_delivery_label = None
-    if o.status == "quality_accepted" and work_delivered_count:
-        work_delivery_label = "Файлы переданы заказчику" if work_delivered_count == work_file_count else "Часть файлов передана заказчику"
-    payout = next((p for p in store.executor_payouts if p.get("order_id") == o.id), None) if can_act else None
-    return {
-        "entity": "order",
-        "id": o.id,
-        "application_id": o.application_id,
-        "id_short": o.id[:8],
-        "work_type": o.work_type_name,
-        "topic": o.topic,
-        "description": (o.description or "")[:300],
-        "status": o.status,
-        "status_label": work_delivery_label or order_status_label(o.status),
-        "customer_label": f"Заказчик · заказ #{o.id[:8]}",
-        "parts_count": o.parts_count,
-        "payment_stages": app.payment_stages if app else [],
-        "current_stage": app.current_stage if app else 0,
-        "discipline": app.discipline if app else "",
-        "customer_deadline_at": app.customer_deadline_at if app else None,
-        "work_details": app.work_details if app else {},
-        "client_message_count": len(msgs),
-        "last_preview": preview or "—",
-        "queue_badges": list(entry.get("badges") or []),
-        "needs_price": False,
-        "needs_payment_verify": False,
-        "claimed_by": claimed,
-        "claimed_by_me": claimed == manager_telegram_id,
-        "claimed_by_other": claimed is not None and claimed != manager_telegram_id,
-        "is_unclaimed": False,
-        "can_claim": False,
-        "can_act": can_act,
-        "act_tip": act_tip,
-        "created_at": o.created_at or "",
-        "customer_telegram_id": o.customer_telegram_id,
-        "manager_telegram_id": o.manager_telegram_id,
-        "executor_telegram_id": o.executor_telegram_id,
-        "payout": ({"status": payout.get("status"), "amount_kopecks": payout.get("amount_kopecks"), "requisites": payout.get("requisites") if payout.get("status") in ("requisites_confirmed", "paid") else None, "has_receipt": bool(payout.get("receipt")), "receipt_pending": bool(payout.get("receipt_pending")), "paid_at": payout.get("paid_at"), "draft_version": (payout.get("receipt_draft") or {}).get("version"), "has_draft": bool(payout.get("receipt_draft"))} if payout else None),
-        "disputes": o.disputes if can_act else [],
-        "reassignment_reason": o.reassignment_reason if can_act else "",
-        "executor_accepted_at": o.executor_accepted_at,
-        "executor_acceptance_unread": bool(o.executor_accepted_at and not o.executor_acceptance_seen),
-        "executor_unread": sum(1 for m in store.executor_conversation(o.id) if m.get("sender") == "executor" and not m.get("manager_read")),
-        "executor_last_message_at": (store.executor_conversation(o.id)[-1].get("at") if store.executor_conversation(o.id) else None),
-        "deadline_at": o.deadline_at,
-        "work_submissions_count": len(submissions),
-        "work_file_count": work_file_count,
-        "work_delivered_count": work_delivered_count,
-        "payment_receipt_name": None,
-        "payment_receipt_file_id": None,
-        "payment_receipt_kind": None,
-        "attachments_count": len(app.draft_attachments or []) if app else 0,
-        "last_client_at": last_client_at,
-        "action_hint": order_action_hint(
-            o, manager_telegram_id=manager_telegram_id, can_act=can_act
-        ),
-        "attention_kind": attention_kind,
-        "attention_label": ORDER_ATTENTION_LABEL.get(attention_kind or "", "")
-        if attention_kind
-        else "",
-        "can_refuse": can_act
-        and o.status in store._ORDER_MAY_REFUSE_STATUSES
-        and o.status not in store._TERMINAL_ORDER_STATUSES,
-        "can_complete": can_act
-        and o.status in store._ORDER_MAY_CLOSE_STATUSES
-        and o.status not in store._TERMINAL_ORDER_STATUSES,
-        "refuse_tip": (
-            "Отмена — только пока заказ ждёт исполнителя."
-            if o.status not in store._ORDER_MAY_REFUSE_STATUSES
-            else (act_tip or "")
-        ),
-        "complete_tip": (
-            "Закрыть можно только после выдачи работы клиенту."
-            if o.status not in store._ORDER_MAY_CLOSE_STATUSES
-            else (act_tip or "")
-        ),
-        "order_next_action": next_action,
-        "order_next_label": next_label,
-        "is_archived": o.status in store._TERMINAL_ORDER_STATUSES,
-        "archive_outcome": (
-            "success"
-            if o.status == "closed"
-            else ("refused" if o.status == "cancelled" else None)
-        ),
-    }
-
-
-def _app_item_from_queue(
-    it: dict,
-    *,
-    manager_telegram_id: int,
-    queue_by_app: dict[str, dict] | None = None,
-) -> dict:
-    app = store.applications.get(it["application_id"])
-    if not app:
-        return {
-            "id": it["application_id"],
-            "id_short": it["application_id"][:8],
-            "work_type": it.get("work_type", ""),
-            "topic": it.get("topic", ""),
-            "status": it.get("status", ""),
-            "status_label": status_label(it.get("status", "")),
-            "last_preview": (it.get("preview") or "—")[:80],
-            "queue_badges": list(it.get("badges") or []),
-        }
-    base = _app_item(
-        app,
-        manager_telegram_id=manager_telegram_id,
-        queue_by_app=queue_by_app,
-    )
-    if it.get("badges"):
-        base["queue_badges"] = list(it["badges"])
-    if it.get("preview"):
-        base["last_preview"] = it["preview"][:80]
-    return base
-
-
-def _is_system_event_message(m: dict) -> bool:
-    if m.get("who") != "manager":
-        return False
-    if m.get("label") == "цена":
-        return True
-    text = (m.get("text") or "").strip().lower()
-    if not text:
-        return False
-    if m.get("content_kind") == "payment_reject":
-        return True
-    markers = (
-        "оплата подтверждена",
-        "оплата не подтверждена",
-        "согласована цена",
-        "оплату не подтверждена",
-        "заявка в работе",
-        "заявка закрыта",
-    )
-    return any(mk in text for mk in markers)
-
-
-def _message_item(m: dict, *, application_id: str) -> dict:
-    kind = m.get("content_kind", "text")
-    item = {
-        "who": m.get("who", "client"),
-        "label": m.get("label", ""),
-        "text": m.get("text", ""),
-        "at": m.get("at", ""),
-        "manager_telegram_id": m.get("manager_telegram_id"),
-        "content_kind": kind,
-        "is_system": _is_system_event_message(m),
-    }
-    fid = m.get("file_id")
-    if fid:
-        app = store.applications.get(application_id)
-        item["file_id"] = fid
-        item["file_name"] = message_attachment_name(m, app)
-        item["content_url"] = (
-            f"/api/manager/applications/{application_id}/files/{fid}/content"
-        )
-    if m.get("msg_id"):
-        item["msg_id"] = m["msg_id"]
-    if m.get("reply_to_msg_id"):
-        item["reply_to_msg_id"] = m["reply_to_msg_id"]
-    if m.get("reply_to"):
-        item["reply_to"] = m["reply_to"]
-    return item
 
 
 @app.get("/api/health")
