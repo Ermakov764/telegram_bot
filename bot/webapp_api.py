@@ -299,7 +299,7 @@ async def webapp_http_middleware(request: Request, call_next):
     p = request.url.path
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
-    if p.startswith(("/manager-v2", "/manager", "/admin", "/owner", "/superuser", "/customer", "/materials", "/api")):
+    if p.startswith(("/manager-v2", "/manager", "/admin", "/owner", "/superuser", "/customer", "/executor", "/materials", "/api")):
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "script-src 'self' https://telegram.org; "
@@ -311,11 +311,11 @@ async def webapp_http_middleware(request: Request, call_next):
             "base-uri 'none'"
         )
     # Mini App entry pages must work inside client and tunnel wrapper frames.
-    if p not in {"/", "/manager-v2", "/manager/chat", "/manager/staff-inbox", "/admin", "/owner", "/superuser", "/customer/payment"}:
+    if p not in {"/", "/manager-v2", "/manager/chat", "/manager/staff-inbox", "/admin", "/owner", "/superuser", "/customer/payment", "/executor/payments"}:
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
     if p.startswith(("/manager-static/__bundle.css", "/manager-static/__bundle.js")):
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-    elif p == "/" or p.startswith(("/static", "/manager-static", "/api", "/materials")):
+    elif p == "/" or p.startswith(("/static", "/manager-static", "/executor", "/api", "/materials")):
         response.headers["Cache-Control"] = "no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
     log_path = WEBAPP_DIR.parent.parent / "data" / "webapp_access.log"
@@ -2935,3 +2935,7 @@ async def staff_inbox_index() -> HTMLResponse:
     prod = "1" if settings.webapp_production else "0"
     html = html.replace("</head>", f'<meta name="webapp-production" content="{prod}"></head>')
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+from bot.executor_payments_webapp import router as executor_payments_router, WEB_DIR as EXECUTOR_PAYMENTS_DIR
+app.include_router(executor_payments_router)
+app.mount("/executor-payments-static", StaticFiles(directory=EXECUTOR_PAYMENTS_DIR), name="executor_payments_static")

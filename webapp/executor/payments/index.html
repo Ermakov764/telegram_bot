@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Мои выплаты</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="/executor-payments-static/styles.css"></head>
+<body><main><header><h1>Мои выплаты</h1><button id="refresh" aria-label="Обновить выплаты">Обновить</button></header>
+<p id="error" role="alert" hidden></p><section id="totals" class="totals" aria-label="Суммы выплат"></section>
+<nav id="filters" aria-label="Фильтр выплат"><button data-filter="all" aria-pressed="true">Все</button><button data-filter="pending" aria-pressed="false">К выплате</button><button data-filter="paid" aria-pressed="false">Переведено</button></nav>
+<section id="list" aria-live="polite">Загружаем выплаты…</section>
+<dialog id="detail"><div class="dialog-head"><h2 id="detail-title"></h2><button id="close" aria-label="Закрыть">×</button></div><div id="detail-body"></div></dialog>
+<dialog id="preview"><div class="dialog-head"><h2>Чек перевода</h2><button id="close-preview" aria-label="Закрыть чек">×</button></div><div id="preview-body"></div><a id="download" download="receipt">Скачать чек</a></dialog>
+</main><script src="/executor-payments-static/app.js"></script></body></html>

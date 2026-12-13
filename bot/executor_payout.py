@@ -54,13 +54,19 @@ def payout_role_available(order, role, payout=None):
 async def notify_payout_started(bot, order, payout=None):
     payout = payout or payout_for(order)
     if not payout_active(order, payout): return
+    from bot.executor_payments_webapp import payments_keyboard
+    keyboard = button('Указать реквизиты', f'payexec:requisites:{payout_target(order, payout)}')
+    webapp_keyboard = payments_keyboard(payout.get('id', ''))
+    if webapp_keyboard:
+        keyboard.inline_keyboard.extend(webapp_keyboard.inline_keyboard)
     amount = payout.get('amount_kopecks')
     label = format_compensation(amount) if amount is not None else 'сумма требует уточнения'
     from bot.identifiers import order_display
+    stage_label = f' · Этап {payout["stage"] + 1}' if 'stage' in payout else ''
 
     if not payout.get('executor_request_notified') and payout_role_available(order, 'executor', payout):
         try:
-            await bot.send_message(payout.get('executor_id', order.executor_telegram_id), f'Работа по заказу <code>{order_display(order)}</code> принята. Начислено: {label}. Укажите реквизиты для перевода.', reply_markup=button('💳 Указать реквизиты', f'payexec:requisites:{payout_target(order, payout)}'))
+            await bot.send_message(payout.get('executor_id', order.executor_telegram_id), f'Работа по заказу <code>{order_display(order)}</code>{stage_label} принята. Начислено: {label}. Укажите реквизиты для перевода.', reply_markup=keyboard)
             payout['executor_request_notified'] = True
             store.save()
         except Exception:
@@ -200,7 +206,7 @@ async def payout_callback(callback: CallbackQuery, state: FSMContext):
     await callback.answer('Недоступно', show_alert=True)
 
 
-@router.message(PayoutFlow.requisites)
+@router.message(PayoutFlow.requisites, F.text != "Мои выплаты")
 async def requisites_message(message: Message, state: FSMContext):
     uid = message.from_user.id
     order = store.orders.get((await state.get_data()).get('payout_order'))
@@ -248,9 +254,16 @@ async def receipt_message(message: Message, state: FSMContext):
 async def send_receipt(bot, order, payout):
     if not payout.get('receipt_pending') or not payout_role_available(order, 'executor', payout): return
     receipt = payout.get('receipt') or {}
+    from bot.executor_payments_webapp import payments_keyboard
+    from bot.identifiers import order_display
+    keyboard = payments_keyboard(payout.get('id', ''))
+    stage_label = f' · Этап {payout["stage"] + 1}' if 'stage' in payout else ''
+    caption = f'Менеджер отметил перевод по заказу {order_display(order)}{stage_label}. Сумма {format_compensation(payout.get("amount_kopecks") or 0)}. Подтвердите получение в разделе «Мои выплаты».'
     try:
-        kwargs = {'chat_id': payout.get('executor_id', order.executor_telegram_id), 'caption': f'✅ Менеджер отметил выплату по заказу {order.id[:8]}. Чек перевода.'}
-        if receipt.get('kind') == 'photo': await bot.send_photo(photo=receipt['file_id'], **kwargs)
+        kwargs = {'chat_id': payout.get('executor_id', order.executor_telegram_id), 'caption': caption, 'reply_markup': keyboard}
+        if str(receipt.get('file_id', '')).startswith('ufs:'):
+            await bot.send_message(kwargs['chat_id'], caption, reply_markup=keyboard)
+        elif receipt.get('kind') == 'photo': await bot.send_photo(photo=receipt['file_id'], **kwargs)
         else: await bot.send_document(document=receipt['file_id'], **kwargs)
     except Exception:
         log.exception('Payout receipt delivery failed')

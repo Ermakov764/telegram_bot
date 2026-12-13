@@ -189,6 +189,19 @@ async def offer_callback(callback: CallbackQuery) -> None:
         await callback.answer()
 
 
+@router.message(F.text == "Мои выплаты", F.func(lambda m: _executor_id(m) is not None))
+async def my_payments(message: Message, state: FSMContext) -> None:
+    from bot.executor_payments_webapp import payments_keyboard
+    await state.clear()
+    from bot.executor_notify import active_executor_sessions
+    active_executor_sessions.discard(message.from_user.id)
+    keyboard = payments_keyboard()
+    if keyboard is None:
+        await message.answer("Экран выплат временно недоступен. Статус можно посмотреть в карточке заказа.")
+        return
+    await message.answer("Мои выплаты\nНачисления, переводы и чеки по всем вашим заказам.", reply_markup=keyboard)
+
+
 @router.message(
     F.text.regexp(r"^(?:🔴 )?Мои заказы(?: \(\d+\))?$"),
     F.func(lambda message: bool(message.from_user) and store.get_role(message.from_user.id) == "executor"),
@@ -238,6 +251,7 @@ async def executor_orders_page(callback: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("exec:order:"))
 async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> None:
+    uid = callback.from_user.id
     order = _executor_order(callback.from_user.id, (callback.data or "").split(":", 2)[-1], include_closed=True)
     if not order:
         await callback.answer("Заказ недоступен", show_alert=True)
@@ -274,27 +288,31 @@ async def executor_order_card(callback: CallbackQuery, state: FSMContext) -> Non
     closed = order.status in store._TERMINAL_ORDER_STATUSES
     buttons = [[InlineKeyboardButton(text="📜 История переписки" if closed else "💬 Переписка с менеджером", callback_data=f"exec:hist:{order.id}:0" if closed else f"exec:chat:{order.id}")],
                [InlineKeyboardButton(text="📎 Материалы и файлы", callback_data=f"exec:materials:{order.id}")]]
-    payout = next((p for p in store.executor_payouts if p.get("order_id") == order.id), None)
-    if payout:
-        labels = {"pending": "Укажите реквизиты", "amount_pending": "Сумма требует уточнения", "requisites_review": "Подтвердите реквизиты", "requisites_confirmed": "Ожидается перевод", "paid": "Перевод отмечен менеджером"}
-        text += "\n\n💳 Выплата: " + labels.get(payout.get("status"), "Ожидается")
-        statement = payout.get("statement_payload") or payout.get("statement")
-        if isinstance(statement, dict):
-            for line in statement.get("lines") or []:
-                amount = int(line.get("amount_kopecks") or 0) / 100
-                if amount:
-                    text += f"\n• {escape_html(str(line.get('label') or ''))}: {amount:g} ₽"
-            if statement.get("total_kopecks") is not None:
-                text += f"\n<b>Итого к выплате: {int(statement['total_kopecks']) / 100:g} ₽</b>"
-                text += f"\nСтатус ведомости: {escape_html(str(statement.get('status') or ''))}"
-        if payout.get("status") == "paid" and payout.get("paid_at"):
-            text += "\nДата подтверждения выплаты: " + _deadline_label(payout["paid_at"])
-        if order.status == "payout_pending":
-            action = "review" if payout.get("status") == "requisites_review" else "requisites"
-            button_text = "💳 Проверить реквизиты" if action == "review" else "💳 Реквизиты для выплаты"
-            buttons.append([InlineKeyboardButton(text=button_text, callback_data=f"payexec:{action}:{order.id[:8]}")])
-        elif payout.get("status") == "paid" and payout.get("receipt"):
-            buttons.append([InlineKeyboardButton(text="📎 Чек выплаты", callback_data=f"payexec:view:{order.id[:8]}")])
+    from bot.executor_payments_webapp import payments_keyboard
+    payments_kb = payments_keyboard()
+    if payments_kb:
+        buttons.extend(payments_kb.inline_keyboard)
+    payouts = [p for p in store.executor_payouts if p.get("order_id") == order.id
+               and p.get("executor_id", order.executor_telegram_id) == uid]
+    if payouts:
+        from bot.executor_payments_webapp import payout_row
+        for payout in payouts:
+            row = payout_row(payout, order)
+            label = row["stage_name"] or "Выплата"
+            amount = format_compensation(row["amount"]) if row["amount"] is not None else "сумма уточняется"
+            text += f"\n{escape_html(label)} · {amount} · {row['label']}"
+            statement = row["statement"]
+            for line in statement.get("lines", []):
+                if line.get("amount_kopecks"):
+                    text += f"\n• {escape_html(str(line.get('label') or ''))} · {format_compensation(line['amount_kopecks'])}"
+            if not payments_kb:
+                from bot.executor_payout import payout_target
+                target = payout_target(order, payout)
+                if payout.get("status") == "paid" and payout.get("receipt"):
+                    buttons.append([InlineKeyboardButton(text="Чек выплаты", callback_data=f"payexec:view:{target}")])
+                elif payout.get("status") != "paid":
+                    action = "review" if payout.get("status") == "requisites_review" else "requisites"
+                    buttons.append([InlineKeyboardButton(text="Реквизиты для выплаты", callback_data=f"payexec:{action}:{target}")])
     if order.status == "in_progress":
         buttons.append([InlineKeyboardButton(text="⚠️ Не могу выполнить", callback_data=f"difficulty:open:{order.id[:8]}")])
     if rows:
