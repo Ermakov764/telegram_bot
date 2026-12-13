@@ -48,9 +48,35 @@ def object_size(bucket: str, key: str) -> int:
     return int(_client().head_object(Bucket=bucket, Key=key)["ContentLength"])
 
 
+def iter_range_chunks(
+    bucket: str,
+    key: str,
+    start: int,
+    end: int,
+    *,
+    chunk_size: int = 1024 * 1024,
+) -> Iterator[bytes]:
+    """Stream an inclusive byte range without buffering the whole range in RAM."""
+
+    if end < start:
+        return
+    body = _client().get_object(Bucket=bucket, Key=key, Range=f"bytes={start}-{end}")["Body"]
+    remaining = end - start + 1
+    try:
+        while remaining > 0:
+            piece = body.read(min(chunk_size, remaining))
+            if not piece:
+                break
+            remaining -= len(piece)
+            yield piece
+    finally:
+        close = getattr(body, "close", None)
+        if close:
+            close()
+
+
 def get_range(bucket: str, key: str, start: int, end: int) -> bytes:
-    response = _client().get_object(Bucket=bucket, Key=key, Range=f"bytes={start}-{end}")
-    return response["Body"].read()
+    return b"".join(iter_range_chunks(bucket, key, start, end))
 
 
 def move_object(src_bucket: str, src_key: str, dst_bucket: str, dst_key: str) -> None:

@@ -325,7 +325,7 @@ def integration_tests(ctx: Ctx) -> None:
         for tid in (
             "T04", "T05", "T06", "T07", "T08", "T09", "T10", "T12", "T13", "T15", "T21", "T22", "T23",
             "T24", "T25", "T26", "T27", "T28", "T29", "T30", "T44", "T45", "T46", "T49", "T50", "T54",
-            "T55", "T62", "T63", "T66", "T67", "T68", "T69", "T70", "T71", "T72", "T73", "T95",
+            "T55", "T62", "T63", "T66", "T67", "T68", "T69", "T70", "T71", "T72", "T72b", "T73", "T95",
         ):
             record(
                 tid,
@@ -495,6 +495,17 @@ def integration_tests(ctx: Ctx) -> None:
             headers={**_scope_hdr(c.scope_a), "Range": "bytes=0-1"},
         )
         record("T72", good.status_code in {200, 206}, "range ok", "integration")
+        suffix = c.client.get(
+            f"/internal/v1/versions/{v1}/original",
+            headers={**_scope_hdr(c.scope_a), "Range": "bytes=-4"},
+        )
+        suffix_ok = (
+            suffix.status_code == 206
+            and suffix.content == hello[-4:]
+            and suffix.headers.get("content-range")
+            == f"bytes {len(hello) - 4}-{len(hello) - 1}/{len(hello)}"
+        )
+        record("T72b", suffix_ok, "suffix range", "integration")
 
     if v1:
         mf = c.client.post(

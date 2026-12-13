@@ -349,7 +349,23 @@ def integration_checks() -> None:
         f"/internal/v1/versions/{vid}/original",
         headers={"X-Scope-Id": scope, "Range": "bytes=0-1"},
     )
-    record("R20", "passed" if bad_rng.status_code == 416 and ok_rng.status_code in {200, 206} else "failed", "range 416/206", "integration")
+    suffix_rng = c.get(
+        f"/internal/v1/versions/{vid}/original",
+        headers={"X-Scope-Id": scope, "Range": "bytes=-4"},
+    )
+    suffix_ok = (
+        suffix_rng.status_code == 206
+        and suffix_rng.content == raw[-4:]
+        and suffix_rng.headers.get("content-range") == f"bytes {len(raw) - 4}-{len(raw) - 1}/{len(raw)}"
+    )
+    record(
+        "R20",
+        "passed"
+        if bad_rng.status_code == 416 and ok_rng.status_code in {200, 206} and suffix_ok
+        else "failed",
+        "range 416/206/suffix",
+        "integration",
+    )
 
     dup1 = c.post(
         "/internal/v1/uploads",

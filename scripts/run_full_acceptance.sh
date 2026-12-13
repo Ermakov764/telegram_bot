@@ -30,6 +30,7 @@ for i in $(seq 1 90); do
 done
 
 "$PY" scripts/test_ufs_unit.py
+"$PY" scripts/test_http_range.py
 "$PY" scripts/test_ufs_concurrent_complete.py
 UFS_DATABASE_URL="$UFS_DATABASE_URL" UFS_BASE_URL="$UFS_BASE_URL" UFS_INTERNAL_AUTH_KEY="$UFS_INTERNAL_AUTH_KEY" \
   "$PY" scripts/test_ufs_worker_fencing.py

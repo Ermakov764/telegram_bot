@@ -12,6 +12,7 @@ from app.auth import require_internal_auth, require_scope_id
 from app.config import settings  # noqa: F401 — used in admin routes
 from app.db import get_db
 from app.errors import UfsError
+from app.http_range import RangeHeaderError, parse_byte_range
 from app.models import FileDerivative, FileJob, FileManifest, FileVersion, PolicyConfig, UploadSession
 from app.storage import s3
 
@@ -210,23 +211,33 @@ def download_original(
             media_type=version.detected_mime,
             headers={**base_headers, "Content-Length": str(size)},
         )
-    if not range_header.lower().startswith("bytes="):
-        raise UfsError("UNSUPPORTED_FORMAT", "Некорректный Range", status=416)
-    start_s, _, end_s = range_header[6:].partition("-")
     try:
-        start = int(start_s) if start_s else 0
-        end = int(end_s) if end_s else size - 1
-    except ValueError as exc:
-        raise UfsError("UNSUPPORTED_FORMAT", "Некорректный Range", status=416) from exc
-    if start < 0 or start >= size or end < start:
-        raise UfsError("RANGE_NOT_SATISFIABLE", "Диапазон байтов вне файла", status=416)
-    end = min(end, size - 1)
-    chunk = s3.get_range(blob.bucket, blob.storage_key, start, end)
-    return Response(
-        chunk,
+        byte_range = parse_byte_range(range_header, size)
+    except RangeHeaderError as exc:
+        raise UfsError(
+            "UNSUPPORTED_FORMAT",
+            "Некорректный Range",
+            status=416,
+            headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"},
+        ) from exc
+    if byte_range is None:
+        raise UfsError(
+            "RANGE_NOT_SATISFIABLE",
+            "Диапазон байтов вне файла",
+            status=416,
+            headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"},
+        )
+    return StreamingResponse(
+        s3.iter_range_chunks(
+            blob.bucket, blob.storage_key, byte_range.start, byte_range.end
+        ),
         status_code=206,
         media_type=version.detected_mime,
-        headers={**base_headers, "Content-Range": f"bytes {start}-{end}/{size}"},
+        headers={
+            **base_headers,
+            "Content-Range": f"bytes {byte_range.start}-{byte_range.end}/{size}",
+            "Content-Length": str(byte_range.length),
+        },
     )
 
 

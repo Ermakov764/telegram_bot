@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from bot import manager_panel as panel
 from bot import manager_panel_list
 from bot.file_preview import PreviewUnsupported, build_preview, preview_capabilities
+from bot.http_range import RangeHeaderError, parse_byte_range
 from bot.manager_panel_commands import store_quote_draft
 from bot.config import settings
 from bot.app_locks import application_lock
@@ -474,25 +475,28 @@ def _file_range_response(
     range_header = (request.headers.get("range") or "").strip()
     if not range_header:
         return Response(raw, media_type=mime, headers=headers)
-    if not range_header.lower().startswith("bytes="):
-        raise HTTPException(416, "Некорректный Range")
-    span = range_header.split("=", 1)[1].strip()
-    start_s, _, end_s = span.partition("-")
     try:
-        start = int(start_s) if start_s else 0
-        end = int(end_s) if end_s else size - 1
-    except ValueError as exc:
-        raise HTTPException(416, "Некорректный Range") from exc
-    if start < 0 or end < start or start >= size:
+        byte_range = parse_byte_range(range_header, size)
+    except RangeHeaderError as exc:
+        raise HTTPException(
+            416,
+            "Некорректный Range",
+            headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"},
+        ) from exc
+    if byte_range is None:
         raise HTTPException(
             416,
             "Range not satisfiable",
-            headers={"Content-Range": f"bytes */{size}"},
+            headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"},
         )
-    end = min(end, size - 1)
-    chunk = raw[start : end + 1]
-    headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-    return Response(chunk, status_code=206, media_type=mime, headers=headers)
+    headers["Content-Range"] = f"bytes {byte_range.start}-{byte_range.end}/{size}"
+    headers["Content-Length"] = str(byte_range.length)
+    return Response(
+        raw[byte_range.start : byte_range.end + 1],
+        status_code=206,
+        media_type=mime,
+        headers=headers,
+    )
 
 
 @router.get("/files/{file_id}/download")
