@@ -1,12 +1,14 @@
+"""Process bootstrap for storage, Telegram polling and the Mini App server."""
 import asyncio
 import fcntl
 import logging
+import os
+from contextlib import contextmanager
 from pathlib import Path
 
-from aiogram import Dispatcher
-
-from bot.bot_client import make_bot
-from aiogram.fsm.storage.memory import MemoryStorage
+from bot.bot_client import bot_session
+from bot.telegram_runtime import run_polling
+from bot.webapp_server import mini_app_server
 
 from bot.config import settings
 from bot.ngrok_url import fetch_ngrok_https_url
@@ -14,23 +16,22 @@ from bot.handlers import routers
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("bot")
-_LOCK_FILE = None
 
 
-def _acquire_single_instance_lock() -> None:
-    global _LOCK_FILE
+@contextmanager
+def _single_instance_lock():
     lock_path = Path(__file__).resolve().parent.parent / "data" / ".bot.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    _LOCK_FILE = open(lock_path, "w", encoding="utf-8")
-    try:
-        fcntl.flock(_LOCK_FILE.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        raise SystemExit(
-            "Уже работает другой экземпляр бота. "
-            "Остановите его: pkill -f 'python -m bot'"
-        )
-    _LOCK_FILE.write(str(__import__("os").getpid()))
-    _LOCK_FILE.flush()
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        try:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("Уже работает другой экземпляр бота.")
+        lock_file.seek(0)
+        lock_file.truncate()
+        lock_file.write(str(os.getpid()))
+        lock_file.flush()
+        yield
 
 
 def _apply_ngrok_public_url() -> None:
@@ -43,83 +44,32 @@ def _apply_ngrok_public_url() -> None:
 
 
 async def main() -> None:
-    _acquire_single_instance_lock()
-    _apply_ngrok_public_url()
-    try:
-        from bot.crm_db import init_crm_db
-        from bot.crm_outbox import hydrate_outbox_from_pg
-        from bot.storage import store as memory_store
+    with _single_instance_lock():
+        _apply_ngrok_public_url()
+        try:
+            from bot.crm_db import init_crm_db
+            from bot.crm_outbox import hydrate_outbox_from_pg
+            from bot.storage import store as memory_store
 
-        init_crm_db()
-        hydrate_outbox_from_pg(memory_store)
-    except Exception:
-        log.exception("CRM PostgreSQL init skipped")
-    if not settings.bot_token.strip():
-        raise SystemExit(
-            "Задайте BOT_TOKEN в .env (скопируйте из .env.example). Токен: @BotFather"
-        )
-    bot = make_bot(settings.bot_token)
-    try:
-        settings.bot_username = (await bot.get_me()).username or ""
-    except Exception:
-        log.warning("Не удалось определить имя бота для ссылок приглашения")
-    dp = Dispatcher(storage=MemoryStorage())
-    for r in routers:
-        dp.include_router(r)
-
-    api_task = None
-    server = None
-    from bot.order_reminders import reminder_loop
-    reminder_task = asyncio.create_task(reminder_loop(bot))
-    from bot.executor_notify import notification_retry_loop
-    notification_task = asyncio.create_task(notification_retry_loop(bot))
-    shift_task = None
-    if settings.manager_shifts_enabled:
-        from bot.manager_shifts import shift_timer_loop
-
-        shift_task = asyncio.create_task(shift_timer_loop())
-    if settings.webapp_listen:
-        import uvicorn
-
-        from bot.webapp_api import app as webapp_app
-
-        config = uvicorn.Config(
-            webapp_app,
-            host=settings.webapp_host,
-            port=settings.webapp_port,
-            log_level="warning",
-            loop="asyncio",
-        )
-        server = uvicorn.Server(config)
-        api_task = asyncio.create_task(server.serve())
-        pub = (settings.webapp_public_url or "").strip()
-        if pub:
-            log.info("Mini App: %s (локально http://%s:%s)", pub, settings.webapp_host, settings.webapp_port)
-        else:
-            log.info(
-                "Mini App API: http://%s:%s (задайте WEBAPP_PUBLIC_URL + HTTPS для кнопки в Telegram)",
-                settings.webapp_host,
-                settings.webapp_port,
+            init_crm_db()
+            hydrate_outbox_from_pg(memory_store)
+        except Exception:
+            log.exception("CRM PostgreSQL init skipped")
+        if not settings.bot_token.strip():
+            raise SystemExit(
+                "Задайте BOT_TOKEN в .env (скопируйте из .env.example). Токен: @BotFather"
             )
-
-    if not (settings.webapp_public_url or "").strip():
-        log.info(
-            "Панель менеджера: задайте WEBAPP_PUBLIC_URL — Mini App будет доступен из Telegram"
-        )
-
-    try:
-        await dp.start_polling(bot)
-    finally:
-        reminder_task.cancel()
-        notification_task.cancel()
-        tasks = [reminder_task, notification_task]
-        if shift_task is not None:
-            shift_task.cancel()
-            tasks.append(shift_task)
-        await asyncio.gather(*tasks, return_exceptions=True)
-        if server and api_task:
-            server.should_exit = True
-            await api_task
+        async with bot_session(settings.bot_token) as bot:
+            try:
+                settings.bot_username = (await bot.get_me()).username or ""
+            except Exception:
+                log.warning("Не удалось определить имя бота для ссылок приглашения")
+            if not (settings.webapp_public_url or "").strip():
+                log.info(
+                    "Панель менеджера: задайте WEBAPP_PUBLIC_URL — Mini App будет доступен из Telegram"
+                )
+            async with mini_app_server():
+                await run_polling(bot, routers, manager_shifts_enabled=settings.manager_shifts_enabled)
 
 
 if __name__ == "__main__":

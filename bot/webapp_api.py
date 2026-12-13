@@ -14,7 +14,6 @@ from urllib.parse import quote
 from aiogram import Bot
 from aiogram.types import BufferedInputFile, InputMediaDocument, InputMediaPhoto
 
-from bot.bot_client import make_bot
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -1695,10 +1694,8 @@ async def post_message(
     ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
     if not ok_act:
         raise HTTPException(403, tip)
-    if not settings.bot_token:
-        raise HTTPException(500, "BOT_TOKEN не задан")
-    bot = make_bot(settings.bot_token)
-    try:
+
+    async def send(bot: Bot) -> dict:
         reply_id = (body.reply_to_msg_id or "").strip() or None
         if reply_id and not store.inbox_row_by_msg_id(app.id, reply_id):
             reply_id = None
@@ -1710,9 +1707,9 @@ async def post_message(
             text=body.text.strip(),
             reply_to_msg_id=reply_id,
         )
-    finally:
-        await bot.session.close()
-    return {"delivered": ok, "application_id": app.id}
+        return {"delivered": ok, "application_id": app.id}
+
+    return await _with_bot(send)
 
 
 _MAX_MANAGER_UPLOAD = 20 * 1024 * 1024
