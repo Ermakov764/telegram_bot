@@ -244,12 +244,7 @@
       toggle.hidden = false;
       dl.onclick = async (e) => {
         e.preventDefault();
-        const url = URL.createObjectURL(originalBlob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = nameHint;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 30000);
+        window.FileDownload.saveBlob(originalBlob, nameHint);
       };
 
       const large =

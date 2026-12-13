@@ -1204,8 +1204,9 @@ async def resolve_customer_dispute(order_id: str, dispute_id: str, body: Dispute
     if not dispute or dispute.get("status") != "open": raise HTTPException(409, "Спор уже закрыт или не найден")
     decision = body.decision.strip()
     if len(decision) < 5: raise HTTPException(400, "Опишите решение")
-    from bot.customer_disputes import resolve_dispute, notify_dispute_resolutions
-    resolve_dispute(order, dispute, user.telegram_id, decision)
+    from bot.customer_disputes import notify_dispute_resolutions
+    from bot.dispute_service import resolve_dispute
+    resolve_dispute(store, order, dispute, user.telegram_id, decision)
     try:
         await _with_bot(notify_dispute_resolutions)
     except Exception:
@@ -2701,6 +2702,7 @@ app.include_router(ufs_admin_router)
 from bot.manager_material_links import router as material_links_router
 app.include_router(material_links_router)
 app.mount("/manager-static", StaticFiles(directory=WEBAPP_DIR.parent / "manager_v2"), name="manager_panel_static")
+app.mount("/shared-static", StaticFiles(directory=WEBAPP_DIR.parent / "shared"), name="shared_static")
 ADMIN_DIR = WEBAPP_DIR.parent / "admin_v1"
 if ADMIN_DIR.is_dir():
     app.mount("/admin-static", StaticFiles(directory=ADMIN_DIR), name="admin_panel_static")

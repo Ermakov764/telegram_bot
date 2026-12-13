@@ -191,12 +191,7 @@
       const blob = await api.request("/chat/files/" + encodeURIComponent(fileId), {
         blob: true,
       });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = file.name;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      window.FileDownload.saveBlob(blob, file.name);
     },
   };
 })();

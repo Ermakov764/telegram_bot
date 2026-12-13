@@ -219,12 +219,7 @@
     const blob = await api().request("/files/" + encodeURIComponent(fileId) + "/download", {
       blob: true,
     });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = nameHint;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    window.FileDownload.saveBlob(blob, nameHint);
   }
 
   function rowItem(r) {

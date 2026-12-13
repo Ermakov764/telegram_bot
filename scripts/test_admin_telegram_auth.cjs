@@ -16,7 +16,7 @@ async function check(folder, apiName, source) {
     },
   };
   vm.createContext(context);
-  for (const file of ['webapp/manager_v2/telegram-auth.js', `webapp/${folder}/api.js`]) {
+  for (const file of ['webapp/manager_v2/telegram-auth.js', 'webapp/shared/api-client.js', `webapp/${folder}/api.js`]) {
     vm.runInContext(fs.readFileSync(file, 'utf8'), context);
   }
   if (source === 'delayed') {
