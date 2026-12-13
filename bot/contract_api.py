@@ -16,6 +16,9 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from bot.storage import store, utc_now_iso
+from bot.payment_receipt_service import (
+    payment_receipt_uploads, prune_payment_receipt_uploads, store_uploaded_receipt,
+)
 from bot.webapp_auth import WebAppUser
 
 router = APIRouter(prefix="/api/v1")
@@ -188,29 +191,6 @@ def require_order_manager(order, user: WebAppUser) -> None:
     _remember_idempotency_guard("order", order.id)
 
 
-def payment_receipt_uploads(app) -> dict[str, dict[str, Any]]:
-    """Persisted uploads survive restarts and are shared through store.json."""
-    uploads = getattr(app, "payment_receipt_uploads", None)
-    if not isinstance(uploads, dict):
-        uploads = {}
-        app.payment_receipt_uploads = uploads
-    return uploads
-
-
-def prune_payment_receipt_uploads(app) -> None:
-    uploads = payment_receipt_uploads(app)
-    now = datetime.now(timezone.utc)
-    for receipt_id, row in list(uploads.items()):
-        if row.get("receipt"):
-            continue
-        try:
-            expired = datetime.fromisoformat(str(row.get("expires_at"))) < now
-        except (TypeError, ValueError):
-            expired = True
-        if expired:
-            uploads.pop(receipt_id, None)
-
-
 def require_current_payment(app, index: int) -> None:
     schedule = app.payment_schedule or app.payment_stages
     current = min(max(0, app.current_stage), len(schedule) - 1) if schedule else 0
@@ -221,59 +201,6 @@ def require_current_payment(app, index: int) -> None:
             409,
             f"Платёж {code} ещё не ожидает подтверждения: сначала завершите текущий этап",
         )
-
-
-async def store_uploaded_receipt(
-    *,
-    raw: bytes,
-    filename: str,
-    mime: str,
-    scope_id: str,
-    actor_id: int,
-    idempotency_key: str,
-    source: str,
-) -> dict[str, Any]:
-    """Persist an uploaded receipt and return a real Telegram/UFS file reference."""
-    from bot.file_service_client import ufs_enabled
-
-    if ufs_enabled():
-        from bot.ufs_file_ref import ufs_file_id
-        from bot.ufs_upload import mirror_to_ufs_or_fail
-
-        version_id = await mirror_to_ufs_or_fail(
-            scope_id=scope_id,
-            actor_id=actor_id,
-            name=filename,
-            raw=raw,
-            idempotency_key=idempotency_key,
-            source=source,
-        )
-        return {
-            "file_id": ufs_file_id(version_id),
-            "kind": "document",
-            "name": filename,
-            "size": len(raw),
-            "mime": mime,
-            "at": utc_now_iso(),
-            "ufs_version_id": version_id,
-        }
-    from bot.payment_receipt_upload import store_receipt_in_telegram
-    from bot.bot_client import with_bot as _with_bot
-
-    async def upload(bot):
-        return await store_receipt_in_telegram(
-            bot, actor_id, raw, filename, as_photo=False
-        )
-
-    file_id, kind = await _with_bot(upload)
-    return {
-        "file_id": file_id,
-        "kind": kind,
-        "name": filename,
-        "size": len(raw),
-        "mime": mime,
-        "at": utc_now_iso(),
-    }
 
 
 def app_payload(app) -> dict[str, Any]:
@@ -423,7 +350,6 @@ class PayoutCreateIn(BaseModel):
 class PayoutConfirmIn(BaseModel):
     payment_reference: str = Field(default="", max_length=200)
     comment: str = Field(default="", max_length=2000)
-
 
 
 @router.post("/applications", status_code=201)
@@ -691,7 +617,6 @@ async def accept_quote(
     return envelope(app_payload(updated))
 
 
-
 @router.post("/applications/{application_id}/payment-schedules")
 async def create_payment_schedule(
     application_id: str,
@@ -943,7 +868,6 @@ async def reject_paid(
                      "status": "rejected"})
 
 
-
 @router.post("/orders/from-application/{application_id}", status_code=201)
 async def create_order_from_application(
     application_id: str,
@@ -1074,7 +998,6 @@ async def reject_offer(
         except Exception:
             pass
     return envelope({"ok": True, "next_offer_id": offer.get("next_offer_id")})
-
 
 
 @router.post("/orders/{order_id}/deliverables")
@@ -1222,7 +1145,6 @@ async def payout_adjustment(
     if not statement:
         raise HTTPException(409, error or "Корректировка недоступна")
     return envelope(statement)
-
 
 
 @router.get("/payouts")
@@ -1458,7 +1380,6 @@ async def get_sla(entity_type: str, entity_id: str, user: WebAppUser = Depends(a
     from bot.sla import sla_payload
 
     return envelope({"items": sla_payload(store, entity_type, entity_id)})
-
 
 
 @router.get("/admin/users")
