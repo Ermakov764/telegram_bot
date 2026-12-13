@@ -26,13 +26,19 @@ async def draft_track_msg(state: FSMContext, message: Message | None) -> None:
         await draft_track_id(state, message.message_id)
 
 
-async def purge_draft_flow_messages(
-    bot: Bot, chat_id: int, state: FSMContext
-) -> None:
+async def purge_draft_flow_messages(bot: Bot, chat_id: int, state: FSMContext) -> None:
     data = await state.get_data()
     ids: list[int] = list(data.get(_DRAFT_IDS_KEY) or [])
+    for key in ("draft_screen_mid", "draft_keyboard_mid"):
+        if data.get(key) and data[key] not in ids:
+            ids.append(data[key])
     att_mid = data.get("att_step_msg_id")
     if att_mid and att_mid not in ids:
         ids.append(int(att_mid))
     await delete_message_ids(bot, chat_id, ids)
-    await state.update_data(draft_cleanup_ids=[], att_step_msg_id=None)
+    await state.update_data(
+        draft_cleanup_ids=[],
+        att_step_msg_id=None,
+        draft_screen_mid=None,
+        draft_keyboard_mid=None,
+    )

@@ -1,4 +1,7 @@
 import logging
+from datetime import date, datetime, timedelta
+
+from bot import draft_wizard as wizard
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
@@ -13,11 +16,8 @@ from bot.manager_delivery import flush_manager_events, queue_manager_event
 from bot.customer_chat import customer_chat_screen
 from bot.application_attachments import (
     commit_and_forward_draft_files,
-    draft_attachments_confirm_block,
-    draft_attachments_summary,
 )
 from bot.draft_attachments_step import (
-    dismiss_attachments_prompt,
     process_attachment_batch,
     schedule_draft_attachment_album,
     send_attachments_prompt,
@@ -79,8 +79,6 @@ from bot.reply_menu import (
     restore_customer_main_menu,
 )
 from bot.keyboards import (
-    confirm_application_kb,
-    draft_flow_cancel_kb,
     parts_count_kb,
     submit_success_kb,
     work_types_kb,
@@ -434,239 +432,404 @@ async def new_application(message: Message, state: FSMContext) -> None:
     _track_product(uid, "screen_opened", attempt_id=app.id, screen_id="new_application")
     await state.set_state(NewApplication.work_type)
     await state.update_data(app_id=app.id, draft_cleanup_ids=[])
-    sent = await message.answer("Выберите вид работы:", reply_markup=work_types_kb())
-    await draft_track_msg(state, sent)
+    store.clear_customer_active_dialog(uid)
+    await wizard.hide_main_menu(message, state, uid)
+    await wizard.show_step(message, state, app, 'work_type')
+
+
+async def _draft_app(state: FSMContext):
+    data = await state.get_data()
+    app = store.applications.get(data.get('app_id', ''))
+    return app if app and app.status == 'draft' else None
+
+
+async def _draft_step(message, state, app, step):
+    if step == "attachments":
+        await _begin_attachments_step(message, state)
+    else:
+        if step == "deadline_time" and not (await state.get_data()).get("draft_date"):
+            if app.customer_deadline_at:
+                value = datetime.fromisoformat(app.customer_deadline_at).astimezone(
+                    wizard.MOSCOW
+                )
+                await state.update_data(draft_date=value.date().isoformat())
+            else:
+                step = "customer_deadline"
+        await wizard.show_step(message, state, app, step)
+
+
+async def _draft_advance(message, state, app, completed_step):
+    data = await state.get_data()
+    sequence = wizard.steps(app)
+    if data.get("draft_editing"):
+        missing = next(
+            (step for step in sequence[:-1] if not wizard.completed(app, step)), None
+        )
+        if missing:
+            return await _draft_step(message, state, app, missing)
+        return await _show_confirm(message, state)
+    index = sequence.index(completed_step)
+    await _draft_step(message, state, app, sequence[index + 1])
 
 
 @router.callback_query(NewApplication.work_type, F.data.startswith("wt:"))
 async def on_work_type(callback: CallbackQuery, state: FSMContext) -> None:
     code = callback.data.split(":", 1)[1]
     if code == "cancel":
-        await _abort_new_application_draft(callback, state, toast="Заявка отменена")
-        return
-    wt = WT_BY_CODE.get(code)
-    if not wt:
-        await callback.answer("Неизвестный тип", show_alert=True)
-        return
-    data = await state.get_data()
-    app_id = data["app_id"]
-    app = store.applications.get(app_id)
-    if app:
-        app.work_type_code = wt[0]
-        app.work_type_name = wt[1]
-        store.save()
-        _track_product(
-            callback.from_user.id, "category_selected",
-            attempt_id=app.id, screen_id="work_type",
-            properties={"category_id": wt[0], "step_id": "work_type"},
+        return await _abort_new_application_draft(
+            callback, state, toast="Заявка отменена"
         )
-        _track_product(callback.from_user.id, "screen_opened", attempt_id=app.id, screen_id="topic")
+    app = await _draft_app(state)
+    wt = WT_BY_CODE.get(code)
+    if not app or app.customer_telegram_id != callback.from_user.id or not wt:
+        return await callback.answer("Выбор недоступен", show_alert=True)
+    if app.work_type_code != code:
+        app.parts_count = 0
+        app.work_details = {}
+    app.work_type_code, app.work_type_name = wt[:2]
+    store.save()
     await state.update_data(requires_parts=wt[2])
-    await state.set_state(NewApplication.topic)
-    await callback.message.edit_text(f"Услуга: {wt[1]}")
-    await draft_track_msg(state, callback.message)
-    prompt = await callback.message.answer(
-        "Тема работы (3–500 символов):",
-        reply_markup=draft_flow_cancel_kb(),
+    _track_product(
+        callback.from_user.id,
+        "category_selected",
+        attempt_id=app.id,
+        screen_id="work_type",
+        properties={"category_id": code, "step_id": "work_type"},
     )
-    await draft_track_msg(state, prompt)
     await callback.answer()
+    await _draft_advance(callback.message, state, app, "work_type")
 
 
 @router.callback_query(F.data == "app:cancel")
 async def cancel_app_draft(callback: CallbackQuery, state: FSMContext) -> None:
     if not await _deny_unless_customer(callback):
         return
-    st = await state.get_state()
-    if not st or not str(st).startswith("NewApplication"):
-        await callback.answer()
-        return
-    await _abort_new_application_draft(callback, state, toast="Заявка отменена")
+    current = await state.get_state()
+    if current and current.startswith("NewApplication"):
+        return await _abort_new_application_draft(
+            callback, state, toast="Заявка отменена"
+        )
+    await callback.answer()
 
 
 @router.message(
-    StateFilter(NewApplication),
-    F.text.in_({"Отмена", "Отменить"}),
+    StateFilter(NewApplication), F.text.in_({"Отмена", "Отменить", "Отменить заявку"})
 )
 async def cancel_app_draft_text(message: Message, state: FSMContext) -> None:
+    if _require_customer(message):
+        await _abort_new_application_draft_message(message, state)
+
+
+async def _draft_set_date(message, state, app, value):
+    if value < wizard.local_now().date():
+        return await wizard.show_step(
+            message,
+            state,
+            app,
+            "customer_deadline",
+            error="Эта дата уже прошла. Выберите другую дату.",
+        )
+    await state.update_data(draft_date=value.isoformat())
+    await wizard.show_step(message, state, app, "deadline_time")
+
+
+async def _draft_set_time(message, state, app, text):
+    data = await state.get_data()
+    try:
+        value = wizard.deadline_value(data.get("draft_date", ""), text)
+    except ValueError as exc:
+        return await wizard.show_step(
+            message, state, app, "deadline_time", error=str(exc)
+        )
+    await state.update_data(draft_deadline=value)
+    await state.set_state(NewApplication.deadline_confirm)
+    local = datetime.fromisoformat(value).astimezone(wizard.MOSCOW)
+    await wizard.render(
+        message,
+        state,
+        f"<b>Срок сдачи</b>\n{wizard.date_label(local.date())}, {local:%H:%M} МСК\n\nПроверьте дату и время.",
+        InlineKeyboardMarkup(
+            inline_keyboard=[
+                [wizard.button("Продолжить", "draft:deadline_done")],
+                [
+                    wizard.button("Изменить дату", "draft:step:customer_deadline"),
+                    wizard.button("Изменить время", "draft:step:deadline_time"),
+                ],
+                [wizard.button("Отменить заявку", "app:cancel")],
+            ]
+        ),
+    )
+
+
+@router.callback_query(StateFilter(NewApplication), F.data.startswith("draft:"))
+async def draft_navigation(callback: CallbackQuery, state: FSMContext) -> None:
+    app = await _draft_app(state)
+    if not app or app.customer_telegram_id != callback.from_user.id:
+        return await callback.answer("Черновик недоступен", show_alert=True)
+    data = await state.get_data()
+    if (
+        data.get("draft_screen_mid")
+        and callback.message.message_id != data["draft_screen_mid"]
+    ):
+        return await callback.answer("Откройте текущую карточку заявки.")
+    parts = callback.data.split(":", 2)
+    action = parts[1]
+    value = parts[2] if len(parts) == 3 else ""
+    current = (await state.get_state()).split(":")[-1]
+    await callback.answer()
+    target = callback.message
+    if action == "noop":
+        return
+    if action == "step" and value in wizard.steps(app):
+        return await _draft_step(target, state, app, value)
+    if (
+        action == "next"
+        and current in wizard.steps(app)
+        and current not in ("customer_deadline", "deadline_time", "attachments")
+        and wizard.completed(app, current)
+    ):
+        return await _draft_advance(target, state, app, current)
+    if action == "edit":
+        await state.update_data(draft_editing=True)
+        await state.set_state(NewApplication.edit_fields)
+        rows = [
+            [wizard.button(wizard.LABELS[step], f"draft:step:{step}")]
+            for step in wizard.steps(app)
+            if step not in ("deadline_time", "attachments")
+        ]
+        rows += [
+            [wizard.button("К проверке заявки", "draft:review")],
+            [wizard.button("Отменить заявку", "app:cancel")],
+        ]
+        return await wizard.render(
+            target,
+            state,
+            "<b>Изменить данные</b>\nВыберите поле. Остальные данные сохранятся.",
+            InlineKeyboardMarkup(inline_keyboard=rows),
+        )
+    if action == "review":
+        missing = next(
+            (
+                step
+                for step in wizard.steps(app)[:-1]
+                if not wizard.completed(app, step)
+            ),
+            None,
+        )
+        if missing:
+            return await _draft_step(target, state, app, missing)
+        return await _show_confirm(target, state)
+    if action == "calendar" and current == "customer_deadline":
+        try:
+            month = (
+                wizard.local_now().date().replace(day=1)
+                if value == "current"
+                else date.fromisoformat(value + "-01")
+            )
+            if not 2001 <= month.year <= 2099:
+                return
+        except ValueError:
+            return
+        return await wizard.render(
+            target,
+            state,
+            "<b>Выберите дату сдачи</b>\nВремя выберем следующим шагом.",
+            wizard.calendar_keyboard(month.year, month.month),
+        )
+    if action in ("days", "date") and current == "customer_deadline":
+        try:
+            if action == "days":
+                if value not in ("3", "7", "14"):
+                    return
+                selected = wizard.local_now().date() + timedelta(days=int(value))
+            else:
+                selected = date.fromisoformat(value)
+        except ValueError:
+            return
+        return await _draft_set_date(target, state, app, selected)
+    if action == "time" and current == "deadline_time":
+        return await _draft_set_time(target, state, app, value)
+    if action == "manual_time" and current == "deadline_time":
+        return await wizard.show_step(target, state, app, "deadline_time")
+    if action == "deadline_done" and current == "deadline_confirm":
+        app.customer_deadline_at = data["draft_deadline"]
+        store.save()
+        return await _draft_advance(target, state, app, "deadline_time")
+    if action == "skip" and current in ("description", "journal"):
+        if current == "description":
+            app.description = "—"
+        else:
+            app.work_details["journal_target"] = ""
+        store.save()
+        return await _draft_advance(target, state, app, current)
+    if (
+        action == "complexity"
+        and current == "complexity"
+        and value in ("простая", "средняя", "сложная")
+    ):
+        app.work_details["complexity"] = value
+        store.save()
+        return await _draft_advance(target, state, app, current)
+    if action == "files" and current == "attachments":
+        rows = [
+            [
+                wizard.button(
+                    f'Удалить {i + 1} · {att.get("name", "файл")[:35]}',
+                    f"draft:remove:{i}",
+                )
+            ]
+            for i, att in enumerate(app.draft_attachments)
+        ]
+        rows += [
+            [wizard.button("К материалам", "draft:step:attachments")],
+            [wizard.button("Отменить заявку", "app:cancel")],
+        ]
+        return await wizard.render(
+            target,
+            state,
+            "<b>Материалы</b>\nВыберите файл для удаления из заявки.",
+            InlineKeyboardMarkup(inline_keyboard=rows),
+        )
+    if action == "remove" and current == "attachments" and value.isdigit():
+        index = int(value)
+        if index < len(app.draft_attachments):
+            app.draft_attachments.pop(index)
+            store.save()
+        return await _begin_attachments_step(target, state)
+
+
+@router.message(
+    StateFilter(
+        NewApplication.topic,
+        NewApplication.discipline,
+        NewApplication.customer_deadline,
+        NewApplication.deadline_time,
+        NewApplication.description,
+        NewApplication.complexity,
+        NewApplication.positions,
+        NewApplication.page_count,
+        NewApplication.journal,
+        NewApplication.part_titles,
+    )
+)
+async def draft_text_input(message: Message, state: FSMContext) -> None:
     if not _require_customer(message):
         return
-    await _abort_new_application_draft_message(message, state)
-
-
-@router.message(NewApplication.topic)
-async def on_topic(message: Message, state: FSMContext) -> None:
-    await draft_track_msg(state, message)
-    topic = (message.text or "").strip()
-    if len(topic) < 3:
-        err = await message.answer(
-            "Слишком коротко. Введите тему:",
-            reply_markup=draft_flow_cancel_kb(),
-        )
-        await draft_track_msg(state, err)
+    app = await _draft_app(state)
+    if not app or app.customer_telegram_id != message.from_user.id:
         return
-    data = await state.get_data()
-    app = store.applications.get(data["app_id"])
-    if app:
-        app.topic = topic[:500]
-        store.save()
-        _track_product(
-            message.from_user.id, "form_step_completed",  # type: ignore[union-attr]
-            attempt_id=app.id, screen_id="topic",
-            properties={"step_id": "topic", "field_id": "topic"},
-        )
-        _track_product(
-            message.from_user.id, "screen_opened",  # type: ignore[union-attr]
-            attempt_id=app.id, screen_id="details",
-        )
-    if app and app.detailed_form:
-        await state.set_state(NewApplication.discipline)
-        prompt = await message.answer("Укажите дисциплину или предмет:", reply_markup=draft_flow_cancel_kb())
-    else:
-        await state.set_state(NewApplication.description)
-        prompt = await message.answer("Краткое описание / пожелания (можно «—»):", reply_markup=draft_flow_cancel_kb())
-    await draft_track_msg(state, prompt)
-
-
-@router.message(NewApplication.discipline)
-async def on_discipline(message: Message, state: FSMContext) -> None:
-    value = (message.text or "").strip()
-    if len(value) < 2: return await message.answer("Укажите дисциплину: не менее 2 символов.")
-    app = store.applications.get((await state.get_data()).get("app_id", ""))
-    if not app: return await message.answer("Черновик не найден.")
-    app.discipline = value[:200]; store.save()
-    await state.set_state(NewApplication.customer_deadline)
-    await message.answer("Укажите срок для заказчика по московскому времени: ДД.ММ.ГГГГ ЧЧ:ММ. Не раньше чем через 24 часа.", reply_markup=draft_flow_cancel_kb())
-
-
-@router.message(NewApplication.customer_deadline)
-async def on_customer_deadline(message: Message, state: FSMContext) -> None:
-    from bot.application_details import parse_customer_deadline
-    try: value = parse_customer_deadline(message.text or "")
-    except ValueError: return await message.answer("Укажите срок не раньше чем через 24 часа в формате ДД.ММ.ГГГГ ЧЧ:ММ (Москва).")
-    app = store.applications.get((await state.get_data()).get("app_id", ""))
-    if not app: return await message.answer("Черновик не найден.")
-    app.customer_deadline_at = value; store.save()
-    await state.set_state(NewApplication.description)
-    await message.answer("Краткое описание / пожелания (можно «—»):", reply_markup=draft_flow_cancel_kb())
-
-
-async def _next_type_details(message: Message, state: FSMContext, app) -> None:
-    code = app.work_type_code
-    if code in ("lab", "practice") and not app.work_details.get("complexity"):
-        await state.set_state(NewApplication.complexity)
-        return await message.answer("Укажите сложность: простая, средняя или сложная.", reply_markup=draft_flow_cancel_kb())
-    if code in ("lab", "practice") and not app.work_details.get("positions"):
-        await state.set_state(NewApplication.positions)
-        return await message.answer("Укажите от 1 до 5 позиций, каждую с новой строки в формате «Тема — дисциплина».", reply_markup=draft_flow_cancel_kb())
-    if code == "formatting" and not app.work_details.get("page_count"):
-        await state.set_state(NewApplication.page_count)
-        return await message.answer("Укажите количество страниц числом.", reply_markup=draft_flow_cancel_kb())
-    if code == "article_rinc" and "journal_target" not in app.work_details:
-        await state.set_state(NewApplication.journal)
-        return await message.answer("Укажите название журнала или отправьте - если он ещё не выбран.", reply_markup=draft_flow_cancel_kb())
-    if code in ("thesis_higher", "thesis_spo", "article_vak1") and not app.parts_count:
-        await state.set_state(NewApplication.parts_count)
-        return await message.answer("Сколько частей (глав)?", reply_markup=parts_count_kb())
-    if code in ("thesis_higher", "thesis_spo", "article_vak1") and len(app.work_details.get("parts") or []) != app.parts_count:
-        await state.set_state(NewApplication.part_titles)
-        return await message.answer(f"Укажите названия {app.parts_count} частей: каждое с новой строки.", reply_markup=draft_flow_cancel_kb())
-    await _begin_attachments_step(message, state)
-
-
-@router.message(NewApplication.complexity)
-async def on_complexity(message: Message, state: FSMContext) -> None:
-    value = (message.text or "").strip().lower().replace("ё", "е")
-    if value not in ("простая", "средняя", "сложная"): return await message.answer("Выберите: простая, средняя или сложная.")
-    app = store.applications.get((await state.get_data()).get("app_id", ""))
-    if not app: return await message.answer("Черновик не найден.")
-    app.work_details["complexity"] = value; store.save(); await _next_type_details(message, state, app)
-
-
-@router.message(NewApplication.positions)
-async def on_positions(message: Message, state: FSMContext) -> None:
-    lines = [x.strip() for x in (message.text or "").splitlines() if x.strip()]
-    pairs = [line.replace("—", "|").replace("–", "|").replace(" - ", "|").split("|", 1) for line in lines]
-    if not 1 <= len(pairs) <= 5 or any(len(p) != 2 or not all(x.strip() for x in p) for p in pairs):
-        return await message.answer("Нужно от 1 до 5 строк формата «Тема — дисциплина».")
-    app = store.applications.get((await state.get_data()).get("app_id", ""))
-    if not app: return await message.answer("Черновик не найден.")
-    app.work_details["positions"] = [{"topic": p[0].strip()[:200], "discipline": p[1].strip()[:200]} for p in pairs]
-    store.save(); await _next_type_details(message, state, app)
-
-
-@router.message(NewApplication.page_count)
-async def on_page_count(message: Message, state: FSMContext) -> None:
+    step = (await state.get_state()).split(":")[-1]
     text = (message.text or "").strip()
-    if not text.isdigit() or not 1 <= int(text) <= 10000: return await message.answer("Введите количество страниц от 1 до 10000.")
-    app = store.applications.get((await state.get_data()).get("app_id", ""))
-    if not app: return await message.answer("Черновик не найден.")
-    app.work_details["page_count"] = int(text); store.save(); await _next_type_details(message, state, app)
-
-
-@router.message(NewApplication.journal)
-async def on_journal(message: Message, state: FSMContext) -> None:
-    value = (message.text or "").strip()
-    if not value: return await message.answer("Укажите журнал или отправьте -.")
-    app = store.applications.get((await state.get_data()).get("app_id", ""))
-    if not app: return await message.answer("Черновик не найден.")
-    app.work_details["journal_target"] = "" if value == "-" else value[:200]; store.save(); await _next_type_details(message, state, app)
-
-
-@router.message(NewApplication.part_titles)
-async def on_part_titles(message: Message, state: FSMContext) -> None:
-    app = store.applications.get((await state.get_data()).get("app_id", ""))
-    if not app: return await message.answer("Черновик не найден.")
-    lines = [x.strip()[:200] for x in (message.text or "").splitlines() if x.strip()]
-    if len(lines) != app.parts_count: return await message.answer(f"Нужно ровно {app.parts_count} названий, каждое с новой строки.")
-    app.work_details["parts"] = lines; store.save(); await _next_type_details(message, state, app)
-
-
-@router.message(NewApplication.description)
-async def on_description(message: Message, state: FSMContext) -> None:
-    await draft_track_msg(state, message)
-    data = await state.get_data()
-    app = store.applications.get(data["app_id"])
-    if app:
-        app.description = (message.text or "—").strip()[:2000]
-        store.save()
-    if app and app.detailed_form:
-        return await _next_type_details(message, state, app)
-    if data.get("requires_parts"):
-        await state.set_state(NewApplication.parts_count)
-        prompt = await message.answer(
-            "Сколько частей (глав)?", reply_markup=parts_count_kb()
-        )
-        await draft_track_msg(state, prompt)
-        return
-    await _begin_attachments_step(message, state)
+    if message.text:
+        await draft_track_msg(state, message)
+        await consume_user_nav(message)
+    try:
+        if not message.text:
+            raise ValueError(
+                "На этом шаге отправьте текст. Материалы можно будет приложить позже."
+            )
+        if step == "topic":
+            if not 3 <= len(text) <= 500:
+                raise ValueError("Тема должна содержать от 3 до 500 символов.")
+            app.topic = text
+        elif step == "discipline":
+            if not 2 <= len(text) <= 200:
+                raise ValueError("Дисциплина должна содержать от 2 до 200 символов.")
+            app.discipline = text
+        elif step == "customer_deadline":
+            tokens = text.split()
+            selected = wizard.parse_date(tokens[0] if len(tokens) == 2 else text)
+            await _draft_set_date(message, state, app, selected)
+            if len(tokens) == 2 and selected >= wizard.local_now().date():
+                await _draft_set_time(message, state, app, tokens[1])
+            return
+        elif step == "deadline_time":
+            return await _draft_set_time(message, state, app, text)
+        elif step == "description":
+            if not text or len(text) > 2000:
+                raise ValueError(
+                    "Добавьте пожелания до 2000 символов или нажмите «Пропустить»."
+                )
+            app.description = text
+        elif step == "complexity":
+            text = text.lower()
+            if text not in ("простая", "средняя", "сложная"):
+                raise ValueError("Выберите простую, среднюю или сложную работу.")
+            app.work_details["complexity"] = text
+        elif step == "positions":
+            lines = [line.strip() for line in text.splitlines() if line.strip()]
+            pairs = [
+                line.replace("—", "|")
+                .replace("–", "|")
+                .replace(" - ", "|")
+                .split("|", 1)
+                for line in lines
+            ]
+            if not 1 <= len(pairs) <= 5 or any(
+                len(pair) != 2 or not all(item.strip() for item in pair)
+                for pair in pairs
+            ):
+                raise ValueError("Нужно от 1 до 5 строк формата «Тема — дисциплина».")
+            app.work_details["positions"] = [
+                {"topic": pair[0].strip()[:200], "discipline": pair[1].strip()[:200]}
+                for pair in pairs
+            ]
+        elif step == "page_count":
+            if not text.isdigit() or not 1 <= int(text) <= 10000:
+                raise ValueError("Количество страниц должно быть от 1 до 10000.")
+            app.work_details["page_count"] = int(text)
+        elif step == "journal":
+            if not text or len(text) > 200:
+                raise ValueError("Название журнала должно содержать до 200 символов.")
+            app.work_details["journal_target"] = "" if text in ("-", "—") else text
+        elif step == "part_titles":
+            lines = [line.strip() for line in text.splitlines() if line.strip()]
+            if len(lines) != app.parts_count or any(len(line) > 200 for line in lines):
+                raise ValueError(
+                    f"Нужно {app.parts_count} названий, каждое с новой строки, до 200 символов."
+                )
+            app.work_details["parts"] = lines
+    except ValueError as exc:
+        return await wizard.show_step(message, state, app, step, error=str(exc))
+    store.save()
+    _track_product(
+        message.from_user.id,
+        "form_step_completed",
+        attempt_id=app.id,
+        screen_id=step,
+        properties={"step_id": step, "field_id": step},
+    )
+    await _draft_advance(message, state, app, step)
 
 
 @router.callback_query(NewApplication.parts_count, F.data.startswith("parts:"))
 async def on_parts(callback: CallbackQuery, state: FSMContext) -> None:
-    raw = callback.data.split(":")[1]
-    if not raw.isdigit() or not 2 <= int(raw) <= 10:
+    app = await _draft_app(state)
+    value = callback.data.split(":")[1]
+    if (
+        not app
+        or app.customer_telegram_id != callback.from_user.id
+        or not value.isdigit()
+        or not 2 <= int(value) <= 10
+    ):
         return await callback.answer("Выберите от 2 до 10 частей.", show_alert=True)
-    n = int(raw)
-    data = await state.get_data()
-    app = store.applications.get(data["app_id"])
-    if app:
-        app.parts_count = n
-        store.save()
-    await draft_track_msg(state, callback.message)
-    await callback.message.edit_text(f"Частей: {n}")
+    app.parts_count = int(value)
+    store.save()
     await callback.answer()
-    if app and app.detailed_form:
-        return await _next_type_details(callback.message, state, app)
-    await _begin_attachments_step(callback.message, state)  # type: ignore[arg-type]
+    await _draft_advance(callback.message, state, app, "parts_count")
+
+
+async def _next_type_details(message: Message, state: FSMContext, app) -> None:
+    step = next(
+        (step for step in wizard.steps(app) if not wizard.completed(app, step)),
+        "attachments",
+    )
+    await _draft_step(message, state, app, step)
 
 
 async def _begin_attachments_step(message: Message, state: FSMContext) -> None:
-    data = await state.get_data()
-    app = store.applications.get(data.get("app_id", ""))
+    app = await _draft_app(state)
     if not app:
-        await message.answer("Черновик не найден. «Новая заявка».")
-        await state.clear()
         return
     await state.set_state(NewApplication.attachments)
     await state.update_data(att_overflow_note="")
@@ -674,38 +837,51 @@ async def _begin_attachments_step(message: Message, state: FSMContext) -> None:
 
 
 async def _show_confirm(message: Message, state: FSMContext) -> None:
-    data = await state.get_data()
-    app = store.applications.get(data["app_id"])
+    app = await _draft_app(state)
     if not app:
-        await message.answer("Черновик не найден. Начните с «Новая заявка».")
-        await state.clear()
         return
     from bot.application_details import format_application_details
+    from bot.application_attachments import attachment_count_text
+
     details = format_application_details(app)
-    parts = f"\n• Частей: {app.parts_count}" if app.parts_count else ""
-    overflow = (data.get("att_overflow_note") or "").strip()
-    mats = draft_attachments_confirm_block(app, overflow_note=overflow)
+    if app.customer_deadline_at:
+        deadline = datetime.fromisoformat(app.customer_deadline_at).astimezone(
+            wizard.MOSCOW
+        )
+        details = details.replace(
+            deadline.strftime("%d.%m.%Y %H:%M МСК"),
+            f"{wizard.date_label(deadline.date())}, {deadline:%H:%M} МСК",
+        )
     text = (
-        f"<b>Проверьте заявку</b>\n"
-        f"• Услуга: {escape_html(app.work_type_name)}\n"
-        f"• Тема: {escape_html(app.topic)}\n"
-        f"• Описание: {escape_html(app.description)}{parts}\n{details}"
-        f"{mats}\n\n"
-        "После отправки менеджер свяжется с вами здесь, в боте."
+        "<b>Проверьте заявку</b>\n"
+        f"{escape_html(app.work_type_name)} · {escape_html(app.topic)}\n"
+        f"{details}"
+        f"Материалы — {attachment_count_text(app)}\n"
     )
+    if app.description and app.description not in ("-", "—"):
+        text += f"\n<b>Пожелания</b>\n{escape_html(app.description)}\n"
     await state.set_state(NewApplication.confirm)
-    sent = await message.answer(
+    await state.update_data(draft_editing=False)
+    await wizard.render(
+        message,
+        state,
         text,
-        reply_markup=confirm_application_kb(show_back_attachments=True),
+        InlineKeyboardMarkup(
+            inline_keyboard=[
+                [wizard.button("Отправить заявку", "app:submit")],
+                [wizard.button("Изменить данные", "draft:edit")],
+                [wizard.button("Изменить материалы", "app:att:back")],
+                [wizard.button("Отменить заявку", "app:cancel")],
+            ]
+        ),
     )
-    await draft_track_msg(state, sent)
 
 
 @router.message(NewApplication.attachments, F.media_group_id)
 async def on_application_attachment_album(
     message: Message, state: FSMContext
 ) -> None:
-    schedule_draft_attachment_album(message, state)
+    await schedule_draft_attachment_album(message, state)
 
 
 @router.message(NewApplication.attachments, F.document | F.photo)
@@ -717,15 +893,20 @@ async def on_application_attachment(message: Message, state: FSMContext) -> None
 async def on_application_attachment_other(message: Message, state: FSMContext) -> None:
     if (message.text or "").startswith("/"):
         return
-    hint = await message.answer(
-        "Только файлы (📎) или кнопки «Готово» / «Пропустить» ниже."
-    )
-    await draft_track_msg(state, hint)
+    if message.text:
+        await draft_track_msg(state, message)
+        await consume_user_nav(message)
+    app = await _draft_app(state)
+    if app:
+        from bot.application_attachments import attachments_kb, attachments_step_text
+        await wizard.render(message, state, attachments_step_text(app, footnote='Пришлите фото или документ, затем нажмите «Продолжить».'), attachments_kb(app))
 
 
 @router.callback_query(NewApplication.attachments, F.data.in_(("app:att:done", "app:att:skip")))
 async def on_attachments_done(callback: CallbackQuery, state: FSMContext) -> None:
     data = await state.get_data()
+    if data.get('draft_pending_albums'):
+        return await callback.answer('Добавляем файлы альбома. Подождите немного и нажмите ещё раз.')
     app = store.applications.get(data.get("app_id", ""))
     if app and app.detailed_form:
         from bot.application_details import required_attachments
@@ -742,8 +923,7 @@ async def on_attachments_done(callback: CallbackQuery, state: FSMContext) -> Non
             properties={"step_id": "attachments", "field_id": "attachments"},
         )
         _track_product(callback.from_user.id, "screen_opened", attempt_id=app.id, screen_id="confirm")
-    chat_id = callback.message.chat.id
-    await dismiss_attachments_prompt(callback.bot, chat_id, state)
+    await state.update_data(att_step_msg_id=None)
     await _show_confirm(callback.message, state)
 
 
@@ -762,6 +942,8 @@ async def on_attachments_back(callback: CallbackQuery, state: FSMContext) -> Non
 @router.callback_query(NewApplication.confirm, F.data == "app:submit")
 async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
     data = await state.get_data()
+    if data.get('draft_pending_albums'):
+        return await callback.answer('Добавляем файлы альбома. Подождите немного и нажмите ещё раз.')
     app_id = data.get("app_id")
     if not app_id:
         await callback.answer("Ошибка", show_alert=True)
@@ -770,20 +952,22 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
     app = store.applications.get(app_id)
     if not app or app.customer_telegram_id != callback.from_user.id:
         return await callback.answer("Заявка недоступна.", show_alert=True)
+    if app.status != 'draft':
+        return await callback.answer('Заявка уже отправлена.')
     from bot.application_details import validate_application_details
     error = validate_application_details(app)
     if error:
         if "срок" in error.lower():
-            await state.set_state(NewApplication.customer_deadline)
+            await state.update_data(draft_editing=True)
             if callback.message:
-                await callback.message.answer("Срок устарел. Укажите новый: ДД.ММ.ГГГГ ЧЧ:ММ (Москва), не раньше чем через 24 часа.")
+                await wizard.show_step(callback.message, state, app, 'customer_deadline', error='Срок устарел. Выберите новый срок, не раньше чем через 24 часа.')
         return await callback.answer(error, show_alert=True)
-    await callback.answer("⏳ Идёт обработка — подождите")
+    await callback.answer("Отправляем заявку…")
     msg = callback.message
     if msg:
         try:
             await msg.edit_text(  # type: ignore[union-attr]
-                "⏳ <b>Идёт обработка заявки перед отправкой</b>\n"
+                "<b>Отправляем заявку</b>\n"
                 "Прикрепляем материалы и передаём менеджеру — подождите немного.",
                 reply_markup=None,
             )
@@ -809,23 +993,22 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
 
     await commit_and_forward_draft_files(callback.bot, app)
-    n_att = len(app.draft_attachments)
-    limit = settings.application_max_draft_attachments
-    att_line = ""
-    if n_att:
-        att_line = (
-            f"Материалы: менеджеру ушло <b>{n_att}</b> файл(ов) вместе с заявкой.\n"
-        )
-        if n_att >= limit:
-            from bot.application_attachments import EXTRA_FILES_ROUTE
+    from bot.application_attachments import attachment_count_text
 
-            att_line += f"<i>{EXTRA_FILES_ROUTE}</i>\n"
+    att_line = f"Материалы — {attachment_count_text(app)}.\n\n"
     success_text = (
         f"<b>Заявка {escape_html(str(app.customer_number or app.id[:8]))} отправлена</b>\n"
         f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:80])}\n\n"
         f"{att_line}"
         "Менеджер рассмотрит материалы и согласует с вами стоимость. Ответ придёт в этот бот."
     )
+    await refresh_customer_main_menu_keyboard(
+        callback.bot, chat_id, callback.from_user.id, force=True
+    )
+    menu_mid = store.get_customer_menu_anchor(callback.from_user.id)
+    if menu_mid:
+        store.clear_customer_menu_anchor(callback.from_user.id)
+        await delete_message_ids(callback.bot, chat_id, [menu_mid])
     await callback.bot.send_message(
         chat_id,
         success_text,
@@ -834,55 +1017,43 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
     await _notify_managers_new_application(callback.bot, app)
 
 
+@router.callback_query(F.data == "cust:home")
+async def customer_home(callback: CallbackQuery, state: FSMContext) -> None:
+    if not await _deny_unless_customer(callback):
+        return
+    current = await state.get_state()
+    if current and current.startswith(
+        ("NewApplication", "PaymentReceipt", "EditApplication")
+    ):
+        return await callback.answer(
+            "Завершите или отмените текущее действие.", show_alert=True
+        )
+    uid = callback.from_user.id
+    app_id = store.get_customer_active_dialog(uid)
+    if app_id:
+        await dismiss_customer_nav_on_chat_exit(
+            callback.bot, callback.message.chat.id, uid, app_id
+        )
+    await _leave_customer_chat(uid, app_id, state)
+    await restore_customer_main_menu(
+        callback.bot, callback.message.chat.id, uid, notice="Выберите действие в меню."
+    )
+    await callback.answer()
+
+
 @router.callback_query(F.data == "app:resume_draft")
 async def resume_draft(callback: CallbackQuery, state: FSMContext) -> None:
     if not await _deny_unless_customer(callback):
         return
     uid = callback.from_user.id
-    drafts = [a for a in store.customer_applications(uid) if a.status == "draft"]
+    drafts = [app for app in store.customer_applications(uid) if app.status == "draft"]
     if not drafts:
-        await callback.answer("Черновик не найден", show_alert=True)
-        return
-    app = max(drafts, key=lambda a: a.created_at)
-    wt = WT_BY_CODE.get(app.work_type_code) if app.work_type_code else None
-    await state.update_data(
-        app_id=app.id, requires_parts=bool(wt and wt[2]), draft_cleanup_ids=[]
-    )
-    target = callback.message  # type: ignore[assignment]
-    sent = None
-    if not app.work_type_code:
-        await state.set_state(NewApplication.work_type)
-        sent = await target.answer("Выберите вид работы:", reply_markup=work_types_kb())
-    elif not app.topic:
-        await state.set_state(NewApplication.topic)
-        sent = await target.answer(
-            "Тема работы (3–500 символов):",
-            reply_markup=draft_flow_cancel_kb(),
-        )
-    elif app.detailed_form and not app.discipline:
-        await state.set_state(NewApplication.discipline)
-        sent = await target.answer("Укажите дисциплину:", reply_markup=draft_flow_cancel_kb())
-    elif app.detailed_form and not app.customer_deadline_at:
-        await state.set_state(NewApplication.customer_deadline)
-        sent = await target.answer("Укажите срок: ДД.ММ.ГГГГ ЧЧ:ММ по Москве.", reply_markup=draft_flow_cancel_kb())
-    elif not app.description:
-        await state.set_state(NewApplication.description)
-        sent = await target.answer(
-            "Краткое описание / пожелания:",
-            reply_markup=draft_flow_cancel_kb(),
-        )
-    elif app.detailed_form:
-        await _next_type_details(target, state, app)
-    elif wt and wt[2] and not app.parts_count:
-        await state.set_state(NewApplication.parts_count)
-        sent = await target.answer(
-            "Сколько частей (глав)?", reply_markup=parts_count_kb()
-        )
-    else:
-        await state.set_state(NewApplication.attachments)
-        await send_attachments_prompt(target, state, app.id)  # type: ignore[arg-type]
-    if sent:
-        await draft_track_msg(state, sent)
+        return await callback.answer("Черновик не найден", show_alert=True)
+    app = max(drafts, key=lambda item: item.created_at)
+    await state.clear()
+    await state.update_data(app_id=app.id, draft_cleanup_ids=[])
+    await wizard.hide_main_menu(callback.message, state, uid)
+    await _next_type_details(callback.message, state, app)
     await callback.answer()
 
 

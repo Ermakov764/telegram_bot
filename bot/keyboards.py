@@ -252,7 +252,7 @@ def submit_success_kb(app_id: str) -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
-                    text="Мои заявки", callback_data="cust:list:active:0"
+                    text="Главное меню", callback_data="cust:home"
                 ),
             ],
         ]

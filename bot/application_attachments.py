@@ -37,46 +37,52 @@ def draft_limit_overflow_note(
     return "\n".join(lines)
 
 
+def attachment_count_text(app: ApplicationDraft) -> str:
+    photos = sum(item.get("kind") == "photo" for item in app.draft_attachments)
+    files = len(app.draft_attachments) - photos
+    parts = []
+    if photos:
+        parts.append(f"фотографий {photos}")
+    if files:
+        parts.append(f"документов {files}")
+    return ", ".join(parts) if parts else "пока нет"
+
+
 def attachments_step_text(app: ApplicationDraft, *, footnote: str = "") -> str:
-    limit = draft_attachments_limit()
-    n = len(app.draft_attachments)
     from bot.application_details import required_attachments
-    requirement = f"обязательно: минимум {required_attachments(app)}" if app.detailed_form else "необязательно"
+
+    count = len(app.draft_attachments)
     lines = [
-        f"📎 <b>Материалы к заявке</b> ({requirement})",
-        "Методичка, задание, ТЗ — <b>документом</b> (📎 Файл).",
-        f"До <b>{limit}</b> файлов в шаге. При отправке заявки все уходят менеджеру.",
+        "<b>Материалы к заявке</b>",
+        f"Прикреплено — {attachment_count_text(app)}.",
+        f"Можно добавить ещё {max(0, draft_attachments_limit() - count)} файлов.",
         "",
-        f"Уже прикреплено: <b>{n}</b>.",
+        "Пришлите задание, методичку или требования к оформлению.",
     ]
-    if n:
-        for i, att in enumerate(app.draft_attachments, start=1):
-            lines.append(f"{i}. {escape_html(att.get('name', 'файл'))}")
-    if n >= limit and not footnote:
-        lines.extend(["", f"<i>{EXTRA_FILES_ROUTE}</i>"])
-    lines.extend(
-        [
-            "",
-            "«Готово» — к проверке заявки." if app.detailed_form else "«Готово» — к проверке заявки · «Пропустить» — без файлов.",
-        ]
-    )
+    if app.detailed_form and count < required_attachments(app):
+        lines.append(
+            f"Для этой работы нужно минимум {required_attachments(app)} файлов."
+        )
     if footnote:
-        lines.extend(["", footnote])
+        lines += ["", footnote]
     return "\n".join(lines)
 
 
 def attachments_kb(app: ApplicationDraft | None = None) -> "InlineKeyboardMarkup":
-    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    from aiogram.types import InlineKeyboardMarkup
+    from bot.draft_wizard import button, navigation
 
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text="✓ Готово", callback_data="app:att:done"),
-                *([] if app and app.detailed_form else [InlineKeyboardButton(text="Пропустить", callback_data="app:att:skip")]),
-            ],
-            [InlineKeyboardButton(text="Отмена", callback_data="app:cancel")],
-        ]
+    rows = [[button("Продолжить", "app:att:done")]]
+    if not app or not app.detailed_form:
+        rows[0].append(button("Пропустить", "app:att:skip"))
+    if app and app.draft_attachments:
+        rows.append([button("Изменить вложения", "draft:files")])
+    rows.append(
+        navigation(app, "attachments")
+        if app
+        else [button("Отменить заявку", "app:cancel")]
     )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def try_add_draft_attachment(
@@ -188,4 +194,3 @@ async def commit_and_forward_draft_files(bot: Bot, app: ApplicationDraft) -> Non
             content_kind=kind,
         )
     await flush_manager_events(bot, application_id=app.id)
-
