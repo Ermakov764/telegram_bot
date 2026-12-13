@@ -9,6 +9,7 @@ import bot.storage as storage
 import bot.customer_disputes as disputes
 import bot.webapp_api as api
 import bot.manager_chat as manager_chat
+from bot.manager_panel_work import dispute_resolve
 from bot.webapp_auth import WebAppUser
 from fastapi import HTTPException
 
@@ -32,7 +33,9 @@ async def main():
         try: await api.resolve_customer_dispute('order','d',api.DisputeResolveIn(decision='Решение'),WebAppUser(4,None))
         except HTTPException as e: assert e.status_code==403
         else: raise AssertionError('unauthorized')
-        assert disputes.resolve_dispute(order,d,2,'Исправляем работу')
+        await dispute_resolve(st, storage.ApplicationDraft(id='app', customer_telegram_id=1), WebAppUser(2, None), {'disputeId': 'd', 'decision': 'Исправляем работу'})
+        assert d['decision'] == 'Исправляем работу'
+        assert d['status'] == 'resolved'
         assert datetime.fromisoformat(order.review_deadline_at)>now
         assert not disputes.resolve_dispute(order,d,2,'Повтор')
         order.status='payout_pending'; order.disputes.append({'status':'open'})

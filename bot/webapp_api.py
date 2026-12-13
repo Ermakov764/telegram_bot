@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from bot import manager_order_service as order_service
 from bot.config import settings
 from bot.webapp_auth import init_data_from_request as _init_data_from_request
 from bot.webapp_dependencies import get_customer_webapp_user, get_webapp_user
@@ -126,8 +127,6 @@ def _idempotency_identity(request: Request) -> str:
     ``Idempotency-Key``.  We therefore hash every accepted auth source instead
     of using only one preferred header.
     """
-    from bot.config import settings
-
     parts: list[str] = []
     authorization = (request.headers.get("Authorization") or "").strip()
     if authorization:
@@ -1175,10 +1174,7 @@ async def get_order(
 
 @app.post("/api/manager/orders/{order_id}/reassign")
 async def reassign_order(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    order = _resolve_order(order_id)
-    if not order: raise HTTPException(404, "Заказ не найден")
-    allowed, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
-    if not allowed: raise HTTPException(403, tip)
+    order = order_service.actionable_order(store, order_id, user.telegram_id)
     updated, error = store.reassign_executor(order.id, user.telegram_id)
     if not updated: raise HTTPException(409, error or "Переназначение недоступно")
     from bot.executor_offers import notify_pending_offers
@@ -1195,18 +1191,7 @@ async def reassign_order(order_id: str, user: WebAppUser = Depends(get_webapp_us
 
 @app.post("/api/manager/orders/{order_id}/resume-executor")
 async def resume_order_executor(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    order = _resolve_order(order_id)
-    if not order: raise HTTPException(404, "Заказ не найден")
-    allowed, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
-    if not allowed: raise HTTPException(403, tip)
-    updated, error = store.resume_executor(order.id, user.telegram_id)
-    if not updated: raise HTTPException(409, error or "Действие недоступно")
-    try:
-        from bot.executor_difficulty import notify_difficulties
-        await _with_bot(notify_difficulties)
-    except Exception:
-        pass
-    return {"ok": True}
+    return await order_service.resume_order_executor(store, order_id, user.telegram_id)
 
 
 class DisputeResolveIn(BaseModel):
@@ -1215,10 +1200,7 @@ class DisputeResolveIn(BaseModel):
 
 @app.post("/api/manager/orders/{order_id}/disputes/{dispute_id}/resolve")
 async def resolve_customer_dispute(order_id: str, dispute_id: str, body: DisputeResolveIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    order = _resolve_order(order_id)
-    if not order: raise HTTPException(404, "Заказ не найден")
-    allowed, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
-    if not allowed: raise HTTPException(403, tip)
+    order = order_service.actionable_order(store, order_id, user.telegram_id)
     dispute = next((d for d in order.disputes if d.get("id") == dispute_id), None)
     if not dispute or dispute.get("status") != "open": raise HTTPException(409, "Спор уже закрыт или не найден")
     decision = body.decision.strip()
@@ -1234,15 +1216,7 @@ async def resolve_customer_dispute(order_id: str, dispute_id: str, body: Dispute
 
 @app.post("/api/manager/orders/{order_id}/executor-acceptance/seen")
 async def acknowledge_executor_acceptance(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    order = _resolve_order(order_id)
-    if not order:
-        raise HTTPException(404, "Заказ не найден")
-    allowed, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
-    if not allowed:
-        raise HTTPException(403, tip)
-    order.executor_acceptance_seen = True
-    store.save()
-    return {"ok": True}
+    return await order_service.acknowledge_executor_acceptance(store, order_id, user.telegram_id)
 
 
 class OrderAdvanceIn(BaseModel):
@@ -1284,12 +1258,7 @@ async def post_order_advance(
     body: OrderAdvanceIn,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    order = _resolve_order(order_id)
-    if not order:
-        raise HTTPException(404, "Заказ не найден")
-    ok_act, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
-    if not ok_act:
-        raise HTTPException(403, tip)
+    order = order_service.actionable_order(store, order_id, user.telegram_id)
     if order.executor_telegram_id and body.action.strip() == "submit_review":
         raise HTTPException(409, "Исполнитель должен передать работу через бота")
     if store.submissions_for_order(order.id) and body.action.strip() == "accept_quality":
@@ -1315,12 +1284,7 @@ async def post_order_complete(
     order_id: str,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    order = _resolve_order(order_id)
-    if not order:
-        raise HTTPException(404, "Заказ не найден")
-    ok_act, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
-    if not ok_act:
-        raise HTTPException(403, tip)
+    order = order_service.actionable_order(store, order_id, user.telegram_id)
 
     async def run(bot: Bot) -> dict:
         ok, err = await action_complete_order(bot, order, manager_id=user.telegram_id)
@@ -1336,12 +1300,7 @@ async def post_order_refuse(
     order_id: str,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    order = _resolve_order(order_id)
-    if not order:
-        raise HTTPException(404, "Заказ не найден")
-    ok_act, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
-    if not ok_act:
-        raise HTTPException(403, tip)
+    order = order_service.actionable_order(store, order_id, user.telegram_id)
 
     async def run(bot: Bot) -> dict:
         ok, err = await action_refuse_order(bot, order, manager_id=user.telegram_id)
@@ -1375,12 +1334,7 @@ async def get_order_messages(
 
 
 def _executor_chat_order(order_id: str, user: WebAppUser, *, sending: bool = False):
-    order = _resolve_order(order_id)
-    if not order:
-        raise HTTPException(404, "Заказ не найден")
-    ok, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
-    if not ok:
-        raise HTTPException(403, tip)
+    order = order_service.actionable_order(store, order_id, user.telegram_id)
     if not order.executor_telegram_id:
         raise HTTPException(409, "Чат доступен после принятия заказа исполнителем")
     if sending and order.status in store._TERMINAL_ORDER_STATUSES:
@@ -1399,39 +1353,7 @@ class WorkReviewIn(BaseModel):
 
 @app.put("/api/manager/orders/{order_id}/deadline")
 async def set_order_deadline(order_id: str, body: OrderDeadlineIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    order = _resolve_order(order_id)
-    if not order:
-        raise HTTPException(404, "Заказ не найден")
-    ok, tip = store.manager_may_act_on_order(order.id, user.telegram_id)
-    if not ok:
-        raise HTTPException(403, tip)
-    if order.status in store._TERMINAL_ORDER_STATUSES:
-        raise HTTPException(409, "Заказ закрыт")
-    value = None
-    if body.deadline_at:
-        try:
-            parsed = datetime.fromisoformat(body.deadline_at.replace("Z", "+00:00"))
-            if parsed.tzinfo is None:
-                raise ValueError("timezone required")
-            value = parsed.astimezone(timezone.utc).isoformat()
-        except ValueError:
-            raise HTTPException(400, "Укажите дату и время с часовым поясом")
-    order.deadline_at = value
-    order.reminder_flags.pop("deadline_soon", None)
-    order.reminder_flags.pop("deadline_overdue", None)
-    store.save()
-    notified = False
-    if order.executor_telegram_id:
-        from zoneinfo import ZoneInfo
-        label = datetime.fromisoformat(value).astimezone(ZoneInfo("Europe/Moscow")).strftime("%d.%m.%Y %H:%M МСК") if value else "не установлен"
-        try:
-            async def notify(bot: Bot):
-                await bot.send_message(order.executor_telegram_id, f"📅 Срок заказа <code>{order.id[:8]}</code>: {label}.")
-            await _with_bot(notify)
-            notified = True
-        except Exception:
-            pass
-    return {"deadline_at": value, "executor_notified": notified}
+    return await order_service.set_order_deadline(store, order_id, user.telegram_id, body.deadline_at)
 
 
 @app.get("/api/manager/orders/{order_id}/work-submissions")

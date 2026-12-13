@@ -1,6 +1,5 @@
 """File review, delivery and settlements for the manager workspace."""
-from uuid import uuid4
-
+from bot import manager_order_service as order_service
 from bot import manager_panel as panel
 from bot.manager_panel_commands import integer, order_for, require, text_value
 from bot.storage import utc_now_iso
@@ -145,15 +144,6 @@ async def refund_confirm(st, app, user, payload):
     st.save()
 
 
-COMMANDS = {
-    "result.review": result_review,
-    "result.deliver": result_deliver,
-    "payout.confirm": payout_confirm,
-    "order.cancel": cancel_order,
-    "refund.confirm": refund_confirm,
-}
-
-
 async def dispute_resolve(st, app, user, payload):
     from bot.customer_disputes import resolve_dispute
     order = order_for(st, app)
@@ -161,7 +151,7 @@ async def dispute_resolve(st, app, user, payload):
     require(dispute is not None, "Спор уже закрыт или не найден", 409)
     decision = text_value(payload, "decision", "решение по спору", limit=2000)
     require(len(decision) >= 5, "Опишите решение подробнее")
-    require(resolve_dispute(order, dispute, user.telegram_id), "Спор уже закрыт", 409)
+    require(resolve_dispute(order, dispute, user.telegram_id, decision), "Спор уже закрыт", 409)
 
 
 async def cancellation_decline(st, app, user, payload):
@@ -171,15 +161,8 @@ async def cancellation_decline(st, app, user, payload):
     require(updated, error or "Запрос уже обработан", 409)
 
 
-COMMANDS.update({
-    "dispute.resolve": dispute_resolve,
-    "cancellation.decline": cancellation_decline,
-})
-
-
 async def order_deadline(st, app, user, payload):
     from bot.manager_panel_commands import date_value
-    from bot.webapp_api import OrderDeadlineIn, set_order_deadline
     order = order_for(st, app)
     value = date_value(payload.get("deadline"), "срок исполнителя")
     if app.payment_stages:
@@ -188,16 +171,15 @@ async def order_deadline(st, app, user, payload):
     else:
         customer_due = app.customer_deadline_at
     require(not customer_due or value <= customer_due, "Срок исполнителя не может быть позже срока заказчика")
-    await set_order_deadline(order.id, OrderDeadlineIn(deadline_at=value), user)
+    await order_service.set_order_deadline(st, order.id, user.telegram_id, value)
     if app.payment_stages:
         app.payment_stages[app.current_stage]["executor_deadline"] = value
         st.save()
 
 
 async def order_resume(st, app, user, payload):
-    from bot.webapp_api import resume_order_executor
     order = order_for(st, app)
-    await resume_order_executor(order.id, user)
+    await order_service.resume_order_executor(st, order.id, user.telegram_id)
 
 
 async def offers_resend(st, app, user, payload):
@@ -213,14 +195,20 @@ async def offers_resend(st, app, user, payload):
 
 
 async def acceptance_seen(st, app, user, payload):
-    from bot.webapp_api import acknowledge_executor_acceptance
     order = order_for(st, app)
-    await acknowledge_executor_acceptance(order.id, user)
+    await order_service.acknowledge_executor_acceptance(st, order.id, user.telegram_id)
 
 
-COMMANDS.update({
+COMMANDS = {
+    "result.review": result_review,
+    "result.deliver": result_deliver,
+    "payout.confirm": payout_confirm,
+    "order.cancel": cancel_order,
+    "refund.confirm": refund_confirm,
+    "dispute.resolve": dispute_resolve,
+    "cancellation.decline": cancellation_decline,
     "order.deadline": order_deadline,
     "order.resume": order_resume,
     "offers.resend": offers_resend,
     "acceptance.seen": acceptance_seen,
-})
+}

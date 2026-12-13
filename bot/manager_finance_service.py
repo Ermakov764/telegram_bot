@@ -5,7 +5,7 @@ from fastapi import HTTPException
 
 from bot import manager_panel as panel
 from bot.manager_delivery_service import manifest_record_file, validate_delivery_catalog_ids
-from bot.manager_panel_commands import order_for, require
+from bot.manager_panel_commands import require
 from bot.payment_verify_contract import validate_manager_payment_confirm
 from bot.storage import utc_now_iso
 
