@@ -29,6 +29,7 @@ from bot.config import settings
 from bot.webapp_auth import init_data_from_request as _init_data_from_request
 from bot.webapp_dependencies import get_customer_webapp_user, get_webapp_user
 from bot.webapp_files import content_disposition_filename as _content_disposition_filename
+from bot.file_http import browser_download_page as _browser_download_html
 from bot.manager_chat import (
     deliver_attachment_to_customer,
     deliver_attachments_batch,
@@ -296,96 +297,6 @@ def _user_for_file_download(request: Request, app_id: str, file_id: str) -> WebA
     )
 
 
-
-
-def _browser_download_html(content_path: str, default_name: str) -> str:
-    url_js = json.dumps(content_path, ensure_ascii=False)
-    name_js = json.dumps(default_name, ensure_ascii=False)
-    return f"""<!DOCTYPE html>
-<html lang="ru">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Скачивание</title>
-<style>
-html {{ background: #1a1d29; }}
-body {{ font-family: system-ui, sans-serif; background: #1a1d29; color: #e8e8ef; margin: 2rem; min-height: 100vh; }}
-p {{ max-width: 28rem; line-height: 1.5; }}
-</style>
-</head>
-<body>
-<p id="status">Скачивание файла…</p>
-<script>
-(function () {{
-  const url = {url_js};
-  const defaultName = {name_js};
-  const extra = {{ "ngrok-skip-browser-warning": "1" }};
-  fetch(url, {{ headers: extra, credentials: "same-origin" }})
-  .then(async (res) => {{
-    const ct = (res.headers.get("content-type") || "").toLowerCase();
-    if (!res.ok || ct.includes("application/json")) {{
-      const txt = await res.text().catch(() => "");
-      try {{
-        const data = JSON.parse(txt);
-        if (data && data.detail) throw new Error(data.detail);
-      }} catch (err) {{
-        if (err && err.message && err.message !== "[object Object]")
-          throw err;
-      }}
-      throw new Error(
-        txt.slice(0, 240) || "Файл не получен (закройте панель и нажмите «Скачать» снова)"
-      );
-    }}
-      const cd = res.headers.get("Content-Disposition") || "";
-      let fn = defaultName;
-      const star = cd.match(/filename\\*=UTF-8''([^;]+)/i);
-      const plain = cd.match(/filename="([^"]+)"/i);
-      if (star) fn = decodeURIComponent(star[1]);
-      else if (plain) fn = plain[1];
-      const blob = await res.blob();
-      if (blob.size < 48) throw new Error("Пустой или слишком короткий ответ");
-      if (blob.size < 4096) {{
-        const head = (await blob.slice(0, 96).text()).trim();
-        if (head.startsWith("{{")) {{
-          try {{
-            const data = JSON.parse(head);
-            throw new Error(data.detail || "Вместо файла пришла ошибка сервера");
-          }} catch (parseErr) {{
-            if (parseErr && parseErr.message) throw parseErr;
-          }}
-        }}
-      }}
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = fn || defaultName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => {{
-        URL.revokeObjectURL(a.href);
-        try {{
-          window.close();
-        }} catch (_) {{
-          /* ignore */
-        }}
-        setTimeout(() => {{
-          const el = document.getElementById("status");
-          if (!el) return;
-          if (typeof window.closed !== "boolean" || !window.closed) {{
-            el.textContent =
-              "Готово — файл в «Загрузках». Можно закрыть вкладку.";
-          }}
-        }}, 450);
-      }}, 900);
-    }})
-    .catch((e) => {{
-      document.getElementById("status").textContent =
-        "Не удалось скачать: " + (e && e.message ? e.message : e);
-    }});
-}})();
-</script>
-</body>
-</html>"""
 
 
 class SendMessageIn(BaseModel):

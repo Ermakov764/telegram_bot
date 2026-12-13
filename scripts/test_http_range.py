@@ -22,7 +22,7 @@ from app.http_range import parse_byte_range as ufs_parse  # noqa: E402
 from app.storage import s3 as ufs_s3  # noqa: E402
 from bot.http_range import RangeHeaderError as BotRangeHeaderError  # noqa: E402
 from bot.http_range import parse_byte_range as bot_parse  # noqa: E402
-from bot.manager_panel_api import _file_range_response  # noqa: E402
+from bot.file_http import browser_download_page, file_range_response  # noqa: E402
 
 
 def _request(range_header: str | None = None) -> Request:
@@ -77,23 +77,27 @@ def test_parsers() -> None:
 
 def test_manager_proxy_suffix() -> None:
     raw = b"0123456789"
-    response = _file_range_response(raw, "text/plain", "a.txt", _request("bytes=-4"))
+    response = file_range_response(raw, "text/plain", "a.txt", _request("bytes=-4"))
     assert response.status_code == 206
     assert response.body == b"6789"
     assert response.headers["content-range"] == "bytes 6-9/10"
     assert response.headers["content-length"] == "4"
 
-    whole_tail = _file_range_response(raw, "text/plain", "a.txt", _request("bytes=-50"))
+    whole_tail = file_range_response(raw, "text/plain", "a.txt", _request("bytes=-50"))
     assert whole_tail.body == raw
     assert whole_tail.headers["content-range"] == "bytes 0-9/10"
 
     try:
-        _file_range_response(raw, "text/plain", "a.txt", _request("bytes=99-"))
+        file_range_response(raw, "text/plain", "a.txt", _request("bytes=99-"))
     except Exception as exc:  # FastAPI HTTPException
         assert getattr(exc, "status_code", None) == 416
         assert _header(exc.headers, "content-range") == "bytes */10"
     else:
         raise AssertionError("unsatisfiable range was accepted")
+
+    page = browser_download_page("/api/file?download=1", "a.txt")
+    assert "fetch(url" in page and "a.txt" in page
+    assert "ngrok-skip-browser-warning" in page
 
 
 class _FakeBody:

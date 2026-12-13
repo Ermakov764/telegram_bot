@@ -14,8 +14,8 @@ from pydantic import BaseModel, Field
 
 from bot import manager_panel as panel
 from bot import manager_panel_list
+from bot.file_http import file_range_response
 from bot.file_preview import PreviewUnsupported, build_preview, preview_capabilities
-from bot.http_range import RangeHeaderError, parse_byte_range
 from bot.manager_panel_commands import store_quote_draft
 from bot.config import settings
 from bot.app_locks import application_lock
@@ -459,40 +459,8 @@ def _file_range_response(
     *,
     inline: bool = False,
 ) -> Response:
-    from bot.webapp_files import content_disposition_filename as _content_disposition_filename
-
-    size = len(raw)
-    headers = {
-        "Content-Disposition": _content_disposition_filename(name, inline=inline),
-        "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "no-store",
-        "Accept-Ranges": "bytes",
-    }
-    range_header = (request.headers.get("range") or "").strip()
-    if not range_header:
-        return Response(raw, media_type=mime, headers=headers)
-    try:
-        byte_range = parse_byte_range(range_header, size)
-    except RangeHeaderError as exc:
-        raise HTTPException(
-            416,
-            "Некорректный Range",
-            headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"},
-        ) from exc
-    if byte_range is None:
-        raise HTTPException(
-            416,
-            "Range not satisfiable",
-            headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"},
-        )
-    headers["Content-Range"] = f"bytes {byte_range.start}-{byte_range.end}/{size}"
-    headers["Content-Length"] = str(byte_range.length)
-    return Response(
-        raw[byte_range.start : byte_range.end + 1],
-        status_code=206,
-        media_type=mime,
-        headers=headers,
-    )
+    """Backward-compatible name for the shared file response adapter."""
+    return file_range_response(raw, mime, name, request, inline=inline)
 
 
 @router.get("/files/{file_id}/download")
