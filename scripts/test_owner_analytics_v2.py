@@ -284,7 +284,8 @@ def _event_storage_checks(st, directory: Path) -> None:
         "_version": 2,
     }
     result = apply_retention(st, force=True)
-    assert result["deleted_raw_events"] >= 1, result
+    assert result["deleted_raw_events"] == 0, result
+    assert result["deletion_deferred"] == "historical_reports_require_event_facts"
     with crm_db.session() as db:
         raw_after = db.scalar(crm_db.select(crm_db.func.count()).select_from(
             crm_db.OwnerAnalyticsEventRow
@@ -292,9 +293,9 @@ def _event_storage_checks(st, directory: Path) -> None:
         aggregates = db.scalar(crm_db.select(crm_db.func.count()).select_from(
             crm_db.OwnerAnalyticsDailyRow
         ))
-    assert raw_after == 1, raw_after
+    assert raw_after == 2, raw_after
     assert aggregates and aggregates >= 1, aggregates
-    assert not load_events_for_period(
+    assert load_events_for_period(
         datetime.now(timezone.utc) - timedelta(days=450),
         datetime.now(timezone.utc) - timedelta(days=300),
     )

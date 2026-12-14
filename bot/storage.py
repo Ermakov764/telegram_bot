@@ -221,7 +221,9 @@ class MemoryStore:
                 self._migrate_loaded_state()
                 return
         except Exception:
-            pass
+            from bot.config import settings
+            if settings.crm_store_primary:
+                raise
         if not DATA_FILE.exists():
             self._hydrate_owner_events()
             return
@@ -248,12 +250,9 @@ class MemoryStore:
 
     def _hydrate_owner_events(self) -> None:
         """Raw analytics events live in PostgreSQL; JSON is only a fallback cache."""
-        try:
-            from bot.owner_events import hydrate_events
+        from bot.owner_events import hydrate_events
 
-            hydrate_events(self)
-        except Exception:
-            pass
+        hydrate_events(self)
 
     def _migrate_public_ids(self) -> None:
         from bot.identifiers import assign_order_number, ensure_application_identity
@@ -489,23 +488,20 @@ class MemoryStore:
 
 
     def save(self) -> None:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
         payload = {
             **self._payload_core(),
             **self._payload_executor_owner(),
             **self._payload_audit(),
         }
+        from bot.crm_entities import sync_payload as sync_normalized
+        from bot.crm_store import sync_payload
+
+        sync_payload(payload)
+        sync_normalized(payload)
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
         tmp = DATA_FILE.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, DATA_FILE)
-        try:
-            from bot.crm_entities import sync_payload as sync_normalized
-            from bot.crm_store import sync_payload
-
-            sync_payload(payload)
-            sync_normalized(payload)
-        except Exception:
-            pass
 
     def get_role(self, user_id: int) -> str | None:
         return self.roles.get(user_id)
@@ -803,17 +799,14 @@ class MemoryStore:
             reason="Заявка отправлена менеджеру",
             source="bot",
         )
-        try:
-            from bot.owner_events import capture_source_snapshot, record_domain_event
+        from bot.owner_events import capture_source_snapshot, record_domain_event
 
-            capture_source_snapshot(self, app)
-            record_domain_event(
-                self, event_name="application_submitted", request_key=app.id,
-                occurred_at=utc_now_iso(), actor_role="customer",
-                external_id=f"submit:{app.id}",
-            )
-        except Exception:
-            pass
+        capture_source_snapshot(self, app)
+        record_domain_event(
+            self, event_name="application_submitted", request_key=app.id,
+            occurred_at=utc_now_iso(), actor_role="customer",
+            external_id=f"submit:{app.id}",
+        )
         self._create_work_task(
             "quote",
             "application",
@@ -1315,36 +1308,33 @@ class MemoryStore:
 
         self.complete_tasks(app.id, task_types={"payment_verify"}, save=False)
         app.first_paid_at = app.first_paid_at or utc_now_iso()
-        try:
-            stage = (
-                (app.payment_stages or [{}])[app.current_stage]
-                if app.payment_stages
-                else {}
-            )
-            order = self.order_for_application(app.id)
-            record_domain_event(
-                self,
-                event_name="payment_confirmed",
-                request_key=app.id,
-                order_id=order.id if order else None,
-                stage_id=str(app.current_stage),
-                occurred_at=app.first_paid_at,
-                amount_kopecks=int(
-                    round(
-                        float(
-                            stage.get("confirmed_amount_rub")
-                            or stage.get("amount_rub")
-                            or app.price_rub
-                            or 0
-                        )
-                        * 100
+        stage = (
+            (app.payment_stages or [{}])[app.current_stage]
+            if app.payment_stages
+            else {}
+        )
+        order = self.order_for_application(app.id)
+        record_domain_event(
+            self,
+            event_name="payment_confirmed",
+            request_key=app.id,
+            order_id=order.id if order else None,
+            stage_id=str(app.current_stage),
+            occurred_at=app.first_paid_at,
+            amount_kopecks=int(
+                round(
+                    float(
+                        stage.get("confirmed_amount_rub")
+                        or stage.get("amount_rub")
+                        or app.price_rub
+                        or 0
                     )
-                ),
-                actor_role=actor_role,
-                external_id=f"payment:{app.id}:{app.current_stage}",
-            )
-        except Exception:
-            pass
+                    * 100
+                )
+            ),
+            actor_role=actor_role,
+            external_id=f"payment:{app.id}:{app.current_stage}",
+        )
         old_status = app.status
         app.status = "in_progress"
         if old_status != app.status:

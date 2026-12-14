@@ -149,7 +149,7 @@ def _db_ready() -> bool:
         return True
     except Exception:
         log.exception("Owner analytics PostgreSQL is unavailable")
-        return False
+        raise
 
 
 def persist_event(row: dict[str, Any]) -> bool:
@@ -176,7 +176,7 @@ def persist_event(row: dict[str, Any]) -> bool:
         return True
     except Exception:
         log.exception("Owner analytics event persistence failed")
-        return False
+        raise
 
 
 def load_events_for_period(start, end, *, limit: int | None = None) -> list[dict[str, Any]]:
@@ -250,10 +250,10 @@ def events_for_period(st, start, end) -> list[dict[str, Any]]:
 
 
 def _append_event(st, row: dict[str, Any]) -> None:
+    persisted = persist_event(row)
     st.owner_events.append(row)
-    if len(st.owner_events) > 20000:
+    if persisted and len(st.owner_events) > 20000:
         del st.owner_events[: len(st.owner_events) - 20000]
-    persist_event(row)
 
 
 def hydrate_events(st) -> None:
@@ -261,13 +261,8 @@ def hydrate_events(st) -> None:
     if not _db_ready():
         return
     try:
-        with crm_db.session() as db:
-            existing = db.scalar(
-                crm_db.select(crm_db.func.count()).select_from(crm_db.OwnerAnalyticsEventRow)
-            ) or 0
-        if not existing:
-            for row in list(getattr(st, "owner_events", []) or [])[-20000:]:
-                persist_event(row)
+        for row in list(getattr(st, "owner_events", []) or []):
+            persist_event(row)
         retention_days = int(settings_document(st).get("telemetry_retention_days") or 180)
         since = now_utc() - timedelta(days=retention_days)
         persisted = load_events_for_period(since, now_utc() + timedelta(minutes=5), limit=50000)
@@ -278,6 +273,7 @@ def hydrate_events(st) -> None:
         apply_retention(st, force=True)
     except Exception:
         log.exception("Owner analytics cache hydration failed")
+        raise
 
 
 def rebuild_daily_aggregates() -> int:
@@ -321,47 +317,29 @@ def rebuild_daily_aggregates() -> int:
         return len(rows)
     except Exception:
         log.exception("Owner analytics daily aggregation failed")
-        return 0
+        raise
 
 
 def apply_retention(st, *, force: bool = False) -> dict[str, Any]:
-    """Aggregate, then delete raw events older than the configured retention."""
+    """Refresh rollups while preserving the facts required by cohort reports.
+
+    Daily counts cannot reconstruct funnels, distinct visitors across days or
+    attribution. Raw deletion stays disabled until those readers have a durable
+    replacement. An aggregation failure must leave both SQL and cache intact.
+    """
     global _last_retention_check
     now_monotonic = time.monotonic()
     if not force and now_monotonic - _last_retention_check < _RETENTION_INTERVAL_SECONDS:
         return {"skipped": True}
+    aggregates = rebuild_daily_aggregates()
     _last_retention_check = now_monotonic
     policy = settings_document(st)
-    raw_days = int(policy.get("telemetry_retention_days") or 180)
-    aggregate_days = int(policy.get("analytics_aggregate_retention_days") or 3650)
-    cutoff = now_utc() - timedelta(days=raw_days)
-    aggregate_cutoff_day = (now_utc() - timedelta(days=aggregate_days)).date().isoformat()
-    aggregates = rebuild_daily_aggregates() if _db_ready() else 0
-    deleted = 0
-    try:
-        if _db_ready():
-            with crm_db.session() as db:
-                result = db.execute(
-                    crm_db.delete(crm_db.OwnerAnalyticsEventRow)
-                    .where(crm_db.OwnerAnalyticsEventRow.occurred_at < cutoff.isoformat())
-                )
-                deleted = int(result.rowcount or 0)
-                db.execute(
-                    crm_db.delete(crm_db.OwnerAnalyticsDailyRow)
-                    .where(crm_db.OwnerAnalyticsDailyRow.day < aggregate_cutoff_day)
-                )
-                db.commit()
-    except Exception:
-        log.exception("Owner analytics raw retention failed")
-    kept = [
-        row for row in getattr(st, "owner_events", []) or []
-        if (parsed := parse_dt(row.get("occurred_at"))) and parsed >= cutoff
-    ]
-    st.owner_events = kept[-20000:]
     return {
-        "aggregate_rows": aggregates, "deleted_raw_events": deleted,
-        "raw_retention_days": raw_days, "aggregate_retention_days": aggregate_days,
-        "cutoff": cutoff.isoformat(),
+        "aggregate_rows": aggregates,
+        "deleted_raw_events": 0,
+        "raw_retention_days": int(policy.get("telemetry_retention_days") or 180),
+        "aggregate_retention_days": int(policy.get("analytics_aggregate_retention_days") or 3650),
+        "deletion_deferred": "historical_reports_require_event_facts",
     }
 
 

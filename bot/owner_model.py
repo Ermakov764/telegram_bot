@@ -7,7 +7,6 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from bot import storage
 
 
 OWNER_SETTINGS_DEFAULTS: dict[str, Any] = {
@@ -92,6 +91,8 @@ def period(
     timezone_name: str | None = None,
 ) -> tuple[datetime, datetime, str]:
     """Calendar period [from, to_exclusive) in the owner's timezone."""
+    from bot import storage
+
     settings = settings_document(storage.store)
     tz_name = (timezone_name or settings["timezone"] or "Europe/Moscow").strip()
     try:
