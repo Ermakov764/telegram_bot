@@ -289,62 +289,9 @@ def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str | None 
         existing = db.get(FileVersion, session.completed_version_id)
         if existing:
             return existing
-    q_bucket = settings.s3_bucket_quarantine
-    q_key = session.storage_key
+    mime, engine = _inspect_upload(db, session)
     size_bytes = session.expected_bytes
-    if size_bytes <= settings.max_scan_inline_bytes:
-        inspect = s3.get_bytes(q_bucket, q_key)
-    else:
-        inspect = s3.read_prefix(q_bucket, q_key, 65536)
-    mime = detect_mime(session.display_name, inspect)
-    from app.security.password import is_encrypted_office, is_password_protected_zip
-
-    if is_password_protected_zip(inspect) or is_encrypted_office(inspect):
-        session.state = "blocked"
-        db.add(session)
-        release_scope_quota(db, session.scope_id, session.expected_bytes)
-        raise UfsError("PASSWORD_PROTECTED", "Документ защищён паролем", status=415)
-    if is_blocked_mime(mime, name=session.display_name):
-        session.state = "blocked"
-        db.add(session)
-        release_scope_quota(db, session.scope_id, session.expected_bytes)
-        raise UfsError("UNSUPPORTED_FORMAT", "Тип файла запрещён политикой", status=415)
-    scan_status, engine = scan_stream(s3.iter_chunks(q_bucket, q_key))
-    if scan_status == "blocked":
-        session.state = "blocked"
-        db.add(session)
-        release_scope_quota(db, session.scope_id, session.expected_bytes)
-        raise UfsError("SCAN_BLOCKED", "Файл заблокирован проверкой безопасности", status=403)
-    if scan_status == "scan_unavailable":
-        session.state = "scan_error"
-        db.add(session)
-        db.flush()
-        raise UfsError("SCAN_UNAVAILABLE", "Проверка безопасности недоступна", status=503, retryable=True)
-    blob = db.scalars(
-        select(FileBlob).where(
-            FileBlob.scope_id == session.scope_id,
-            FileBlob.sha256 == digest,
-            FileBlob.size_bytes == size_bytes,
-            FileBlob.scan_status == "clean",
-        )
-    ).first()
-    dst_key = f"originals/{session.scope_id}/{digest}"
-    if not blob:
-        s3.move_object(settings.s3_bucket_quarantine, session.storage_key, settings.s3_bucket_originals, dst_key)
-        blob = FileBlob(
-            scope_id=session.scope_id,
-            sha256=digest,
-            size_bytes=size_bytes,
-            storage_key=dst_key,
-            bucket=settings.s3_bucket_originals,
-            scan_status="clean",
-            scan_engine_version=engine,
-            scanned_at=_utcnow(),
-        )
-        db.add(blob)
-        db.flush()
-    else:
-        s3.delete_object(settings.s3_bucket_quarantine, session.storage_key)
+    blob = _promote_clean_blob(db, session, digest, size_bytes, engine)
     if session.target_file_id:
         file_row = db.scalars(
             select(FileRow).where(FileRow.id == session.target_file_id).with_for_update()
@@ -395,3 +342,69 @@ def complete_upload(db: Session, session_id: uuid.UUID, *, actor_id: str | None 
         data={"version_id": str(version.id), "file_id": str(file_row.id)},
     )
     return version
+
+
+
+def _inspect_upload(db: Session, session: UploadSession):
+    q_bucket = settings.s3_bucket_quarantine
+    q_key = session.storage_key
+    size_bytes = session.expected_bytes
+    if size_bytes <= settings.max_scan_inline_bytes:
+        inspect = s3.get_bytes(q_bucket, q_key)
+    else:
+        inspect = s3.read_prefix(q_bucket, q_key, 65536)
+    mime = detect_mime(session.display_name, inspect)
+    from app.security.password import is_encrypted_office, is_password_protected_zip
+
+    if is_password_protected_zip(inspect) or is_encrypted_office(inspect):
+        session.state = "blocked"
+        db.add(session)
+        release_scope_quota(db, session.scope_id, session.expected_bytes)
+        raise UfsError("PASSWORD_PROTECTED", "Документ защищён паролем", status=415)
+    if is_blocked_mime(mime, name=session.display_name):
+        session.state = "blocked"
+        db.add(session)
+        release_scope_quota(db, session.scope_id, session.expected_bytes)
+        raise UfsError("UNSUPPORTED_FORMAT", "Тип файла запрещён политикой", status=415)
+    scan_status, engine = scan_stream(s3.iter_chunks(q_bucket, q_key))
+    if scan_status == "blocked":
+        session.state = "blocked"
+        db.add(session)
+        release_scope_quota(db, session.scope_id, session.expected_bytes)
+        raise UfsError("SCAN_BLOCKED", "Файл заблокирован проверкой безопасности", status=403)
+    if scan_status == "scan_unavailable":
+        session.state = "scan_error"
+        db.add(session)
+        db.flush()
+        raise UfsError("SCAN_UNAVAILABLE", "Проверка безопасности недоступна", status=503, retryable=True)
+    return mime, engine
+
+
+
+def _promote_clean_blob(db: Session, session: UploadSession, digest: str, size_bytes: int, engine: str):
+    blob = db.scalars(
+        select(FileBlob).where(
+            FileBlob.scope_id == session.scope_id,
+            FileBlob.sha256 == digest,
+            FileBlob.size_bytes == size_bytes,
+            FileBlob.scan_status == "clean",
+        )
+    ).first()
+    dst_key = f"originals/{session.scope_id}/{digest}"
+    if not blob:
+        s3.move_object(settings.s3_bucket_quarantine, session.storage_key, settings.s3_bucket_originals, dst_key)
+        blob = FileBlob(
+            scope_id=session.scope_id,
+            sha256=digest,
+            size_bytes=size_bytes,
+            storage_key=dst_key,
+            bucket=settings.s3_bucket_originals,
+            scan_status="clean",
+            scan_engine_version=engine,
+            scanned_at=_utcnow(),
+        )
+        db.add(blob)
+        db.flush()
+    else:
+        s3.delete_object(settings.s3_bucket_quarantine, session.storage_key)
+    return blob

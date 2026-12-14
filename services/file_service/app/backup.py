@@ -46,25 +46,9 @@ def pg_restore_rehearsal(*, dry_run: bool = False, full_restore: bool = True) ->
     if meta["password"]:
         env["PGPASSWORD"] = meta["password"]
 
-    dump = subprocess.run(
-        [
-            pg_dump,
-            db_url,
-            "--format=custom",
-            "--no-owner",
-            "--no-acl",
-        ],
-        capture_output=True,
-        timeout=600,
-        env=env,
-    )
-    if dump.returncode != 0 or not dump.stdout:
-        summary["actions"].append("dump_failed")
-        summary["error"] = (dump.stderr or b"").decode("utf-8", errors="replace")[:500]
+    dump = _create_dump(pg_dump, db_url, env, summary)
+    if dump is None:
         return summary
-
-    summary["pg_dump_bytes"] = len(dump.stdout)
-    summary["actions"].append("dump_ok")
 
     with tempfile.TemporaryDirectory() as tmp:
         dump_path = Path(tmp) / "rehearsal.dump"
@@ -107,45 +91,7 @@ def pg_restore_rehearsal(*, dry_run: bool = False, full_restore: bool = True) ->
             else f"postgresql://{meta['user']}@{meta['host']}:{meta['port']}/{temp_db}"
         )
         try:
-            restored = subprocess.run(
-                [
-                    pg_restore,
-                    "--no-owner",
-                    "--no-acl",
-                    "-d",
-                    restore_db_url,
-                    str(dump_path),
-                ],
-                capture_output=True,
-                timeout=600,
-                env=env,
-            )
-            # pg_restore may exit 1 with warnings; verify tables exist
-            verify = subprocess.run(
-                [
-                    psql,
-                    restore_db_url,
-                    "-tAc",
-                    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public'",
-                ],
-                capture_output=True,
-                timeout=60,
-                env=env,
-            )
-            table_count = int((verify.stdout or b"0").decode().strip() or "0")
-            summary["restored_public_tables"] = table_count
-            summary["restore_exit"] = restored.returncode
-            summary["actions"].append("restore_ok" if table_count > 0 else "restore_verify_failed")
-            if table_count > 0:
-                for probe in ("files", "file_versions", "upload_sessions"):
-                    row = subprocess.run(
-                        [psql, restore_db_url, "-tAc", f"SELECT COUNT(*) FROM {probe}"],
-                        capture_output=True,
-                        timeout=30,
-                        env=env,
-                    )
-                    if row.returncode == 0:
-                        summary[f"count_{probe}"] = int((row.stdout or b"0").decode().strip() or "0")
+            _restore_and_verify(pg_restore, psql, restore_db_url, dump_path, env, summary)
         finally:
             subprocess.run(
                 [dropdb, "-h", meta["host"], "-p", meta["port"], "-U", meta["user"], "--if-exists", temp_db],
@@ -156,3 +102,69 @@ def pg_restore_rehearsal(*, dry_run: bool = False, full_restore: bool = True) ->
             summary["actions"].append("temp_db_dropped")
 
     return summary
+
+
+def _restore_and_verify(pg_restore, psql, restore_db_url, dump_path, env, summary):
+    restored = subprocess.run(
+        [
+            pg_restore,
+            "--no-owner",
+            "--no-acl",
+            "-d",
+            restore_db_url,
+            str(dump_path),
+        ],
+        capture_output=True,
+        timeout=600,
+        env=env,
+    )
+    # pg_restore may exit 1 with warnings; verify tables exist
+    verify = subprocess.run(
+        [
+            psql,
+            restore_db_url,
+            "-tAc",
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public'",
+        ],
+        capture_output=True,
+        timeout=60,
+        env=env,
+    )
+    table_count = int((verify.stdout or b"0").decode().strip() or "0")
+    summary["restored_public_tables"] = table_count
+    summary["restore_exit"] = restored.returncode
+    summary["actions"].append("restore_ok" if table_count > 0 else "restore_verify_failed")
+    if table_count > 0:
+        for probe in ("files", "file_versions", "upload_sessions"):
+            row = subprocess.run(
+                [psql, restore_db_url, "-tAc", f"SELECT COUNT(*) FROM {probe}"],
+                capture_output=True,
+                timeout=30,
+                env=env,
+            )
+            if row.returncode == 0:
+                summary[f"count_{probe}"] = int((row.stdout or b"0").decode().strip() or "0")
+
+
+def _create_dump(pg_dump, db_url, env, summary):
+    dump = subprocess.run(
+        [
+            pg_dump,
+            db_url,
+            "--format=custom",
+            "--no-owner",
+            "--no-acl",
+        ],
+        capture_output=True,
+        timeout=600,
+        env=env,
+    )
+    if dump.returncode != 0 or not dump.stdout:
+        summary["actions"].append("dump_failed")
+        summary["error"] = (dump.stderr or b"").decode("utf-8", errors="replace")[:500]
+        return None
+
+    summary["pg_dump_bytes"] = len(dump.stdout)
+    summary["actions"].append("dump_ok")
+
+    return dump

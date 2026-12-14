@@ -16,7 +16,7 @@
     {"id": 12, "name": "Сравнение версий", "markers": ["ufsDiffDialog", "ufsStartDiff"], "paths": ["webapp/manager_v2/ufs_tools.js", "webapp/manager_v2/api.js", "services/file_service/app/domain.py"]},
     {"id": 13, "name": "Проверка материалов", "markers": ["material.update", "dataset.matStatus"], "paths": ["webapp/manager_v2/integration.js", "bot/webapp_api.py"]},
     {"id": 14, "name": "Комплект / manifest ZIP", "markers": ["ufsManifestDialog", "ufsCreateManifest"], "paths": ["webapp/manager_v2/ufs_tools.js", "webapp/manager_v2/api.js", "services/file_service/app/api/routes.py"]},
-    {"id": 15, "name": "Ссылки заказчику", "markers": ["mirror_to_ufs_or_fail"], "paths": ["bot/manager_material_links.py"]},
+    {"id": 15, "name": "Ссылки заказчику", "markers": ["mirror_to_ufs_or_fail"], "paths": ["bot/manager_material_links.py", "bot/material_upload_service.py"]},
     {"id": 16, "name": "Корзина UFS", "markers": ["/trash", "lifecycle"], "paths": ["services/file_service/app/api/routes.py"]},
     {"id": 17, "name": "Admin health", "markers": ["files-admin/health", "admin_metrics"], "paths": ["webapp/manager_v2/ufs_admin.html", "bot/ufs_admin_api.py", "services/file_service/app/domain.py"]},
     {"id": 18, "name": "Admin jobs", "markers": ["files-admin/jobs", "/admin/jobs"], "paths": ["webapp/manager_v2/ufs_admin.html", "services/file_service/app/api/routes.py"]},

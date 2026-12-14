@@ -248,7 +248,10 @@ def unit_tests(ctx: Ctx) -> None:
     mgr_panel = (ROOT / "bot/manager_panel.py").read_text() if (ROOT / "bot/manager_panel.py").is_file() else ""
     record("T53", "anchor" not in (FS / "app/api/routes.py").read_text().lower(), "anchors not in UFS routes", "unit")
     record("T56", "manifest" in bot_api.lower() or "delivery" in bot_api.lower(), "CRM delivery/manifest API", "unit")
-    record("T57", "finalize_payment_report" in bot_api, "backend payment gate", "unit")
+    customer_api = (ROOT / "bot/webapp_customer_api.py").read_text()
+    record("T57", all(check in customer_api for check in (
+        "finalize_payment_report", "has_open_payment_verify", "payment_stage != app.current_stage"
+    )) and "app.include_router(webapp_customer_router)" in bot_api, "backend payment gate", "unit")
     record("T58", "accessible" in mgr_panel, "panel scope accessible()", "unit")
     record("T59", "executor" in manager_src and "can_act" in manager_src, "executor ACL fields", "unit")
     record("T60", "receipt" in (ROOT / "bot/payment_receipt_util.py").read_text(), "receipt util", "unit")
@@ -280,17 +283,15 @@ def gateway_tests(ctx: Ctx) -> None:
         (ROOT / "bot/manager_panel_api.py").read_text()
         + (ROOT / "bot/manager_files_api.py").read_text()
     )
-    links = (ROOT / "bot/manager_material_links.py").read_text()
-    fail_closed = "mirror_to_ufs_or_fail" in mgr and "except FileServiceError:\n                        pass" not in mgr
-    record("T01", fail_closed and "ufs_version_id" in mgr, "UFS-first fail-closed manager upload", "gateway")
     ufs_client = (ROOT / "bot/ufs_client.py").read_text() + (ROOT / "bot/file_service_client.py").read_text()
+    upload_service = (ROOT / "bot/material_upload_service.py").read_text()
+    fail_closed = "mirror_to_ufs_or_fail" in upload_service and "except" not in upload_service
+    record("T01", fail_closed and "store_material_file" in mgr and "ufs_version_id" in upload_service,
+           "UFS-first fail-closed manager upload", "gateway")
     record("T02", "multipart" in ufs_client, "multipart client upload_bytes", "gateway")
-    record(
-        "T03",
-        "mirror_to_ufs_or_fail" in links and "except FileServiceError:\n                        pass" not in links,
-        "customer link UFS-first",
-        "gateway",
-    )
+    customer_link = (ROOT / "bot/manager_material_links.py").read_text()
+    record("T03", fail_closed and "store_material_file" in customer_link,
+           "customer link UFS-first", "gateway")
     record("T64", (ROOT / "bot/ufs_admin_api.py").is_file(), "file_admin route", "gateway")
     record("T65", "internal/v1" in (FS / "app/api/routes.py").read_text(), "admin no browser direct UFS", "gateway")
     record("T98", (ROOT / "scripts/ufs_legacy_import.py").is_file(), "legacy import script", "gateway")

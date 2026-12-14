@@ -283,8 +283,12 @@ def _upload_complete(c, scope: str, name: str, raw: bytes, *, idem: str | None =
 def _wait_preview(c, scope: str, version_id: str, timeout: int = 180) -> bool:
     for _ in range(timeout):
         st = c.get(f"/internal/v1/versions/{version_id}", headers={"X-Scope-Id": scope})
-        if st.status_code == 200 and st.json().get("preview_status") == "ready":
-            return True
+        if st.status_code == 200:
+            status = st.json().get("preview_status")
+            if status == "ready":
+                return True
+            if status in {"error", "unsupported"}:
+                return False
         time.sleep(1)
     return False
 

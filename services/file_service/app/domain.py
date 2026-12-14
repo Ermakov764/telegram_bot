@@ -127,55 +127,7 @@ def run_preview_job(db: Session, job: FileJob) -> None:
     result = process_preview(kind, raw, version.original_name, version.detected_mime)
     version.preview_kind = result.preview_kind
     meta = dict(result.metadata or {})
-    fail_code = _preview_failure(meta, result.artifacts)
-    if fail_code:
-        version.preview_status = "error"
-        db.add(version)
-        db.add(
-            FileDerivative(
-                version_id=version.id,
-                kind="metadata",
-                processor_version=PROCESSOR_VERSION,
-                params_hash="",
-                status="error",
-                metadata_json=meta,
-                error_code=fail_code,
-            )
-        )
-        job.state = "failed"
-        job.last_error = fail_code
-        db.add(job)
-        return
-    if _preview_requires_artifacts(kind, meta) and not result.artifacts:
-        version.preview_status = "error"
-        db.add(version)
-        job.state = "failed"
-        job.last_error = "no_artifacts"
-        db.add(job)
-        return
-    if kind == "office" and not any(a[0] == "office_pdf" for a in result.artifacts):
-        version.preview_status = "error"
-        db.add(version)
-        job.state = "failed"
-        job.last_error = "missing_office_pdf"
-        db.add(job)
-        return
-    if meta.get("unsupported"):
-        version.preview_status = "unsupported"
-        db.add(
-            FileDerivative(
-                version_id=version.id,
-                kind="metadata",
-                processor_version=PROCESSOR_VERSION,
-                params_hash="",
-                status="ready",
-                metadata_json=meta,
-            )
-        )
-        db.add(version)
-        job.state = "completed"
-        job.last_error = None
-        db.add(job)
+    if not _preview_publishable(db, job, version, kind, meta, result):
         return
     deriv_bucket = settings.s3_bucket_derivatives
     staged: list[tuple[str, str, str, int]] = []
@@ -188,30 +140,7 @@ def run_preview_job(db: Session, job: FileJob) -> None:
     if not _job_publish_gate(db, job, publish_token):
         _abort_superseded_publish(db, job, deriv_bucket, staging_keys)
         return
-    for artifact_kind, stage_key, content_type, nbytes in staged:
-        key = f"derivatives/{version.id}/{artifact_kind}"
-        s3.move_object(deriv_bucket, stage_key, deriv_bucket, key)
-        derivative = FileDerivative(
-            version_id=version.id,
-            kind=artifact_kind,
-            processor_version=PROCESSOR_VERSION,
-            params_hash="",
-            object_key=key,
-            content_type=content_type,
-            status="ready",
-            bytes=nbytes,
-            metadata_json=result.metadata,
-        )
-        db.add(derivative)
-    meta_derivative = FileDerivative(
-        version_id=version.id,
-        kind="metadata",
-        processor_version=PROCESSOR_VERSION,
-        params_hash="",
-        status="ready",
-        metadata_json=result.metadata,
-    )
-    db.add(meta_derivative)
+    _publish_preview_derivatives(db, version, result, deriv_bucket, staged)
     version.preview_status = "ready"
     db.add(version)
     _index_search(db, version, result.metadata)
@@ -822,37 +751,7 @@ def run_maintenance_job(db: Session, job: FileJob) -> None:
     dry_run = bool(job.payload_json.get("dry_run", True))
     summary = {"kind": kind, "dry_run": dry_run, "actions": []}
     if kind == "purge_derivatives":
-        trash_files = db.scalars(
-            select(FileRow).where(FileRow.lifecycle == "trash", FileRow.legal_hold.is_(False))
-        ).all()
-        deriv_deleted = 0
-        skipped_hold = int(
-            db.scalar(
-                select(func.count()).select_from(FileRow).where(FileRow.lifecycle == "trash", FileRow.legal_hold.is_(True))
-            )
-            or 0
-        )
-        if dry_run:
-            summary["actions"].append("purge_derivatives_dry_run")
-            summary["trash_files"] = len(trash_files)
-            summary["skipped_legal_hold"] = skipped_hold
-        else:
-            for row in trash_files:
-                versions = db.scalars(select(FileVersion).where(FileVersion.file_id == row.id)).all()
-                for version in versions:
-                    for deriv in db.scalars(
-                        select(FileDerivative).where(FileDerivative.version_id == version.id)
-                    ).all():
-                        if deriv.object_key:
-                            try:
-                                s3.delete_object(settings.s3_bucket_derivatives, deriv.object_key)
-                            except Exception:
-                                pass
-                        db.delete(deriv)
-                        deriv_deleted += 1
-            summary["actions"].append("purge_derivatives_executed")
-            summary["derivatives_deleted"] = deriv_deleted
-            summary["skipped_legal_hold"] = skipped_hold
+        _purge_trash_derivatives(db, dry_run, summary)
     if kind == "retention_enforce":
         now = _utcnow()
         rows = db.scalars(
@@ -896,35 +795,7 @@ def run_maintenance_job(db: Session, job: FileJob) -> None:
             summary["actions"].append("metadata_snapshot_written")
             summary["object_key"] = key
         if kind == "backup_database" and not dry_run:
-            import os
-            import shutil
-            import subprocess
-
-            db_url = (os.environ.get("UFS_DATABASE_URL") or settings.database_url).replace(
-                "postgresql+psycopg://", "postgresql://"
-            )
-            if shutil.which("pg_dump") and db_url.startswith("postgresql"):
-                dump = subprocess.run(
-                    ["pg_dump", db_url, "--format=custom", "--no-owner", "--no-acl"],
-                    capture_output=True,
-                    timeout=600,
-                )
-                dump_ok = dump.returncode == 0 and bool(dump.stdout)
-                if dump_ok:
-                    pg_key = f"backups/pg-{job.id}.dump"
-                    s3.put_bytes(settings.s3_bucket_derivatives, pg_key, dump.stdout, content_type="application/octet-stream")
-                    summary["pg_dump_key"] = pg_key
-                    summary["actions"].append("pg_dump_written")
-                    offsite = (settings.backup_offsite_bucket or "").strip()
-                    if offsite:
-                        s3.put_bytes(offsite, pg_key, dump.stdout, content_type="application/octet-stream")
-                        summary["pg_dump_offsite_bucket"] = offsite
-                        summary["actions"].append("pg_dump_offsite_written")
-                else:
-                    summary["actions"].append("pg_dump_failed")
-                    summary["pg_dump_error"] = (dump.stderr or b"").decode("utf-8", errors="replace")[:500]
-            else:
-                summary["actions"].append("pg_dump_skipped")
+            _backup_database(job, summary)
     backup_failed = (
         kind == "backup_database"
         and not dry_run
@@ -949,3 +820,150 @@ def admin_metrics(db: Session) -> dict:
         "storage": {"used_bytes": int(used), "reserved_bytes": int(reserved), "scope_quota_bytes": settings.scope_quota_bytes},
         "timestamp": _utcnow().isoformat(),
     }
+
+
+def _purge_trash_derivatives(db, dry_run, summary):
+    trash_files = db.scalars(
+        select(FileRow).where(FileRow.lifecycle == "trash", FileRow.legal_hold.is_(False))
+    ).all()
+    deriv_deleted = 0
+    skipped_hold = int(
+        db.scalar(
+            select(func.count()).select_from(FileRow).where(FileRow.lifecycle == "trash", FileRow.legal_hold.is_(True))
+        )
+        or 0
+    )
+    if dry_run:
+        summary["actions"].append("purge_derivatives_dry_run")
+        summary["trash_files"] = len(trash_files)
+        summary["skipped_legal_hold"] = skipped_hold
+    else:
+        for row in trash_files:
+            versions = db.scalars(select(FileVersion).where(FileVersion.file_id == row.id)).all()
+            for version in versions:
+                for deriv in db.scalars(
+                    select(FileDerivative).where(FileDerivative.version_id == version.id)
+                ).all():
+                    if deriv.object_key:
+                        try:
+                            s3.delete_object(settings.s3_bucket_derivatives, deriv.object_key)
+                        except Exception:
+                            pass
+                    db.delete(deriv)
+                    deriv_deleted += 1
+        summary["actions"].append("purge_derivatives_executed")
+        summary["derivatives_deleted"] = deriv_deleted
+        summary["skipped_legal_hold"] = skipped_hold
+
+
+def _backup_database(job, summary):
+    import os
+    import shutil
+    import subprocess
+
+    db_url = (os.environ.get("UFS_DATABASE_URL") or settings.database_url).replace(
+        "postgresql+psycopg://", "postgresql://"
+    )
+    if shutil.which("pg_dump") and db_url.startswith("postgresql"):
+        dump = subprocess.run(
+            ["pg_dump", db_url, "--format=custom", "--no-owner", "--no-acl"],
+            capture_output=True,
+            timeout=600,
+        )
+        dump_ok = dump.returncode == 0 and bool(dump.stdout)
+        if dump_ok:
+            pg_key = f"backups/pg-{job.id}.dump"
+            s3.put_bytes(settings.s3_bucket_derivatives, pg_key, dump.stdout, content_type="application/octet-stream")
+            summary["pg_dump_key"] = pg_key
+            summary["actions"].append("pg_dump_written")
+            offsite = (settings.backup_offsite_bucket or "").strip()
+            if offsite:
+                s3.put_bytes(offsite, pg_key, dump.stdout, content_type="application/octet-stream")
+                summary["pg_dump_offsite_bucket"] = offsite
+                summary["actions"].append("pg_dump_offsite_written")
+        else:
+            summary["actions"].append("pg_dump_failed")
+            summary["pg_dump_error"] = (dump.stderr or b"").decode("utf-8", errors="replace")[:500]
+    else:
+        summary["actions"].append("pg_dump_skipped")
+
+
+def _publish_preview_derivatives(db, version, result, deriv_bucket, staged):
+    for artifact_kind, stage_key, content_type, nbytes in staged:
+        key = f"derivatives/{version.id}/{artifact_kind}"
+        s3.move_object(deriv_bucket, stage_key, deriv_bucket, key)
+        derivative = FileDerivative(
+            version_id=version.id,
+            kind=artifact_kind,
+            processor_version=PROCESSOR_VERSION,
+            params_hash="",
+            object_key=key,
+            content_type=content_type,
+            status="ready",
+            bytes=nbytes,
+            metadata_json=result.metadata,
+        )
+        db.add(derivative)
+    meta_derivative = FileDerivative(
+        version_id=version.id,
+        kind="metadata",
+        processor_version=PROCESSOR_VERSION,
+        params_hash="",
+        status="ready",
+        metadata_json=result.metadata,
+    )
+    db.add(meta_derivative)
+
+
+def _preview_publishable(db, job, version, kind, meta, result):
+    fail_code = _preview_failure(meta, result.artifacts)
+    if fail_code:
+        version.preview_status = "error"
+        db.add(version)
+        db.add(
+            FileDerivative(
+                version_id=version.id,
+                kind="metadata",
+                processor_version=PROCESSOR_VERSION,
+                params_hash="",
+                status="error",
+                metadata_json=meta,
+                error_code=fail_code,
+            )
+        )
+        job.state = "failed"
+        job.last_error = fail_code
+        db.add(job)
+        return False
+    if _preview_requires_artifacts(kind, meta) and not result.artifacts:
+        version.preview_status = "error"
+        db.add(version)
+        job.state = "failed"
+        job.last_error = "no_artifacts"
+        db.add(job)
+        return False
+    if kind == "office" and not any(a[0] == "office_pdf" for a in result.artifacts):
+        version.preview_status = "error"
+        db.add(version)
+        job.state = "failed"
+        job.last_error = "missing_office_pdf"
+        db.add(job)
+        return False
+    if meta.get("unsupported"):
+        version.preview_status = "unsupported"
+        db.add(
+            FileDerivative(
+                version_id=version.id,
+                kind="metadata",
+                processor_version=PROCESSOR_VERSION,
+                params_hash="",
+                status="ready",
+                metadata_json=meta,
+            )
+        )
+        db.add(version)
+        job.state = "completed"
+        job.last_error = None
+        db.add(job)
+        return False
+    return True

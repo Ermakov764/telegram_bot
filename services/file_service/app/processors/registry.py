@@ -19,16 +19,16 @@ def preview_kind_for_mime(mime: str, name: str) -> str:
         return "image"
     if "spreadsheet" in mime or lower.endswith((".xlsx", ".xls", ".ods", ".csv", ".tsv")):
         return "spreadsheet"
+    if lower.endswith((".doc", ".docx", ".odt", ".rtf", ".ppt", ".pptx", ".odp")):
+        return "office"
+    if lower.endswith((".epub", ".fb2")):
+        return "epub"
     if lower.endswith((".zip", ".tar", ".rar", ".7z")) or mime in {"application/zip", "application/x-7z-compressed"}:
         return "archive"
     if mime.startswith("text/") or lower.endswith((".txt", ".md", ".json", ".xml", ".py", ".js", ".sql", ".cpp", ".java")):
         return "text"
-    if lower.endswith((".doc", ".docx", ".odt", ".rtf", ".ppt", ".pptx", ".odp")):
-        return "office"
     if lower.endswith((".mp4", ".webm", ".mov", ".mp3", ".wav", ".ogg", ".m4a")) or mime.startswith(("video/", "audio/")):
         return "media"
-    if lower.endswith((".epub", ".fb2")):
-        return "epub"
     return "binary"
 
 
