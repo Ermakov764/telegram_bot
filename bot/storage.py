@@ -88,6 +88,131 @@ class MemoryStore:
         self.sla_state: dict[str, dict[str, Any]] = {}
         self._load()
 
+    def _load_core(self, raw: dict[str, Any]) -> None:
+        self.manager_workspace = raw.get("manager_workspace", {})
+        self.roles = {int(k): v for k, v in raw.get("roles", {}).items()}
+        for app in raw.get("applications", []):
+            fields = set(ApplicationDraft.__dataclass_fields__)
+            clean = {k: v for k, v in app.items() if k in fields}
+            self.applications[app["id"]] = ApplicationDraft(**clean)
+        for row in raw.get("orders", []):
+            fields = set(OrderDraft.__dataclass_fields__)
+            clean = {k: v for k, v in row.items() if k in fields}
+            self.orders[row["id"]] = OrderDraft(**clean)
+        for task in raw.get("work_tasks", []):
+            fields = set(WorkTask.__dataclass_fields__)
+            clean = {k: v for k, v in task.items() if k in fields}
+            self.work_tasks[task["id"]] = WorkTask(**clean)
+        self.manager_inbox = raw.get("manager_inbox", [])
+        self.manager_notifications = list(raw.get("manager_notifications") or [])
+        self.customer_inbox = {
+            int(k): v for k, v in raw.get("customer_inbox", {}).items()
+        }
+        self.customer_active_dialog = {
+            int(k): v
+            for k, v in (raw.get("customer_active_dialog") or {}).items()
+        }
+        self.customer_chat_panel = {
+            k: int(v) for k, v in (raw.get("customer_chat_panel") or {}).items()
+        }
+        self.customer_nav_orphan = {
+            k: int(v) for k, v in (raw.get("customer_nav_orphan") or {}).items()
+        }
+        self.customer_chat_hint = {
+            k: int(v) for k, v in (raw.get("customer_chat_hint") or {}).items()
+        }
+        self.customer_menu_anchor = {
+            int(k): int(v)
+            for k, v in (raw.get("customer_menu_anchor") or {}).items()
+        }
+        self.customer_finish_plaque_mid = {
+            int(k): int(v)
+            for k, v in (raw.get("customer_finish_plaque_mid") or {}).items()
+        }
+        self.customer_apps_list_mid = {
+            int(k): int(v)
+            for k, v in (raw.get("customer_apps_list_mid") or {}).items()
+        }
+        self.customer_apps_list_extra = {
+            int(k): [int(x) for x in v]
+            for k, v in (raw.get("customer_apps_list_extra") or {}).items()
+        }
+        self.customer_pick_app_mid = {
+            int(k): int(v)
+            for k, v in (raw.get("customer_pick_app_mid") or {}).items()
+        }
+        self.manager_requisites_templates = raw.get(
+            "manager_requisites_templates"
+        ) or {}
+        self.manager_message_templates = raw.get(
+            "manager_message_templates"
+        ) or {}
+
+
+    def _load_admin(self, raw: dict[str, Any]) -> None:
+        self.admin_global_macros = list(raw.get("admin_global_macros") or [])
+        self.admin_disputes = list(raw.get("admin_disputes") or [])
+        self.admin_owner_thread = list(raw.get("admin_owner_thread") or [])
+        self.admin_executor_meta = dict(raw.get("admin_executor_meta") or {})
+        self.admin_executor_invites = list(raw.get("admin_executor_invites") or [])
+        self.admin_settings = dict(raw.get("admin_settings") or {})
+        self.admin_settings_audit = list(raw.get("admin_settings_audit") or [])
+        self.admin_notice_reads = {
+            str(k): [str(x) for x in (v or [])]
+            for k, v in (raw.get("admin_notice_reads") or {}).items()
+        }
+        self.admin_announcements = list(raw.get("admin_announcements") or [])
+        self.admin_finance_notes = dict(raw.get("admin_finance_notes") or {})
+        self.manager_handoffs = list(raw.get("manager_handoffs") or [])
+
+
+
+    def _load_executor_owner(self, raw: dict[str, Any]) -> None:
+        self.executor_paused = [int(x) for x in (raw.get("executor_paused") or [])]
+        self.executor_offers = list(raw.get("executor_offers") or [])
+        self.executor_messages = list(raw.get("executor_messages") or [])
+        self.executor_payouts = list(raw.get("executor_payouts") or [])
+        self.work_submissions = list(raw.get("work_submissions") or [])
+        self.executor_submission_drafts = dict(
+            raw.get("executor_submission_drafts") or {}
+        )
+        self.owner_campaigns = list(raw.get("owner_campaigns") or [])
+        self.owner_campaign_links = list(raw.get("owner_campaign_links") or [])
+        self.owner_ad_clicks = list(raw.get("owner_ad_clicks") or [])
+        self.owner_ad_stats = list(raw.get("owner_ad_stats") or [])
+        self.owner_accruals = list(raw.get("owner_accruals") or [])
+        self.owner_manager_payouts = list(raw.get("owner_manager_payouts") or [])
+        self.owner_other_expenses = list(raw.get("owner_other_expenses") or [])
+        self.owner_audit = list(raw.get("owner_audit") or [])
+        self.owner_messages = list(raw.get("owner_messages") or [])
+        self.owner_settings = dict(raw.get("owner_settings") or {})
+        self.owner_settings_audit = list(raw.get("owner_settings_audit") or [])
+        self.owner_reports = list(raw.get("owner_reports") or [])
+        self.owner_report_templates = list(
+            raw.get("owner_report_templates") or []
+        )
+        self.owner_events = list(raw.get("owner_events") or [])
+        self.owner_backups = list(raw.get("owner_backups") or [])
+        self.owner_launch_contexts = dict(raw.get("owner_launch_contexts") or {})
+
+
+    def _load_audit(self, raw: dict[str, Any]) -> None:
+        self.sequences = {
+            str(k): int(v) for k, v in (raw.get("sequences") or {}).items()
+        }
+        self.party_ids = {
+            str(k): str(v) for k, v in (raw.get("party_ids") or {}).items()
+        }
+        self.audit_log = list(raw.get("audit_log") or [])
+        self.status_history = list(raw.get("status_history") or [])
+        self.task_events = list(raw.get("task_events") or [])
+        self.login_view_log = list(raw.get("login_view_log") or [])
+        self.file_access_logs = list(raw.get("file_access_logs") or [])
+        self.settings_versions = list(raw.get("settings_versions") or [])
+        self.sla_state = dict(raw.get("sla_state") or {})
+
+
+
     def _load(self) -> None:
         try:
             from bot.crm_store import hydrate_memory_store
@@ -102,109 +227,10 @@ class MemoryStore:
             return
         try:
             raw = json.loads(DATA_FILE.read_text(encoding="utf-8"))
-            self.manager_workspace = raw.get("manager_workspace", {})
-            self.roles = {int(k): v for k, v in raw.get("roles", {}).items()}
-            for app in raw.get("applications", []):
-                fields = set(ApplicationDraft.__dataclass_fields__)
-                clean = {k: v for k, v in app.items() if k in fields}
-                self.applications[app["id"]] = ApplicationDraft(**clean)
-            for row in raw.get("orders", []):
-                fields = set(OrderDraft.__dataclass_fields__)
-                clean = {k: v for k, v in row.items() if k in fields}
-                self.orders[row["id"]] = OrderDraft(**clean)
-            for t in raw.get("work_tasks", []):
-                fields = set(WorkTask.__dataclass_fields__)
-                clean = {k: v for k, v in t.items() if k in fields}
-                self.work_tasks[t["id"]] = WorkTask(**clean)
-            self.manager_inbox = raw.get("manager_inbox", [])
-            self.manager_notifications = list(raw.get("manager_notifications") or [])
-            self.customer_inbox = {
-                int(k): v for k, v in raw.get("customer_inbox", {}).items()
-            }
-            self.customer_active_dialog = {
-                int(k): v
-                for k, v in (raw.get("customer_active_dialog") or {}).items()
-            }
-            self.customer_chat_panel = {
-                k: int(v) for k, v in (raw.get("customer_chat_panel") or {}).items()
-            }
-            self.customer_nav_orphan = {
-                k: int(v) for k, v in (raw.get("customer_nav_orphan") or {}).items()
-            }
-            self.customer_chat_hint = {
-                k: int(v) for k, v in (raw.get("customer_chat_hint") or {}).items()
-            }
-            self.customer_menu_anchor = {
-                int(k): int(v)
-                for k, v in (raw.get("customer_menu_anchor") or {}).items()
-            }
-            self.customer_finish_plaque_mid = {
-                int(k): int(v)
-                for k, v in (raw.get("customer_finish_plaque_mid") or {}).items()
-            }
-            self.customer_apps_list_mid = {
-                int(k): int(v)
-                for k, v in (raw.get("customer_apps_list_mid") or {}).items()
-            }
-            self.customer_apps_list_extra = {
-                int(k): [int(x) for x in v]
-                for k, v in (raw.get("customer_apps_list_extra") or {}).items()
-            }
-            self.customer_pick_app_mid = {
-                int(k): int(v)
-                for k, v in (raw.get("customer_pick_app_mid") or {}).items()
-            }
-            self.manager_requisites_templates = raw.get(
-                "manager_requisites_templates"
-            ) or {}
-            self.manager_message_templates = raw.get(
-                "manager_message_templates"
-            ) or {}
-            self.admin_global_macros = list(raw.get("admin_global_macros") or [])
-            self.admin_disputes = list(raw.get("admin_disputes") or [])
-            self.admin_owner_thread = list(raw.get("admin_owner_thread") or [])
-            self.admin_executor_meta = dict(raw.get("admin_executor_meta") or {})
-            self.admin_executor_invites = list(raw.get("admin_executor_invites") or [])
-            self.admin_settings = dict(raw.get("admin_settings") or {})
-            self.admin_settings_audit = list(raw.get("admin_settings_audit") or [])
-            self.admin_notice_reads = {
-                str(k): [str(x) for x in (v or [])]
-                for k, v in (raw.get("admin_notice_reads") or {}).items()
-            }
-            self.admin_announcements = list(raw.get("admin_announcements") or [])
-            self.admin_finance_notes = dict(raw.get("admin_finance_notes") or {})
-            self.manager_handoffs = list(raw.get("manager_handoffs") or [])
-            self.executor_paused = [int(x) for x in (raw.get("executor_paused") or [])]
-            self.executor_offers = list(raw.get("executor_offers") or [])
-            self.executor_messages = list(raw.get("executor_messages") or [])
-            self.executor_payouts = list(raw.get("executor_payouts") or [])
-            self.work_submissions = list(raw.get("work_submissions") or [])
-            self.executor_submission_drafts = dict(raw.get("executor_submission_drafts") or {})
-            self.owner_campaigns = list(raw.get("owner_campaigns") or [])
-            self.owner_campaign_links = list(raw.get("owner_campaign_links") or [])
-            self.owner_ad_clicks = list(raw.get("owner_ad_clicks") or [])
-            self.owner_ad_stats = list(raw.get("owner_ad_stats") or [])
-            self.owner_accruals = list(raw.get("owner_accruals") or [])
-            self.owner_manager_payouts = list(raw.get("owner_manager_payouts") or [])
-            self.owner_other_expenses = list(raw.get("owner_other_expenses") or [])
-            self.owner_audit = list(raw.get("owner_audit") or [])
-            self.owner_messages = list(raw.get("owner_messages") or [])
-            self.owner_settings = dict(raw.get("owner_settings") or {})
-            self.owner_settings_audit = list(raw.get("owner_settings_audit") or [])
-            self.owner_reports = list(raw.get("owner_reports") or [])
-            self.owner_report_templates = list(raw.get("owner_report_templates") or [])
-            self.owner_events = list(raw.get("owner_events") or [])
-            self.owner_backups = list(raw.get("owner_backups") or [])
-            self.owner_launch_contexts = dict(raw.get("owner_launch_contexts") or {})
-            self.sequences = {str(k): int(v) for k, v in (raw.get("sequences") or {}).items()}
-            self.party_ids = {str(k): str(v) for k, v in (raw.get("party_ids") or {}).items()}
-            self.audit_log = list(raw.get("audit_log") or [])
-            self.status_history = list(raw.get("status_history") or [])
-            self.task_events = list(raw.get("task_events") or [])
-            self.login_view_log = list(raw.get("login_view_log") or [])
-            self.file_access_logs = list(raw.get("file_access_logs") or [])
-            self.settings_versions = list(raw.get("settings_versions") or [])
-            self.sla_state = dict(raw.get("sla_state") or {})
+            self._load_core(raw)
+            self._load_admin(raw)
+            self._load_executor_owner(raw)
+            self._load_audit(raw)
         except (json.JSONDecodeError, TypeError, KeyError):
             pass
         self._migrate_loaded_state()
@@ -371,28 +397,23 @@ class MemoryStore:
         if changed:
             self.save()
 
-    def save(self) -> None:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        payload = {
+    def _payload_core(self) -> dict[str, Any]:
+        return {
             "roles": {str(k): v for k, v in self.roles.items()},
             "applications": [asdict(a) for a in self.applications.values()],
             "orders": [asdict(o) for o in self.orders.values()],
             "work_tasks": [asdict(t) for t in self.work_tasks.values()],
             "manager_inbox": self.manager_inbox,
             "manager_notifications": self.manager_notifications,
-            "customer_inbox": {str(k): v for k, v in self.customer_inbox.items()},
+            "customer_inbox": {
+                str(k): v for k, v in self.customer_inbox.items()
+            },
             "customer_active_dialog": {
                 str(k): v for k, v in self.customer_active_dialog.items()
             },
-            "customer_chat_panel": {
-                k: v for k, v in self.customer_chat_panel.items()
-            },
-            "customer_nav_orphan": {
-                k: v for k, v in self.customer_nav_orphan.items()
-            },
-            "customer_chat_hint": {
-                k: v for k, v in self.customer_chat_hint.items()
-            },
+            "customer_chat_panel": self.customer_chat_panel,
+            "customer_nav_orphan": self.customer_nav_orphan,
+            "customer_chat_hint": self.customer_chat_hint,
             "customer_menu_anchor": {
                 str(k): v for k, v in self.customer_menu_anchor.items()
             },
@@ -410,6 +431,7 @@ class MemoryStore:
             },
             "manager_requisites_templates": self.manager_requisites_templates,
             "manager_message_templates": self.manager_message_templates,
+            "manager_workspace": self.manager_workspace,
             "admin_global_macros": self.admin_global_macros,
             "admin_disputes": self.admin_disputes,
             "admin_owner_thread": self.admin_owner_thread,
@@ -421,7 +443,11 @@ class MemoryStore:
             "admin_announcements": self.admin_announcements,
             "admin_finance_notes": self.admin_finance_notes,
             "manager_handoffs": self.manager_handoffs,
-            "manager_workspace": self.manager_workspace,
+        }
+
+
+    def _payload_executor_owner(self) -> dict[str, Any]:
+        return {
             "executor_paused": self.executor_paused,
             "executor_offers": self.executor_offers,
             "executor_messages": self.executor_messages,
@@ -444,6 +470,11 @@ class MemoryStore:
             "owner_events": self.owner_events,
             "owner_backups": self.owner_backups,
             "owner_launch_contexts": self.owner_launch_contexts,
+        }
+
+
+    def _payload_audit(self) -> dict[str, Any]:
+        return {
             "sequences": self.sequences,
             "party_ids": self.party_ids,
             "audit_log": self.audit_log,
@@ -453,6 +484,16 @@ class MemoryStore:
             "file_access_logs": self.file_access_logs,
             "settings_versions": self.settings_versions,
             "sla_state": self.sla_state,
+        }
+
+
+
+    def save(self) -> None:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {
+            **self._payload_core(),
+            **self._payload_executor_owner(),
+            **self._payload_audit(),
         }
         tmp = DATA_FILE.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -2146,63 +2187,99 @@ class MemoryStore:
         self.save()
         return order, None
 
-    def terminalize_order(
-        self, order_id: str, *, status: str
-    ) -> tuple[OrderDraft | None, str | None]:
+    def _validate_order_terminalization(
+        self, order, app, status: str
+    ) -> str | None:
         if status not in self._TERMINAL_ORDER_STATUSES:
-            return None, "Недопустимый терминальный статус"
-        order = self.orders.get(order_id)
+            return "Недопустимый терминальный статус"
         if not order:
-            return None, "Заказ не найден"
-        app = self.applications.get(order.application_id)
-        if status == "closed" and app and app.payment_stages and any(stage.get("status") != "accepted" for stage in app.payment_stages):
-            return None, "Сначала заказчик должен принять все оплаченные части заказа."
+            return "Заказ не найден"
+        if (
+            status == "closed"
+            and app
+            and app.payment_stages
+            and any(stage.get("status") != "accepted" for stage in app.payment_stages)
+        ):
+            return "Сначала заказчик должен принять все оплаченные части заказа."
         if status == "closed" and app:
             from bot.payment_schedule import due_remaining
 
-            if any(due_remaining(stage) > 0 for stage in (app.payment_schedule or app.payment_stages)):
-                return None, "Не все платежи по заказу подтверждены."
+            if any(
+                due_remaining(stage) > 0
+                for stage in (app.payment_schedule or app.payment_stages)
+            ):
+                return "Не все платежи по заказу подтверждены."
         if order.status in self._TERMINAL_ORDER_STATUSES:
-            return None, "Заказ уже завершён"
+            return "Заказ уже завершён"
         if status == "closed" and order.status not in self._ORDER_MAY_CLOSE_STATUSES:
-            return None, "Закрыть можно только выданный заказ."
-        if status == "closed" and any(d.get("status") == "open" for d in order.disputes):
-            return None, "По заказу открыт спор: завершение и выплата приостановлены."
+            return "Закрыть можно только выданный заказ."
+        if status == "closed" and any(
+            d.get("status") == "open" for d in order.disputes
+        ):
+            return "По заказу открыт спор: завершение и выплата приостановлены."
         if status == "closed":
             deadline = order.review_deadline_at
             try:
-                expired = bool(deadline and datetime.fromisoformat(deadline) <= datetime.now(timezone.utc))
+                expired = bool(
+                    deadline
+                    and datetime.fromisoformat(deadline)
+                    <= datetime.now(timezone.utc)
+                )
             except (ValueError, TypeError):
                 expired = False
             if not order.customer_accepted_at and not expired:
-                return None, "Ожидается приёмка заказчика или окончание срока правок."
+                return "Ожидается приёмка заказчика или окончание срока правок."
         if status == "cancelled" and order.status not in self._ORDER_MAY_REFUSE_STATUSES:
             return (
-                None,
-                "Отмена заказа доступна только до старта работ (ждёт исполнителя).",
+                "Отмена заказа доступна только до старта работ "
+                "(ждёт исполнителя)."
             )
+        return None
+
+
+    def _apply_order_terminal_status(self, order, app, status: str) -> bool:
         if status == "closed" and order.executor_telegram_id:
-            settled = bool(app and (
-                app.manager_panel.get("settlement_per_stage") and all(stage.get("paid_executor_at") for stage in app.payment_stages)
-                or not app.payment_stages and app.manager_panel.get("executor_fee_kopecks") == 0
-            ))
+            settled = bool(
+                app
+                and (
+                    app.manager_panel.get("settlement_per_stage")
+                    and all(
+                        stage.get("paid_executor_at")
+                        for stage in app.payment_stages
+                    )
+                    or not app.payment_stages
+                    and app.manager_panel.get("executor_fee_kopecks") == 0
+                )
+            )
             order.status = "closed" if settled else "payout_pending"
         else:
             order.status = status
-        if status == "closed" and order.executor_telegram_id and not any(p.get("order_id") == order.id for p in self.executor_payouts):
-            from bot.executor_compensation import compensation_kopecks
-            app = self.applications.get(order.application_id)
-            amount = order.executor_payout_kopecks
-            if amount is None:
-                amount = compensation_kopecks(app.price_rub if app else None)
-                order.executor_payout_kopecks = amount
-            payout_status = "paid" if settled else "pending" if amount is not None else "amount_pending"
-            from bot.payout_ledger import new_statement, to_payload
+            settled = False
+        return settled
 
-            statement = new_statement(amount or 0)
-            if payout_status == "paid":
-                statement["status"] = "paid"
-            self.executor_payouts.append({
+
+    def _ensure_order_payout(self, order, app, *, settled: bool) -> None:
+        if (
+            order.status not in {"closed", "payout_pending"}
+            or not order.executor_telegram_id
+            or any(p.get("order_id") == order.id for p in self.executor_payouts)
+        ):
+            return
+        from bot.executor_compensation import compensation_kopecks
+        from bot.payout_ledger import new_statement, to_payload
+
+        amount = order.executor_payout_kopecks
+        if amount is None:
+            amount = compensation_kopecks(app.price_rub if app else None)
+            order.executor_payout_kopecks = amount
+        payout_status = (
+            "paid" if settled else "pending" if amount is not None else "amount_pending"
+        )
+        statement = new_statement(amount or 0)
+        if payout_status == "paid":
+            statement["status"] = "paid"
+        self.executor_payouts.append(
+            {
                 "id": uuid4().hex,
                 "order_id": order.id,
                 "executor_id": order.executor_telegram_id,
@@ -2211,14 +2288,33 @@ class MemoryStore:
                 "statement": statement,
                 "statement_payload": to_payload(statement),
                 "created_at": utc_now_iso(),
-            })
+            }
+        )
+
+
+
+    def terminalize_order(
+        self, order_id: str, *, status: str
+    ) -> tuple[OrderDraft | None, str | None]:
+        order = self.orders.get(order_id)
+        app = self.applications.get(order.application_id) if order else None
+        error = self._validate_order_terminalization(order, app, status)
+        if error:
+            return None, error
+        settled = self._apply_order_terminal_status(order, app, status)
+        self._ensure_order_payout(order, app, settled=settled)
         if order.status == "payout_pending":
             from bot.audit import record_status_change
 
             record_status_change(
-                self, entity_type="order", entity_id=order.id,
-                old_status="delivered", new_status=order.status,
-                actor_role="system", reason="Сформирована выплата", source="backend",
+                self,
+                entity_type="order",
+                entity_id=order.id,
+                old_status="delivered",
+                new_status=order.status,
+                actor_role="system",
+                reason="Сформирована выплата",
+                source="backend",
             )
             self.save()
             return order, None
@@ -2234,16 +2330,25 @@ class MemoryStore:
         from bot.audit import record_status_change
 
         record_status_change(
-            self, entity_type="order", entity_id=order.id,
+            self,
+            entity_type="order",
+            entity_id=order.id,
             old_status="delivered" if order.status == status else status,
-            new_status=order.status, actor_role="system",
-            reason="Заказ завершён", source="backend",
+            new_status=order.status,
+            actor_role="system",
+            reason="Заказ завершён",
+            source="backend",
         )
         if app:
             record_status_change(
-                self, entity_type="application", entity_id=app.id,
-                old_status="in_progress", new_status=app.status,
-                actor_role="system", reason="Заявка завершена", source="backend",
+                self,
+                entity_type="application",
+                entity_id=app.id,
+                old_status="in_progress",
+                new_status=app.status,
+                actor_role="system",
+                reason="Заявка завершена",
+                source="backend",
             )
         self.save()
         return order, None
