@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bot.domain_statuses import ApplicationStatus
 from bot.storage import ApplicationDraft, store
 
 ATTENTION_LABEL = {
@@ -16,16 +17,16 @@ ATTENTION_LABEL = {
 def action_hint(app: ApplicationDraft, *, manager_telegram_id: int, can_act: bool) -> str:
     if store.has_open_payment_verify(app.id) and can_act:
         return ATTENTION_LABEL["payment"]
-    if app.status == "awaiting_price" and can_act:
+    if app.status == ApplicationStatus.AWAITING_PRICE and can_act:
         return ATTENTION_LABEL["price"]
-    if app.status == "awaiting_payment" and can_act:
+    if app.status == ApplicationStatus.AWAITING_PAYMENT and can_act:
         if store.has_open_payment_verify(app.id):
             return ATTENTION_LABEL["payment"]
         if not (app.price_rub and (app.payment_requisites or "").strip()):
             return ATTENTION_LABEL["payment_form"]
         return ATTENTION_LABEL["awaiting_payment"]
     claimed = store.application_claimed_by(app.id)
-    if claimed is None and app.status == "awaiting_price":
+    if claimed is None and app.status == ApplicationStatus.AWAITING_PRICE:
         return ATTENTION_LABEL["new_pool"]
     if can_act and store.client_messages_for_app(app.id):
         return "Ответить клиенту"
@@ -49,13 +50,13 @@ def manager_attention_entries(
         out.append((priority, app, kind))
 
     for app in store.manager_in_progress_applications(manager_telegram_id):
-        if store.active_order_for_application(app.id) and not (app.payment_stages and app.status == "awaiting_payment"):
+        if store.active_order_for_application(app.id) and not (app.payment_stages and app.status == ApplicationStatus.AWAITING_PAYMENT):
             continue
         if store.has_open_payment_verify(app.id):
             add(app, 100, "payment")
-        elif app.status == "awaiting_price":
+        elif app.status == ApplicationStatus.AWAITING_PRICE:
             add(app, 85, "price")
-        elif app.status == "awaiting_payment":
+        elif app.status == ApplicationStatus.AWAITING_PAYMENT:
             add(app, 55, "awaiting_payment")
 
     for app in store.manager_new_pool_applications():

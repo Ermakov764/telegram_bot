@@ -5,7 +5,7 @@ Existing Telegram records remain the source for messages, receipts and submissio
 """
 from __future__ import annotations
 
-from bot.domain_statuses import TERMINAL_STATUSES
+from bot.domain_statuses import ApplicationStatus, OrderStatus, TERMINAL_STATUSES
 
 import hashlib
 import json
@@ -51,7 +51,7 @@ def accessible(st: MemoryStore, app: ApplicationDraft, manager_id: int, *, claim
     assigned = owner(st, app)
     if assigned == manager_id:
         return
-    if claim and assigned is None and app.status == "awaiting_price":
+    if claim and assigned is None and app.status == ApplicationStatus.AWAITING_PRICE:
         return
     raise HTTPException(403, "Заявка недоступна этому менеджеру")
 
@@ -174,23 +174,23 @@ def result_versions(st, order, catalog, stage_index):
 def row_status(st, app, order):
     if app.status in TERMINAL_STATUSES or (order and order.status in TERMINAL_STATUSES):
         return "closed"
-    if app.status == "awaiting_price":
+    if app.status == ApplicationStatus.AWAITING_PRICE:
         return "quote" if owner(st, app) else "new"
-    if app.status == "quote_sent":
+    if app.status == ApplicationStatus.QUOTE_SENT:
         return "wait"
-    if app.status == "needs_materials":
+    if app.status == ApplicationStatus.NEEDS_MATERIALS:
         return "wait"
-    if app.status == "awaiting_requisites":
+    if app.status == ApplicationStatus.AWAITING_REQUISITES:
         return "agree"
-    if app.status == "awaiting_payment":
+    if app.status == ApplicationStatus.AWAITING_PAYMENT:
         return "verify" if st.has_open_payment_verify(app.id) else "wait"
     if not order:
         return "quote"
-    if order.status == "awaiting_executor":
+    if order.status == OrderStatus.AWAITING_EXECUTOR:
         return "found" if order.executor_telegram_id or order.executor_accepted_at else "assign"
-    if order.status == "in_progress" and order.review_requested_at:
+    if order.status == OrderStatus.IN_PROGRESS and order.review_requested_at:
         return "revision"
-    if order.status == "in_progress" and st.submissions_for_order(order.id):
+    if order.status == OrderStatus.IN_PROGRESS and st.submissions_for_order(order.id):
         if st.submissions_for_order(order.id)[-1].get("status") == "revision":
             return "revision"
     return {
@@ -540,7 +540,7 @@ def request_detail(st: MemoryStore, app_id: str, manager_id: int) -> dict:
     if not app:
         raise HTTPException(404, "Заявка не найдена")
     assigned = owner(st, app)
-    if assigned != manager_id and not (assigned is None and app.status == "awaiting_price"):
+    if assigned != manager_id and not (assigned is None and app.status == ApplicationStatus.AWAITING_PRICE):
         raise HTTPException(403, "Заявка недоступна этому менеджеру")
     row, files, messages, notes = row_projection(st, app, manager_id)
     customer_unread, executor_unread, total_unread = _unread_counts(st, app, manager_id, assigned)
@@ -599,7 +599,7 @@ def bootstrap(
     }
     for app in sorted(st.applications.values(), key=lambda value: value.created_at, reverse=True):
         assigned = owner(st, app)
-        if assigned != manager_id and not (assigned is None and app.status == "awaiting_price"):
+        if assigned != manager_id and not (assigned is None and app.status == ApplicationStatus.AWAITING_PRICE):
             continue
         if lite:
             row, files, messages, notes = row_lite(st, app, manager_id)
@@ -632,7 +632,7 @@ def bootstrap(
         if hydrate_app:
             assigned = owner(st, hydrate_app)
             if assigned == manager_id or (
-                assigned is None and hydrate_app.status == "awaiting_price"
+                assigned is None and hydrate_app.status == ApplicationStatus.AWAITING_PRICE
             ):
                 _hydrate_app_bundle(result, st, hydrate_app, manager_id)
     return result
