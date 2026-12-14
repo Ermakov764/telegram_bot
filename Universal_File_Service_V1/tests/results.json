@@ -1,13 +1,13 @@
 {
-  "generated_at": "2026-12-09T19:36:33.869214+00:00",
-  "commit": "3e2c07a0f37a5c0be7c4027eb9a8645725f1c066",
+  "generated_at": "2026-12-14T11:33:30.419764+00:00",
+  "commit": "e417c678626e2e2984f5107fcdbb9c28acdddf8e",
   "environment": {
     "ufs_base_url": "http://127.0.0.1:8090",
     "ufs_live": true
   },
   "summary": {
-    "total": 100,
-    "passed": 100,
+    "total": 101,
+    "passed": 101,
     "failed": 0
   },
   "scenarios": [
@@ -448,6 +448,12 @@
       "status": "pass",
       "layer": "integration",
       "detail": "range ok"
+    },
+    {
+      "id": "T72b",
+      "status": "pass",
+      "layer": "integration",
+      "detail": "suffix range"
     },
     {
       "id": "T73",

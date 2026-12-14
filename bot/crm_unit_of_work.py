@@ -69,6 +69,8 @@ class PostgresStore:
         lock = _locks.setdefault(loop, asyncio.Lock())
         async with lock:
             crm_db.init_crm_db()
+            if not crm_db.crm_pg_enabled():
+                raise RuntimeError("CRM_DATABASE_URL is required; initialize CRM with scripts/migrate_crm_core.py")
             with crm_db.session() as db, db.begin(), bind_session(db):
                 await acquire_database_lock(db)
                 repository = CRMRepository(db)

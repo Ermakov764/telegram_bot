@@ -59,8 +59,8 @@ def customer_payment_payload(app: ApplicationDraft) -> dict[str, Any]:
             f"{(app.payment_schedule or app.payment_stages or [{}])[min(app.current_stage, max(0, len(app.payment_schedule or app.payment_stages or [{}]) - 1))].get('payment_code', 'П1')}"
         ),
         "status": app.status,
-        "status_display": application_status_key(app),
-        "status_label": application_status_label(app),
+        "status_display": application_status_key(app, store),
+        "status_label": application_status_label(app, store),
         "can_pay": can_pay,
         "can_submit": can_pay,
         "payment_pending": pending,

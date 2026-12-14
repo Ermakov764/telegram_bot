@@ -141,3 +141,91 @@ def test_analytics_outbox_survives_failed_delivery_and_replays(runtime, monkeypa
             assert db.get(crm_db.OutboxRow, "analytics:" + event["event_id"]).status == "completed"
             assert len(db.scalars(select(crm_db.OwnerAnalyticsEventRow)).all()) == 1
     asyncio.run(scenario())
+
+
+def test_http_entrypoint_commits_and_replays_after_memory_cache_reset(runtime, monkeypatch):
+    from fastapi.testclient import TestClient
+    from bot import webapp_api, contract_api
+    from bot.config import settings
+
+    st, factory = runtime
+    monkeypatch.setattr(webapp_api, "store", st)
+    monkeypatch.setattr(contract_api, "store", st)
+    monkeypatch.setattr(settings, "webapp_dev_bypass", True)
+    monkeypatch.setattr(settings, "webapp_production", False)
+    monkeypatch.setattr(settings, "manager_telegram_ids", "2")
+    async def setup_roles():
+        async with st.transaction():
+            st.set_role(1, "customer")
+    asyncio.run(setup_roles())
+    headers = {"X-Dev-Customer-Id": "1", "Idempotency-Key": "durable-http-request"}
+    body = {"work_type_code": "coursework", "work_type_name": "Курсовая", "topic": "Тема", "description": "ТЗ"}
+    with TestClient(webapp_api.app) as client:
+        first = client.post("/api/v1/applications", headers=headers, json=body)
+        assert first.status_code == 201, first.text
+        webapp_api._API_IDEMPOTENCY.clear()
+        replay = client.post("/api/v1/applications", headers=headers, json=body)
+        assert replay.status_code == 201, replay.text
+        assert replay.json() == first.json()
+        assert replay.headers["X-Idempotent-Replay"] == "1"
+        conflict = client.post("/api/v1/applications", headers=headers, json={**body, "topic": "Другая"})
+        assert conflict.status_code == 409, conflict.text
+    with factory() as db:
+        assert len(CRMRepository(db).load()["applications"]) == 1
+
+
+def test_payment_confirmation_commits_receipt_ledger_and_event_together(runtime, monkeypatch):
+    from fastapi.testclient import TestClient
+    from bot import webapp_api, contract_api
+    from bot.config import settings
+    from bot.crm_core_models import FinancialOperation
+
+    st, factory = runtime
+    monkeypatch.setattr(webapp_api, "store", st)
+    monkeypatch.setattr(contract_api, "store", st)
+    monkeypatch.setattr(settings, "webapp_dev_bypass", True)
+    monkeypatch.setattr(settings, "webapp_production", False)
+    monkeypatch.setattr(settings, "manager_telegram_ids", "2")
+
+    async def setup():
+        async with st.transaction():
+            st.set_role(1, "customer")
+            st.set_role(2, "manager")
+            application = st.applications["app"]
+            application.status = "awaiting_payment"
+            application.price_rub = 100
+            application.manager_panel["owner_id"] = 2
+            application.payment_schedule = [{"payment_code": "П1", "amount_rub": 100,
+                                              "confirmed_amount_rub": 0, "status": "created"}]
+            assert st.report_payment("app", receipt={"file_id": "receipt", "kind": "document"})
+    asyncio.run(setup())
+    with TestClient(webapp_api.app) as client:
+        response = client.post("/api/v1/payments/app:П1/confirm",
+                               headers={"X-Dev-Manager-Id": "2", "Idempotency-Key": "confirm-once"},
+                               json={"confirmed_amount": 10000, "manager_comment": "Checked"})
+        assert response.status_code == 200, response.text
+    with factory() as db:
+        payload = CRMRepository(db).load()
+        assert payload["applications"][0]["status"] == "in_progress"
+        assert len(payload["orders"]) == 1
+        receipts = db.scalars(select(FinancialOperation).where(FinancialOperation.operation_type == "customer_receipt")).all()
+        assert len(receipts) == 1
+        assert receipts[0].body["amount_kopecks"] == 10000
+        assert receipts[0].body["details"]["actor_id"] == 2
+        assert len(db.scalars(select(crm_db.OwnerAnalyticsEventRow)).all()) == 1
+        assert len(db.scalars(select(crm_db.OutboxRow).where(crm_db.OutboxRow.kind == "analytics")).all()) == 1
+
+
+def test_customer_menu_flags_survive_transaction_boundaries(runtime):
+    st, _ = runtime
+
+    async def scenario():
+        async with st.transaction():
+            st.customer_menu_ephemeral[1] = True
+            st.customer_menu_dismiss_on_nav[1] = True
+            st.customer_menu_badge_shown[1] = 3
+        async with st.transaction():
+            assert st.customer_menu_ephemeral[1] is True
+            assert st.customer_menu_dismiss_on_nav[1] is True
+            assert st.customer_menu_badge_shown[1] == 3
+    asyncio.run(scenario())

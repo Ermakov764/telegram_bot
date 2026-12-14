@@ -1,6 +1,6 @@
 # Telegram-бот «Биржа интеллектуального труда» (MVP / прототип)
 
-Бот заказчика, исполнителя и менеджера с Mini App панелями, очередью `work_tasks`, заявками, заказами и выплатами. PostgreSQL подключается через `CRM_DATABASE_URL`. Зеркалирование состояния включается через `CRM_USE_PG_STORE`, загрузка из PostgreSQL — через `CRM_STORE_PRIMARY`. Локальный режим хранит состояние в `data/store.json`.
+Бот заказчика, исполнителя и менеджера с Mini App панелями, очередью `work_tasks`, заявками, заказами и выплатами. Рабочее хранилище CRM — PostgreSQL через `CRM_DATABASE_URL`. API, Telegram и фоновые обработчики работают в транзакциях. Порядок переноса существующих данных описан в [руководстве миграции](docs/CRM_POSTGRES_MIGRATION.md).
 
 Реализованная структура модулей, границы ответственности и контракт событий описаны в начале архитектурного документа. [Архитектура](docs/03_АРХИТЕКТУРА.md). Текущий статус рефакторинга и критерии завершения — в [статусе качества](docs/CODE_QUALITY_STATUS.md).
 
@@ -30,7 +30,9 @@ source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
 cp .env.example .env
-# Отредактируйте .env — минимум BOT_TOKEN и MANAGER_TELEGRAM_IDS (см. ниже)
+# Настройте BOT_TOKEN, MANAGER_TELEGRAM_IDS и CRM_DATABASE_URL в .env
+# Только для новой пустой установки
+python scripts/migrate_crm_core.py --source empty --apply
 
 python -m bot
 ```
@@ -39,7 +41,7 @@ python -m bot
 2. Заказчик: **Новая заявка** → отправить → ждёт цену / оплату.
 3. Менеджер: **📱 Панель** (если настроен `WEBAPP_PUBLIC_URL`) или меню бота «Новые заявки».
 
-В локальном режиме при первом запуске создаётся `data/store.json`. При настроенном `CRM_DATABASE_URL` выполняется инициализация CRM-хранилища PostgreSQL. Зеркалирование состояния включается параметром `CRM_USE_PG_STORE`, загрузка из PostgreSQL — параметром `CRM_STORE_PRIMARY`.
+Существующая установка требует явного импорта актуального JSON или прежних PostgreSQL-таблиц перед запуском. Импорт поддерживает пробный прогон со сверкой данных. [Миграция CRM](docs/CRM_POSTGRES_MIGRATION.md).
 
 ---
 
@@ -48,6 +50,7 @@ python -m bot
 | Переменная | Обязательно | Описание |
 |------------|-------------|----------|
 | `BOT_TOKEN` | да | Токен бота |
+| `CRM_DATABASE_URL` | да | PostgreSQL, например `postgresql+psycopg://crm:password@localhost:5434/crm` |
 | `MANAGER_TELEGRAM_IDS` | да* | Telegram user id менеджеров через запятую |
 | `WEBAPP_LISTEN` | нет | `1` — API Mini App вместе с ботом (по умолчанию **1**) |
 | `WEBAPP_PORT` | нет | Порт API, по умолчанию **8787** |

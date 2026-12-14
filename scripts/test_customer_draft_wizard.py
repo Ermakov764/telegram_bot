@@ -102,7 +102,10 @@ async def main():
         )
         store = storage.MemoryStore()
         store.set_role(10, "customer")
+        from bot import customer_apps_list
+
         for module in (
+            customer_apps_list,
             storage,
             customer,
             draft_wizard,

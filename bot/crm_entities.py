@@ -21,6 +21,7 @@ AUX_KEYS = (
     "customer_menu_anchor",
     "customer_menu_ephemeral",
     "customer_menu_dismiss_on_nav",
+    "customer_menu_badge_shown",
     "customer_finish_plaque_mid",
     "customer_apps_list_mid",
     "customer_apps_list_extra",

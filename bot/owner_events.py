@@ -197,7 +197,7 @@ def load_events_for_period(start, end, *, limit: int | None = None) -> list[dict
             return [_event_row_dict(row) for row in db.scalars(stmt).all()]
     except Exception:
         log.exception("Owner analytics event load failed")
-        return []
+        raise
 
 
 def find_event(st, *, event_name: str, external_id: str,
@@ -222,7 +222,7 @@ def find_event(st, *, event_name: str, external_id: str,
             return _event_row_dict(row) if row else None
     except Exception:
         log.exception("Owner analytics idempotency lookup failed")
-        return None
+        raise
 
 
 def _merge_events(*groups: list[dict[str, Any]], limit: int | None = None) -> list[dict[str, Any]]:

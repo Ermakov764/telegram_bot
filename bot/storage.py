@@ -124,6 +124,8 @@ class CRMState:
             int(k): int(v)
             for k, v in (raw.get("customer_menu_anchor") or {}).items()
         }
+        for name in ("customer_menu_ephemeral", "customer_menu_dismiss_on_nav", "customer_menu_badge_shown"):
+            setattr(self, name, {int(key): value for key, value in (raw.get(name) or {}).items()})
         self.customer_finish_plaque_mid = {
             int(k): int(v)
             for k, v in (raw.get("customer_finish_plaque_mid") or {}).items()
@@ -415,6 +417,9 @@ class CRMState:
             "customer_menu_anchor": {
                 str(k): v for k, v in self.customer_menu_anchor.items()
             },
+            "customer_menu_ephemeral": {str(key): value for key, value in self.customer_menu_ephemeral.items()},
+            "customer_menu_dismiss_on_nav": {str(key): value for key, value in self.customer_menu_dismiss_on_nav.items()},
+            "customer_menu_badge_shown": {str(key): value for key, value in self.customer_menu_badge_shown.items()},
             "customer_finish_plaque_mid": {
                 str(k): v for k, v in self.customer_finish_plaque_mid.items()
             },
@@ -1312,11 +1317,8 @@ class CRMState:
 
         self.complete_tasks(app.id, task_types={"payment_verify"}, save=False)
         app.first_paid_at = app.first_paid_at or utc_now_iso()
-        stage = (
-            (app.payment_stages or [{}])[app.current_stage]
-            if app.payment_stages
-            else {}
-        )
+        schedule = app.payment_schedule or app.payment_stages
+        stage = schedule[min(max(0, app.current_stage), len(schedule) - 1)] if schedule else {}
         order = self.order_for_application(app.id)
         record_domain_event(
             self,

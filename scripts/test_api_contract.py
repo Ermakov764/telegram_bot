@@ -44,6 +44,9 @@ def main() -> None:
         storage.store = st
         webapp_api.store = st
         contract_api.store = st
+        from bot import customer_payment_view
+
+        patches.enter_context(patch.object(customer_payment_view, "store", st))
         client = TestClient(app)
         customer = {"X-Dev-Customer-Id": "1"}
         manager = {"X-Dev-Manager-Id": "2"}

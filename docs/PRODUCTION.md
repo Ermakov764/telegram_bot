@@ -11,6 +11,7 @@
 ## Что включить в `.env`
 
 ```env
+CRM_DATABASE_URL=postgresql+psycopg://crm:password@localhost:5434/crm
 WEBAPP_PRODUCTION=1
 WEBAPP_DEV_BYPASS=0
 WEBAPP_PUBLIC_URL=https://ваш-туннель.ngrok-free.app
@@ -38,7 +39,7 @@ python scripts/test_manager_panel_v2.py
 
 ## Что ещё не «банк-уровень»
 
-- Нет отдельной БД (всё в `data/store.json`) — для высокой нагрузки нужен PostgreSQL и миграции.
+- PostgreSQL обслуживает CRM через общую транзакционную блокировку. Рост нагрузки потребует более узких границ транзакций. [Миграция CRM](CRM_POSTGRES_MIGRATION.md).
 - Нет антивируса/Kafka/outbox UI для каждой доставки.
 - Часть сценариев из PDF (несколько чеков на этапы, частичная отмена) — упрощённая модель.
 

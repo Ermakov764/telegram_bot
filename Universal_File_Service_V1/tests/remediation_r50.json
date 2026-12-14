@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-09T19:37:09.514091+00:00",
-  "commit": "3e2c07a0f37a5c0be7c4027eb9a8645725f1c066",
+  "generated_at": "2026-12-14T11:34:00.051334+00:00",
+  "commit": "e417c678626e2e2984f5107fcdbb9c28acdddf8e",
   "ufs_live": true,
   "strict": true,
   "summary": {
@@ -128,7 +128,7 @@
     {
       "id": "R20",
       "status": "passed",
-      "detail": "range 416/206",
+      "detail": "range 416/206/suffix",
       "layer": "integration"
     },
     {

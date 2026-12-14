@@ -152,7 +152,13 @@ def complete_executor_payout(
         if not all_accepted or not all_paid:
             st.save()
             return order, None
+    from bot.audit import record_status_change
+
+    previous_status = order.status
     order.status = "closed"
+    record_status_change(st, entity_type="order", entity_id=order.id,
+                         old_status=previous_status, new_status="closed", actor_id=manager_id,
+                         actor_role=actor_role, reason="Завершён расчёт с исполнителем")
     st.cancel_tasks_for_entity(order_id)
     app = st.applications.get(order.application_id)
     if app and app.status not in st._TERMINAL_APP_STATUSES:
