@@ -900,7 +900,6 @@ async def quote_requisites(message: Message, state: FSMContext) -> None:
         parts_note = f" (~{per} ₽/часть)"
     from bot.customer_payment_webapp import (
         customer_quote_message_html,
-        customer_quote_notify_kb,
     )
 
     text = customer_quote_message_html(app.topic, price, parts_note=parts_note)

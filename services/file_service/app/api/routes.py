@@ -13,7 +13,7 @@ from app.config import settings  # noqa: F401 — used in admin routes
 from app.db import get_db
 from app.errors import UfsError
 from app.http_range import RangeHeaderError, parse_byte_range
-from app.models import FileDerivative, FileJob, FileManifest, FileVersion, PolicyConfig, UploadSession
+from app.models import FileDerivative, FileJob, PolicyConfig, UploadSession
 from app.storage import s3
 
 public_router = APIRouter(prefix="/internal/v1")

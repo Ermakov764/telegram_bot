@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import asyncio
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -17,7 +15,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -39,9 +37,7 @@ from bot.storage import store, utc_now_iso
 from bot.file_download_token import make_file_download_token, verify_file_download_token
 from bot.webapp_auth import (
     WebAppUser,
-    dev_customer_from_headers,
     dev_user_from_headers,
-    is_customer,
     is_manager,
     parse_init_data,
 )
@@ -70,10 +66,8 @@ from bot.webapp_manager_actions import (
     claim_order as action_claim_order,
     complete_application as action_complete,
     complete_order as action_complete_order,
-    confirm_payment as action_confirm_payment,
     refuse_application as action_refuse,
     refuse_order as action_refuse_order,
-    reject_payment as action_reject_payment,
 )
 
 from bot.webapp_order_inbox import manager_attention_orders
@@ -226,7 +220,6 @@ app.add_exception_handler(DomainError, domain_error_response)
 
 @app.middleware("http")
 async def webapp_http_middleware(request: Request, call_next):
-    import time
 
     t0 = time.perf_counter()
     response = await call_next(request)

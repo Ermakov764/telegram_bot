@@ -6,10 +6,9 @@ import asyncio
 import hashlib
 import secrets
 from collections import defaultdict
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal
-from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -19,7 +18,7 @@ from pydantic import BaseModel, Field
 from bot import owner_analytics, owner_model, owner_reports, storage
 from bot.config import settings
 from bot.owner_access_api import owner_user
-from bot.owner_events import is_internal_telegram_id, record_product_event, resolve_start
+from bot.owner_events import is_internal_telegram_id, record_product_event
 from bot.owner_model import new_id, now_iso, now_utc, public_error
 from bot.webapp_auth import WebAppUser
 

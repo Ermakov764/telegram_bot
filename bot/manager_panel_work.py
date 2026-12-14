@@ -2,7 +2,6 @@
 from bot import manager_order_service as order_service
 from bot import manager_panel as panel
 from bot.manager_panel_commands import integer, order_for, require, text_value
-from bot.storage import utc_now_iso
 
 
 def current_submission(st, app, payload):

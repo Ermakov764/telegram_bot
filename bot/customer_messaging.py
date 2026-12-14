@@ -134,7 +134,7 @@ async def deliver_customer_message(
         file_word = f"Символов: {n}."
     ack = f"✓ Отправлено · <code>{application_id[:8]}</code>\n{file_word}"
     if n > CLIENT_MESSAGE_SOFT_LIMIT and not file_id:
-        ack += f"\nДлинные тексты удобнее присылать файлом."
+        ack += "\nДлинные тексты удобнее присылать файлом."
     return True, ack
 
 

@@ -1,0 +1,29 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+exclude = [
+    ".git",
+    ".venv",
+    "__pycache__",
+    "webapp/manager/vendor",
+    "webapp/manager_v2/vendor",
+]
+
+[tool.ruff.lint]
+select = ["F"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["bot", "services/file_service/app"]
+omit = [
+    "*/vendor/*",
+    "*/tests/*",
+]
+
+[tool.coverage.report]
+skip_empty = true
+show_missing = true

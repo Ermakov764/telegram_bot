@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from aiogram import Bot
-from aiogram.types import Document, Message, PhotoSize
+from aiogram.types import Document, InlineKeyboardMarkup, PhotoSize
 
 from bot.config import settings
 from bot.customer_limits import attachment_too_large
-from bot.customer_messaging import telegram_message_payload
 from bot.formatting import escape_html
 from bot.storage import ApplicationDraft, store, utc_now_iso
 
@@ -68,8 +67,7 @@ def attachments_step_text(app: ApplicationDraft, *, footnote: str = "") -> str:
     return "\n".join(lines)
 
 
-def attachments_kb(app: ApplicationDraft | None = None) -> "InlineKeyboardMarkup":
-    from aiogram.types import InlineKeyboardMarkup
+def attachments_kb(app: ApplicationDraft | None = None) -> InlineKeyboardMarkup:
     from bot.draft_wizard import button, navigation
 
     rows = [[button("Продолжить", "app:att:done")]]

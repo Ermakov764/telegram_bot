@@ -15,7 +15,7 @@ from bot import manager_panel as panel
 from bot.config import settings
 from bot.storage import utc_now_iso
 
-from bot.crm_validators import date_value, money_integer as integer, require, telegram_id, text_value
+from bot.crm_validators import money_integer as integer, require, telegram_id, text_value
 from bot.manager_outbox_delivery import flush_outbox
 from bot.manager_quote_validation import validated_quote
 

@@ -8,7 +8,7 @@ from app.processors import office as office_proc
 from app.processors import pdf as pdf_proc
 from app.processors import spreadsheet as sheet_proc
 from app.processors import text as text_proc
-from app.processors.types import PROCESSOR_VERSION, ProcessorResult
+from app.processors.types import ProcessorResult
 
 
 def preview_kind_for_mime(mime: str, name: str) -> str:

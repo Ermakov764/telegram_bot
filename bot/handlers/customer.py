@@ -13,7 +13,6 @@ from bot.config import settings
 from bot.customer_edit import customer_edit_menu_kb, customer_edit_menu_text
 from bot.customer_notify import dismiss_customer_notify
 from bot.manager_delivery import flush_manager_events, queue_manager_event
-from bot.customer_chat import customer_chat_screen
 from bot.application_attachments import (
     commit_and_forward_draft_files,
 )
@@ -37,7 +36,6 @@ from bot.customer_screen_kind import (
     message_replaceable_nav_screen,
 )
 from bot.customer_apps_list import (
-    edit_customer_apps_list,
     message_is_customer_apps_list,
     navigate_customer_apps_list,
     purge_pick_app_plaque,
@@ -68,7 +66,7 @@ from bot.customer_messaging import (
     telegram_message_payload,
 )
 from bot.media_group_buffer import schedule_media_group
-from bot.formatting import escape_html, status_label
+from bot.formatting import escape_html
 from bot.menu_kb import main_menu_for_user
 from bot.reply_menu import (
     consume_user_nav,
@@ -91,7 +89,6 @@ from bot.states import (
     WriteManager,
 )
 from bot.storage import store, utc_now_iso
-from bot.telegram_pace import pace_telegram_api
 from bot.work_types import WORK_TYPES
 
 router = Router(name="customer")
@@ -2679,7 +2676,7 @@ async def customer_work_file(callback: CallbackQuery) -> None:
     order = _customer_review_order(callback, parts[2], parts[3]) if len(parts) == 5 else None
     if not order or not parts[4].isdigit():
         return await callback.answer("Файл недоступен.", show_alert=True)
-    from bot.manager_delivery_service import customer_delivery_slots, customer_opened_slots
+    from bot.manager_delivery_service import customer_delivery_slots
 
     slot = int(parts[4])
     rows = store.submissions_for_order(order.id)
@@ -2780,7 +2777,6 @@ async def customer_request_revision(callback: CallbackQuery) -> None:
     order.status = "in_progress"
     store.save()
     await callback.answer("Запрос правок зарегистрирован")
-    from bot.keyboards import customer_chat_room_kb
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💬 Написать менеджеру", callback_data=f"cust:chat:{order.application_id[:8]}")]])
     await callback.message.answer("✏️ Запрос правок зарегистрирован. Опишите менеджеру, что нужно исправить. Заказ не будет закрыт автоматически.", reply_markup=kb)

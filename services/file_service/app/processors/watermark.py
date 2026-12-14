@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 from app.processors.types import PROCESSOR_VERSION, ProcessorResult
 

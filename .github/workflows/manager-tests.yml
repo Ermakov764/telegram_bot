@@ -23,6 +23,11 @@ jobs:
           pip install -r requirements.txt -r requirements-dev.txt
           playwright install chromium
 
+      - name: Static quality gate
+        run: |
+          python -m ruff check bot services/file_service/app tests
+          python -m pytest tests -q
+
       - name: Run admin and manager test suite
         env:
           CI: "true"

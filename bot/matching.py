@@ -214,7 +214,6 @@ def record_offer_miss(
 ) -> dict[str, Any]:
     """Silence is a miss without a fine; 3 consecutive misses pause offers."""
     from bot.audit import record_audit
-    from bot.storage import utc_now_iso
 
     current = _now(now)
     meta = _meta_ref(store, executor_id)

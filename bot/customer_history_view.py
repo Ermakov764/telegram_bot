@@ -9,7 +9,6 @@ from bot.customer_dialogue import (
     customer_history_kb,
     history_page_text,
 )
-from bot.customer_screen_kind import message_is_customer_history
 from bot.storage import store
 from bot.reply_menu import delete_message_ids
 
@@ -73,7 +72,7 @@ async def handle_history_callback(
                 text, reply_markup=customer_history_kb(application_id, cur, pages)
             )
             await remember_history(msg, application_id, msg.message_id)
-        except TelegramBadRequest as exc:
+        except TelegramBadRequest:
             await callback.answer(
                 "Сообщение слишком длинное для экрана — укороченный вид",
                 show_alert=True,

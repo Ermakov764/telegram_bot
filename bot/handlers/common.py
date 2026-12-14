@@ -239,7 +239,6 @@ async def change_role(message: Message, state: FSMContext) -> None:
     active_executor_sessions.discard(message.from_user.id)
     data = await state.get_data()
     st = await state.get_state()
-    app_id = data.get("app_id")
     if message.bot and (
         data.get("draft_cleanup_ids")
         or (st and str(st).startswith("NewApplication"))
@@ -290,7 +289,6 @@ async def cmd_exit_chat(message: Message, state: FSMContext) -> None:
     active_executor_sessions.discard(message.from_user.id)
     store.clear_customer_active_dialog(message.from_user.id)  # type: ignore[arg-type]
     await state.clear()
-    role = store.get_role(message.from_user.id) or "customer"
     await message.answer(
         "Выход.",
         reply_markup=main_menu_for_user(message.from_user.id),  # type: ignore[arg-type]

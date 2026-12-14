@@ -64,7 +64,6 @@ def _manager_stats(mid: int) -> dict:
         assigned = panel.owner(storage.store, app)
         if assigned != mid:
             continue
-        order = storage.store.order_for_application(app.id)
         row = admin_panel_list.admin_summary_row(storage.store, app)
         if row["kind"] == "app" and row["status"] != "closed":
             apps += 1

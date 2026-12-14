@@ -1,7 +1,6 @@
 """Revocable, application-scoped links for customer material uploads."""
 
 from bot.domain_statuses import TERMINAL_STATUSES
-import asyncio
 import hashlib
 import secrets
 from pathlib import PurePath

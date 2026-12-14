@@ -1,5 +1,5 @@
 """Customer send quota, isolated from other roles."""
-from bot.send_limits import SendQuota, album_cap_message, attachment_too_large
+from bot.send_limits import SendQuota
 
 _quota = SendQuota()
 quota_remaining = _quota.remaining

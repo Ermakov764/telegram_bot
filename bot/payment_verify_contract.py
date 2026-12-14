@@ -1,7 +1,6 @@
 """Single payment confirmation contract (audit CRM-02)."""
 from __future__ import annotations
 
-from fastapi import HTTPException
 
 from bot.crm_validators import money_integer, require
 

@@ -8,7 +8,7 @@ from aiogram import Bot
 
 from bot.formatting import escape_html
 from bot.payment_receipt_delivery import send_payment_receipt_to_managers
-from bot.payment_receipt_util import make_receipt_bundle, receipt_file_entries
+from bot.payment_receipt_util import receipt_file_entries
 from bot.storage import ApplicationDraft, store, utc_now_iso
 
 log = logging.getLogger("customer_payment_report")

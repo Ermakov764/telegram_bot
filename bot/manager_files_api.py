@@ -387,7 +387,7 @@ async def ufs_file_versions(
 @router.post("/files/{file_id}/ufs/diff")
 async def ufs_start_diff(file_id: str, body: UfsDiffIn, user: WebAppUser = Depends(manager_user)):
     import asyncio
-    from bot.file_service_client import FileServiceError, list_versions_by_version, start_diff
+    from bot.file_service_client import FileServiceError, start_diff
 
     app, _, version_b = _ufs_file_triplet(file_id, user)
     version_a = body.version_a
