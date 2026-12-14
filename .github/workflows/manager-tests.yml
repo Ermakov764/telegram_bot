@@ -53,6 +53,11 @@ jobs:
           python scripts/test_manager_message_templates_js.py
           python scripts/test_manager_responsive_e2e.py
           python scripts/test_manager_file_preview.py
+          python scripts/test_manager_presenters.py
+          python scripts/test_ufs_client.py
+          python scripts/test_work_delivery_improvements.py
+          python scripts/test_admin_files_api.py
+          python scripts/test_webapp_pages_api.py
 
       - name: Production URL smoke (optional)
         if: ${{ vars.MANAGER_PANEL_URL != '' }}
