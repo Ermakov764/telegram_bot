@@ -81,3 +81,39 @@ def test_emergency_revocation_works_with_active_assignments(analytics_database, 
     with pytest.raises(staff_access.StaffAccessError, match="Данные изменились"):
         staff_access.change_staff_access(actor_id=1, telegram_id=2, role="manager",
                                         action="revoke", reason="Retry", expected_version=1)
+
+
+def test_redistribution_queue_contains_revoked_manager_and_clears_after_transfer(analytics_database, monkeypatch):
+    from bot import staff_access, admin_panel_list, admin_panel_support
+    from bot.config import settings
+    from bot.domain_models import ApplicationDraft, OrderDraft
+
+    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
+    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    monkeypatch.setattr(staff_access, "is_owner", lambda uid: uid == 1)
+    monkeypatch.setattr(settings, "crm_staff_from_db", False)
+    monkeypatch.setattr(settings, "manager_telegram_ids", "2,3")
+    st = storage.CRMState()
+    monkeypatch.setattr(storage, "store", st)
+    app = ApplicationDraft(id="owned", customer_telegram_id=9, status="in_progress")
+    app.manager_panel["owner_id"] = 2
+    st.applications[app.id] = app
+    st.orders["order"] = OrderDraft(id="order", application_id=app.id,
+                                    customer_telegram_id=9, manager_telegram_id=2, status="in_progress")
+    st.applications["free"] = ApplicationDraft(id="free", customer_telegram_id=8, status="awaiting_price")
+    with analytics_database.begin() as db:
+        db.add(crm_db.StaffGrantRow(telegram_id=2, role="manager", state="active",
+                                  version=1, issued_by=1, updated_at=staff_access._now()))
+    staff_access.change_staff_access(actor_id=1, telegram_id=2, role="manager",
+                                     action="suspend", reason="Emergency", expected_version=1)
+    result = admin_panel_list.list_admin_rows(st, manager_id="orphan")
+    assert [row["id"] for row in result["rows"]] == ["owned"]
+    assert result["counts"]["orphan"] == 1
+    assert result["rows"][0]["managerId"] == "2"
+    app.manager_panel["admin_orphan"] = True
+    admin_panel_support.admin_reassign(app, to_id=3, from_id=2, reason="Replacement", actor_id=1)
+    result = admin_panel_list.list_admin_rows(st, manager_id="orphan")
+    assert result["rows"] == []
+    assert result["counts"]["orphan"] == 0
+    assert st.orders["order"].manager_telegram_id == 3
+    assert app.manager_panel["transfers"][-1]["from"] == 2

@@ -111,6 +111,7 @@ def admin_reassign(
         }
     )
     app.manager_panel["owner_id"] = to_id
+    app.manager_panel.pop("admin_orphan", None)
     if order:
         order.manager_telegram_id = to_id
     app.manager_panel.pop("quote_draft", None)

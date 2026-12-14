@@ -178,7 +178,7 @@ def list_admin_rows(
             continue
         if manager_id not in ("all", "", "orphan") and row["managerId"] != manager_id:
             continue
-        if manager_id == "orphan" and row["managerId"]:
+        if manager_id == "orphan" and not row["orphan"]:
             continue
         if status == "late" and not row.get("late"):
             continue
