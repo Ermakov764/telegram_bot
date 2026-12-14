@@ -29,7 +29,7 @@ def _error(exc: StaffAccessError) -> HTTPException:
 
 
 async def owner_user(request: Request) -> WebAppUser:
-    from bot.admin_panel_api import admin_user
+    from bot.admin_api_deps import admin_user
 
     user = await admin_user(request)
     if storage.store.get_role(user.telegram_id) != "superuser":

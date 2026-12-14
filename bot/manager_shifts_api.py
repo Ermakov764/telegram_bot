@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from bot.admin_panel_api import admin_user
+from bot.admin_api_deps import admin_user
 from bot.manager_panel_api import manager_user
 from bot.manager_shifts import ShiftError, change_shift, coverage_gaps, create_shift, edit_shift, list_shifts
 from bot.webapp_auth import WebAppUser

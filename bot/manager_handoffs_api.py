@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from bot import manager_handoffs as service
 from bot import storage
-from bot.admin_panel_api import admin_user
+from bot.admin_api_deps import admin_user
 from bot.app_locks import application_lock
 from bot.manager_panel_api import manager_user
 from bot.webapp_auth import WebAppUser
