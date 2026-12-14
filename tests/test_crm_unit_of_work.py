@@ -229,3 +229,50 @@ def test_customer_menu_flags_survive_transaction_boundaries(runtime):
             assert st.customer_menu_dismiss_on_nav[1] is True
             assert st.customer_menu_badge_shown[1] == 3
     asyncio.run(scenario())
+
+
+def test_caught_nested_failure_rolls_back_outer_changes(runtime):
+    st, factory = runtime
+
+    async def scenario():
+        async with st.transaction():
+            st.applications["app"].topic = "outer change"
+            with pytest.raises(ValueError, match="nested failure"):
+                async with st.transaction():
+                    st.set_role(7, "manager")
+                    crm_db.enqueue_outbox("app", {"id": "nested-notice", "kind": "text"})
+                    raise ValueError("nested failure")
+            st.applications["app"].description = "after caught failure"
+        async with st.transaction():
+            assert st.applications["app"].topic == ""
+            assert st.applications["app"].description == ""
+            assert st.roles == {}
+    asyncio.run(scenario())
+    with factory() as db:
+        assert db.get(crm_db.OutboxRow, "nested-notice") is None
+
+
+def test_background_task_opens_new_session_after_parent_commit(runtime):
+    from bot.crm_transactions import current_session
+
+    st, _ = runtime
+
+    async def scenario():
+        ready = asyncio.Event()
+
+        async def background(parent_session):
+            await ready.wait()
+            assert current_session() is None
+            async with st.transaction():
+                assert current_session() is not parent_session
+                assert st.get_role(7) == "manager"
+                st.set_role(8, "executor")
+
+        async with st.transaction():
+            st.set_role(7, "manager")
+            task = asyncio.create_task(background(current_session()))
+        ready.set()
+        await task
+        async with st.transaction():
+            assert st.get_role(8) == "executor"
+    asyncio.run(scenario())

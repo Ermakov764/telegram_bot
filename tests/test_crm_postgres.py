@@ -105,3 +105,38 @@ def test_database_rejects_unbalanced_and_mutated_financial_journal(postgres_data
             db.execute(text("INSERT INTO crm_financial_operations "
                             "(id, source_key, operation_type, occurred_at, body) "
                             "VALUES ('unbalanced', 'bad', 'receipt', 'unknown', '{}')"))
+
+
+def test_read_only_transactions_preserve_postgres_rows(postgres_database, monkeypatch):
+    import asyncio
+    from dataclasses import asdict
+    from bot.crm_unit_of_work import PostgresStore
+    from bot.domain_models import ApplicationDraft
+
+    _, factory = postgres_database
+    monkeypatch.setattr(crm_db, "_Session", factory)
+    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
+    payload = CRMState().payload()
+    payload["applications"] = [asdict(ApplicationDraft(id="app", customer_telegram_id=7))]
+    payload["roles"] = {"7": "customer"}
+    with factory.begin() as db:
+        CRMRepository(db).import_payload(payload)
+
+    def versions():
+        with factory() as db:
+            return {
+                table: db.execute(text(f"SELECT xmin::text FROM {table} ORDER BY xmin::text")).scalars().all()
+                for table in ("crm_applications", "crm_store_aux", "crm_core_revision")
+            }
+
+    before = versions()
+    store = PostgresStore()
+
+    async def scenario():
+        for _ in range(3):
+            async with store.transaction():
+                assert store.applications["app"].customer_telegram_id == 7
+                assert store.get_role(7) == "customer"
+    asyncio.run(scenario())
+    assert versions() == before

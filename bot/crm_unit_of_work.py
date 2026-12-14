@@ -63,7 +63,11 @@ class PostgresStore:
 
         active = _current.get()
         if active is not None and active.active:
-            yield active
+            try:
+                yield active
+            except BaseException:
+                active.rollback_only = True
+                raise
             return
         loop = asyncio.get_running_loop()
         lock = _locks.setdefault(loop, asyncio.Lock())
