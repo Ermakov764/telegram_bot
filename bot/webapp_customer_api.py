@@ -145,6 +145,56 @@ async def post_customer_payment_extend_request(
     return {"ok": True, "application_id": app.id}
 
 
+async def _receipt_record_from_upload(
+    bot: Bot, *, app_id: str, actor_id: int, upload: UploadFile
+) -> dict:
+    raw = await upload.read()
+    if not raw:
+        raise HTTPException(400, "Пустой файл")
+    if len(raw) > _MAX_CUSTOMER_UPLOAD:
+        raise HTTPException(413, f"Файл больше {settings.customer_max_file_mb} МБ")
+    if attachment_too_large(len(raw)):
+        raise HTTPException(413, f"Файл больше {settings.customer_max_file_mb} МБ")
+    filename = (upload.filename or "receipt").strip()[:200] or "receipt"
+    mime = resolve_content_mime(
+        raw,
+        (upload.content_type or "").split(";", 1)[0].strip(),
+        filename,
+    )
+    from bot.file_service_client import ufs_enabled
+    from bot.ufs_file_ref import ufs_file_id
+    from bot.ufs_upload import mirror_to_ufs_or_fail
+
+    if ufs_enabled():
+        digest = hashlib.sha256(raw).hexdigest()
+        version_id = await mirror_to_ufs_or_fail(
+            scope_id=app_id,
+            actor_id=actor_id,
+            name=filename,
+            raw=raw,
+            idempotency_key=f"customer-payment:{app_id}:{digest}",
+            source="customer_payment",
+        )
+        return make_receipt_record(
+            file_id=ufs_file_id(version_id),
+            kind="document",
+            name=filename,
+            size=len(raw),
+            ufs_version_id=version_id,
+        )
+    as_photo = mime.startswith("image/") and not filename.lower().endswith(".pdf")
+    file_id, kind = await store_receipt_in_telegram(
+        bot, actor_id, raw, filename, as_photo=as_photo
+    )
+    return make_receipt_record(
+        file_id=file_id,
+        kind=kind,
+        name=filename,
+        size=len(raw),
+    )
+
+
+
 @router.post("/api/customer/applications/{app_id}/report-paid")
 async def post_customer_report_paid(
     app_id: str,
@@ -173,57 +223,12 @@ async def post_customer_report_paid(
         raise HTTPException(400, "Не больше 3 файлов за раз")
 
     async def run(bot: Bot) -> dict:
-        records: list[dict] = []
-        for up in uploads:
-            raw = await up.read()
-            if not raw:
-                raise HTTPException(400, "Пустой файл")
-            if len(raw) > _MAX_CUSTOMER_UPLOAD:
-                raise HTTPException(413, f"Файл больше {settings.customer_max_file_mb} МБ")
-            if attachment_too_large(len(raw)):
-                raise HTTPException(413, f"Файл больше {settings.customer_max_file_mb} МБ")
-            filename = (up.filename or "receipt").strip()[:200] or "receipt"
-            mime = resolve_content_mime(
-                raw,
-                (up.content_type or "").split(";", 1)[0].strip(),
-                filename,
+        records = [
+            await _receipt_record_from_upload(
+                bot, app_id=app.id, actor_id=user.telegram_id, upload=up
             )
-            from bot.file_service_client import ufs_enabled
-            from bot.ufs_file_ref import ufs_file_id
-            from bot.ufs_upload import mirror_to_ufs_or_fail
-
-            if ufs_enabled():
-                digest = hashlib.sha256(raw).hexdigest()
-                version_id = await mirror_to_ufs_or_fail(
-                    scope_id=app.id,
-                    actor_id=user.telegram_id,
-                    name=filename,
-                    raw=raw,
-                    idempotency_key=f"customer-payment:{app.id}:{digest}",
-                    source="customer_payment",
-                )
-                records.append(
-                    make_receipt_record(
-                        file_id=ufs_file_id(version_id),
-                        kind="document",
-                        name=filename,
-                        size=len(raw),
-                        ufs_version_id=version_id,
-                    )
-                )
-                continue
-            as_photo = mime.startswith("image/") and not filename.lower().endswith(".pdf")
-            file_id, kind = await store_receipt_in_telegram(
-                bot, user.telegram_id, raw, filename, as_photo=as_photo
-            )
-            records.append(
-                make_receipt_record(
-                    file_id=file_id,
-                    kind=kind,
-                    name=filename,
-                    size=len(raw),
-                )
-            )
+            for up in uploads
+        ]
         receipt = make_receipt_bundle(records)
         if app.payment_stages and (
             payment_stage != app.current_stage
