@@ -14,39 +14,21 @@ function element(tag, text, className) {
   if (className) node.className = className;
   return node;
 }
-async function apiRequest(path, body) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30000);
-  try {
-    const response = await fetch('/api/executor/payments' + path, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers: {'X-Telegram-Init-Data': tg?.initData || '', 'Content-Type':'application/json'},
-      body: body === undefined ? undefined : JSON.stringify(body),
-      cache:'no-store',
-      signal: controller.signal
-    });
-    if (!response.ok) {
-      const result = await response.json().catch(() => ({}));
-      throw new Error(typeof result.detail === 'string' ? result.detail : 'Не удалось выполнить действие. Повторите попытку.');
-    }
-    return await (path.endsWith('/receipt') ? response.blob() : response.json());
-  } finally {
-    clearTimeout(timeout);
-  }
-}
 async function api(path, body) {
-  const attempts = body === undefined ? 2 : 1;
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    try {
-      return await apiRequest(path, body);
-    } catch (error) {
-      if (!(error instanceof TypeError) && error.name !== 'AbortError') throw error;
-      if (attempt + 1 === attempts) {
-        throw new Error('Соединение прервалось. Проверьте интернет и повторите попытку.');
-      }
-      await new Promise(resolve => setTimeout(resolve, 750));
-    }
-  }
+  return window.SharedAPI.fetchResponse('/api/executor/payments' + path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: window.SharedAPI.authHeaders({ data: tg?.initData || '', headers: {'Content-Type': 'application/json'} }),
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store',
+  }, {
+    timeoutMs: 30000,
+    retries: 1,
+    networkMessage: 'Соединение прервалось. Проверьте интернет и повторите попытку.',
+    consume: response => window.SharedAPI.readResponse(response, {
+      blob: path.endsWith('/receipt'),
+      fallback: 'Не удалось выполнить действие. Повторите попытку.',
+    }),
+  });
 }
 
 function render() {

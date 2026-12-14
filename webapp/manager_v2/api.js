@@ -139,14 +139,10 @@
   }
   function authHeaders() {
     const headers = { Accept: "application/json", "Ngrok-Skip-Browser-Warning": "1" };
-    if (initData()) headers.Authorization = `tma ${initData()}`;
-    else if (devManagerId) headers["X-Dev-Manager-Id"] = devManagerId;
-    return headers;
+    return window.SharedAPI.authHeaders({ data: initData(), role: "Manager", devId: devManagerId, headers });
   }
   async function request(path, { method = "GET", body, version, requestId, blob = false, keepalive = false } = {}) {
     const generation = httpGeneration;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 60000);
     const headers = authHeaders();
     if (body !== undefined && !(body instanceof FormData)) {
       headers["Content-Type"] = "application/json";
@@ -155,29 +151,24 @@
     if (version !== undefined) headers["If-Match"] = String(version);
     if (requestId) headers["Idempotency-Key"] = requestId;
     try {
-      const response = await fetch(path, {
+      return await window.SharedAPI.fetchResponse(path, {
         method,
         body,
         headers,
-        signal: controller.signal,
         cache: "no-store",
         keepalive: Boolean(keepalive),
+      }, {
+        timeoutMs: 60000,
+        consume: response => {
+          if (generation !== httpGeneration) {
+            throw Object.assign(new Error("Ответ устарел — экран уже сменился"), { status: 409, stale: true });
+          }
+          return window.SharedAPI.readResponse(response, { blob, fallback: "Не удалось выполнить действие" });
+        },
       });
-      if (generation !== httpGeneration) {
-        throw Object.assign(new Error("Ответ устарел — экран уже сменился"), { status: 409, stale: true });
-      }
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        const error = new Error(typeof data.detail === "string" ? data.detail : "Не удалось выполнить действие");
-        error.status = response.status;
-        throw error;
-      }
-      return blob ? await response.blob() : await response.json();
     } catch (error) {
       if (error.name === "AbortError") throw new Error("Операция выполняется дольше обычного. Обновите карточку для проверки результата.");
       throw error;
-    } finally {
-      clearTimeout(timeout);
     }
   }
   window.ManagerAPI = Object.freeze({

@@ -60,25 +60,12 @@ function apiUrl(path) {
   return `${base}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
-function parseApiError(data, fallback) {
-  const d = data?.detail;
-  if (typeof d === "string") return d;
-  if (Array.isArray(d) && d.length) return d.map((x) => x.msg || x).join("; ");
-  return fallback;
-}
 
 function authHeaders() {
   const headers = { Accept: "application/json" };
-  if (window.location.hostname.includes("ngrok")) {
-    headers["ngrok-skip-browser-warning"] = "1";
-  }
-  if (tg?.initData) {
-    headers.Authorization = `tma ${tg.initData}`;
-    headers["X-Telegram-Init-Data"] = tg.initData;
-  }
-  const dev = document.querySelector('meta[name="dev-customer-id"]');
-  if (dev?.content) headers["X-Dev-Customer-Id"] = dev.content;
-  return headers;
+  if (window.location.hostname.includes("ngrok")) headers["ngrok-skip-browser-warning"] = "1";
+  return window.SharedAPI.authHeaders({ data: tg?.initData || "", role: "Customer",
+    devId: document.querySelector('meta[name="dev-customer-id"]')?.content || "", headers });
 }
 
 function telemetryId() {
@@ -92,7 +79,7 @@ function telemetryId() {
 function trackProduct(eventName, properties = {}) {
   if (!appId) return;
   const headers = { "Content-Type": "application/json", ...authHeaders() };
-  fetch(apiUrl("/api/superuser/telemetry/events"), {
+  window.SharedAPI.fetchResponse(apiUrl("/api/superuser/telemetry/events"), {
     method: "POST",
     headers,
     keepalive: true,
@@ -308,25 +295,10 @@ function renderView(data) {
 }
 
 async function apiGet(path) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 20000);
-  let res;
-  try {
-    res = await fetch(apiUrl(path), {
-      headers: authHeaders(),
-      signal: ctrl.signal,
-    });
-  } catch (e) {
-    if (e.name === "AbortError") {
-      throw new Error("Таймаут загрузки — проверьте туннель и перезапуск бота.");
-    }
-    throw e;
-  } finally {
-    clearTimeout(timer);
-  }
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(parseApiError(body, res.statusText || "Ошибка загрузки"));
-  return body;
+  const response = await window.SharedAPI.fetchResponse(apiUrl(path), { headers: authHeaders() }, {
+    timeoutMs: 20000, timeoutMessage: "Таймаут загрузки — проверьте туннель и перезапуск бота.",
+  });
+  return window.SharedAPI.readResponse(response, { fallback: "Ошибка загрузки" });
 }
 
 async function apiPostFiles(path, files) {
@@ -339,10 +311,8 @@ async function apiPostFiles(path, files) {
   }
   const headers = authHeaders();
   delete headers.Accept;
-  const res = await fetch(apiUrl(path), { method: "POST", headers, body: fd });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(parseApiError(body, res.statusText || "Не удалось отправить"));
-  return body;
+  const res = await window.SharedAPI.fetchResponse(apiUrl(path), { method: "POST", headers, body: fd });
+  return window.SharedAPI.readResponse(res, { fallback: "Не удалось отправить" });
 }
 
 async function loadPayment() {

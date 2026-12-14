@@ -558,7 +558,7 @@ function withNgrokBrowserBypass(url) {
 /** Короткие ссылки для скачивания (без initData в адресе). */
 async function fetchDownloadLinkPaths(contentPath) {
   const apiPath = String(contentPath || "").replace(/\/content\/?$/, "/download-url");
-  const res = await fetch(apiUrl(apiPath), { headers: buildAuthHeaders() });
+  const res = await window.SharedAPI.fetchResponse(apiUrl(apiPath), { headers: buildAuthHeaders() });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(parseApiError(data, "Не удалось подготовить ссылку для скачивания"));
@@ -599,25 +599,13 @@ function normalizePickedFile(file) {
 }
 
 function parseApiError(data, fallback) {
-  const d = data?.detail;
-  if (typeof d === "string") return d;
-  if (Array.isArray(d) && d.length) return d.map((x) => x.msg || x).join("; ");
-  return fallback;
+  return window.SharedAPI.responseError(data, undefined, fallback).message;
 }
 
 function buildAuthHeaders(extra = {}) {
   const headers = { ...extra };
-  if (window.location.hostname.includes("ngrok")) {
-    headers["ngrok-skip-browser-warning"] = "1";
-  }
-  const id = initData();
-  if (id) {
-    headers["X-Telegram-Init-Data"] = id;
-    headers["Authorization"] = `tma ${id}`;
-  } else if (devManagerId) {
-    headers["X-Dev-Manager-Id"] = devManagerId;
-  }
-  return headers;
+  if (window.location.hostname.includes("ngrok")) headers["ngrok-skip-browser-warning"] = "1";
+  return window.SharedAPI.authHeaders({ data: initData(), role: "Manager", devId: devManagerId, headers });
 }
 
 function clearFileCache() {
@@ -628,25 +616,10 @@ function clearFileCache() {
 }
 
 async function fetchFileBlob(contentPath) {
-  const headers = buildAuthHeaders();
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 120000);
-  let res;
-  try {
-    res = await fetch(apiUrl(contentPath), { headers, signal: ctrl.signal });
-  } catch (e) {
-    if (e.name === "AbortError") {
-      throw new Error("Таймаут загрузки файла");
-    }
-    throw e;
-  } finally {
-    clearTimeout(timer);
-  }
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(parseApiError(data, "Не удалось загрузить файл"));
-  }
-  return res.blob();
+  const response = await window.SharedAPI.fetchResponse(apiUrl(contentPath), { headers: buildAuthHeaders() }, {
+    timeoutMs: 120000, timeoutMessage: "Таймаут загрузки файла",
+  });
+  return window.SharedAPI.readResponse(response, { blob: true, fallback: "Не удалось загрузить файл" });
 }
 
 function normalizeAttachmentDisplayName(raw) {
@@ -1322,19 +1295,9 @@ async function api(path, options = {}) {
     "Content-Type": "application/json",
     ...(options.headers || {}),
   });
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 20000);
-  let res;
-  try {
-    res = await fetch(apiUrl(path), { ...options, headers, signal: ctrl.signal });
-  } catch (e) {
-    if (e.name === "AbortError") {
-      throw new Error("Таймаут API — проверьте туннель и бота.");
-    }
-    throw e;
-  } finally {
-    clearTimeout(timer);
-  }
+  const res = await window.SharedAPI.fetchResponse(apiUrl(path), { ...options, headers }, {
+    timeoutMs: 20000, timeoutMessage: "Таймаут API — проверьте туннель и бота.",
+  });
   const ct = res.headers.get("content-type") || "";
   const data = ct.includes("application/json")
     ? await res.json().catch(() => ({}))
@@ -2240,24 +2203,9 @@ function syncMainButton() {
 
 async function apiForm(path, formData, { timeoutMs = 120000 } = {}) {
   const headers = buildAuthHeaders();
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  let res;
-  try {
-    res = await fetch(apiUrl(path), {
-      method: "POST",
-      headers,
-      body: formData,
-      signal: ctrl.signal,
-    });
-  } catch (e) {
-    if (e.name === "AbortError") {
-      throw new Error("Таймаут отправки файла");
-    }
-    throw e;
-  } finally {
-    clearTimeout(timer);
-  }
+  const res = await window.SharedAPI.fetchResponse(apiUrl(path), { method: "POST", headers, body: formData }, {
+    timeoutMs: timeoutMs, timeoutMessage: "Таймаут отправки файла",
+  });
   const ct = res.headers.get("content-type") || "";
   const data = ct.includes("application/json")
     ? await res.json().catch(() => ({}))
@@ -3116,7 +3064,7 @@ async function renderXlsxPreviewFromServer(fileMeta, body) {
     return;
   }
   const headers = buildAuthHeaders({ Accept: "application/json" });
-  const res = await fetch(apiUrl(path), { headers });
+  const res = await window.SharedAPI.fetchResponse(apiUrl(path), { headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(parseApiError(data, "Не удалось подготовить просмотр Excel"));
@@ -4141,7 +4089,7 @@ async function loadDevConfig() {
   const meta = document.querySelector('meta[name="dev-manager-id"]')?.content;
   if (meta) devManagerId = meta;
   try {
-    const res = await fetch(apiUrl("/api/webapp-config"));
+    const res = await window.SharedAPI.fetchResponse(apiUrl("/api/webapp-config"));
     const cfg = await res.json();
     if (cfg.dev_bypass && cfg.dev_manager_id) {
       devManagerId = String(cfg.dev_manager_id);

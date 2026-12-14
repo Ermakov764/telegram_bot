@@ -2,7 +2,7 @@ name: Manager panel tests
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, refactoring]
   pull_request:
 
 jobs:
@@ -27,6 +27,15 @@ jobs:
         run: |
           python -m ruff check bot services/file_service/app tests
           python -m pytest tests -q
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Shared frontend transport regression tests
+        run: |
+          node scripts/test_shared_transport.cjs
+          node scripts/test_shared_frontend.cjs
 
       - name: Run admin and manager test suite
         env:
