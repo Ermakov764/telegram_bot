@@ -15,7 +15,10 @@ async def run_polling(
     from bot.executor_notify import notification_retry_loop
     from bot.order_reminders import reminder_loop
 
+    from bot.crm_unit_of_work import TelegramCRMTransaction
+
     dispatcher = Dispatcher(storage=MemoryStorage())
+    dispatcher.update.outer_middleware(TelegramCRMTransaction())
     tasks: list[asyncio.Task] = []
     try:
         for router in routers:

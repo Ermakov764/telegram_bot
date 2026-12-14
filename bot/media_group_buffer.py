@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextvars import Context
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 
@@ -30,7 +31,10 @@ async def _flush(
             return
         batch.sort(key=lambda m: m.message_id)
         try:
-            await on_batch(batch)
+            from bot.crm_unit_of_work import transaction
+
+            async with transaction():
+                await on_batch(batch)
         except Exception:
             log.exception("media_group on_batch failed key=%s", key)
             try:
@@ -58,4 +62,4 @@ def schedule_media_group(
     task = _tasks.get(key)
     if task and not task.done():
         task.cancel()
-    _tasks[key] = asyncio.create_task(_flush(key, on_batch))
+    _tasks[key] = asyncio.create_task(_flush(key, on_batch), context=Context())

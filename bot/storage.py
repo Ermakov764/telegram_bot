@@ -1,4 +1,4 @@
-"""Shared application state with PostgreSQL persistence and JSON fallback."""
+"""CRM domain working set and isolated legacy fixture adapter."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ DATA_FILE = DATA_DIR / "store.json"
 _ADMINISTRATION_ROLES = frozenset({"administrator", "superuser"})
 
 
-class MemoryStore:
+class CRMState:
     def __init__(self) -> None:
         self.roles: dict[int, str] = {}
         self.executor_paused: list[int] = []
@@ -86,7 +86,6 @@ class MemoryStore:
         self.file_access_logs: list[dict[str, Any]] = []
         self.settings_versions: list[dict[str, Any]] = []
         self.sla_state: dict[str, dict[str, Any]] = {}
-        self._load()
 
     def _load_core(self, raw: dict[str, Any]) -> None:
         self.manager_workspace = raw.get("manager_workspace", {})
@@ -487,21 +486,20 @@ class MemoryStore:
 
 
 
-    def save(self) -> None:
-        payload = {
+    def payload(self) -> dict[str, Any]:
+        return {
             **self._payload_core(),
             **self._payload_executor_owner(),
             **self._payload_audit(),
         }
-        from bot.crm_entities import sync_payload as sync_normalized
-        from bot.crm_store import sync_payload
 
-        sync_payload(payload)
-        sync_normalized(payload)
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = DATA_FILE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, DATA_FILE)
+    def save(self) -> None:
+        from bot.crm_unit_of_work import current_working_set
+
+        work = current_working_set()
+        if work.state is not self:
+            raise RuntimeError("Cannot save a working set from another transaction")
+        work.repository.save(self.payload())
 
     def get_role(self, user_id: int) -> str | None:
         return self.roles.get(user_id)
@@ -3361,4 +3359,35 @@ class MemoryStore:
         return created, None
 
 
-store = MemoryStore()
+class MemoryStore(CRMState):
+    """Legacy JSON adapter for offline fixtures and migration tools only."""
+
+    def __init__(self):
+        super().__init__()
+        self._load()
+
+    def save(self):
+        from bot.crm_entities import sync_payload as sync_normalized
+        from bot.crm_store import sync_payload
+
+        payload = self.payload()
+        sync_payload(payload)
+        sync_normalized(payload)
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = DATA_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, DATA_FILE)
+
+
+def _runtime_store():
+    from bot.config import settings
+    from bot.crm_unit_of_work import PostgresStore
+
+    if settings.crm_database_url.strip():
+        return PostgresStore()
+    if settings.webapp_production:
+        raise RuntimeError("CRM_DATABASE_URL and an imported PostgreSQL CRM are required")
+    return MemoryStore()
+
+
+store = _runtime_store()

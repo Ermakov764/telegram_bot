@@ -75,6 +75,11 @@ class CRMRepository:
 
     def save(self, payload):
         payload = deepcopy(payload)
+        for collection in ("applications", "orders", "work_tasks"):
+            records = payload.get(collection, [])
+            identifiers = [row.get("id") for row in records]
+            if any(not identifier for identifier in identifiers) or len(set(identifiers)) != len(identifiers):
+                raise DomainError(ErrorCode.CONFLICT, f"Некорректные идентификаторы {collection}")
         self._save_stages(payload["applications"])
         self._save_conversations(payload)
         now = datetime.now(timezone.utc)
@@ -130,7 +135,10 @@ class CRMRepository:
             for scope, messages in groups:
                 for position, message in enumerate(messages):
                     identifier = str(message.get("msg_id") or message.get("id") or f"legacy:{position}")
-                    wanted[(collection, str(scope), identifier)] = (position, message)
+                    key = (collection, str(scope), identifier)
+                    if key in wanted:
+                        raise DomainError(ErrorCode.CONFLICT, "Повторяющийся идентификатор сообщения")
+                    wanted[key] = (position, message)
         existing = {(row.collection, row.scope, row.message_id): row
                     for row in self.db.scalars(select(ConversationRecord)).all()}
         for key, row in existing.items():

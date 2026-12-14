@@ -216,23 +216,26 @@ async def notification_retry_loop(bot: Bot) -> None:
     import asyncio
     while True:
         try:
-            await retry_stage_notifications(bot)
-            from bot.manager_stage_specs import notify_stage_specs
-            await notify_stage_specs(bot)
-            from bot.manager_outbox_delivery import flush_outbox
-            for application in list(store.applications.values()):
-                if application.manager_panel.get("outbox"):
-                    await flush_outbox(store, application, bot)
-            await retry_manager_notifications(bot)
-            from bot.manager_delivery import flush_manager_events
-            await flush_manager_events(bot)
-            await retry_work_notifications(bot)
-            await retry_revision_notifications(bot)
-            from bot.executor_offers import notify_pending_offers
-            await notify_pending_offers(bot, [row for row in store.executor_offers if row.get("status") == "pending" and not row.get("notified_at")])
-            executor_ids = {o.executor_telegram_id for o in store.orders.values() if o.executor_telegram_id}
-            for executor_id in executor_ids:
-                await notify_executor_messages(bot, executor_id)
+            from bot.crm_unit_of_work import transaction
+
+            async with transaction():
+                await retry_stage_notifications(bot)
+                from bot.manager_stage_specs import notify_stage_specs
+                await notify_stage_specs(bot)
+                from bot.manager_outbox_delivery import flush_outbox
+                for application in list(store.applications.values()):
+                    if application.manager_panel.get("outbox"):
+                        await flush_outbox(store, application, bot)
+                await retry_manager_notifications(bot)
+                from bot.manager_delivery import flush_manager_events
+                await flush_manager_events(bot)
+                await retry_work_notifications(bot)
+                await retry_revision_notifications(bot)
+                from bot.executor_offers import notify_pending_offers
+                await notify_pending_offers(bot, [row for row in store.executor_offers if row.get("status") == "pending" and not row.get("notified_at")])
+                executor_ids = {o.executor_telegram_id for o in store.orders.values() if o.executor_telegram_id}
+                for executor_id in executor_ids:
+                    await notify_executor_messages(bot, executor_id)
         except Exception:
             log.exception("Notification retry loop failed")
         await asyncio.sleep(60)

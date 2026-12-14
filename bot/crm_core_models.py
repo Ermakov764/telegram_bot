@@ -59,3 +59,12 @@ class FinancialPosting(Base):
     side: Mapped[str] = mapped_column(String(6), primary_key=True)
     account: Mapped[str] = mapped_column(String(40), index=True)
     amount_kopecks: Mapped[int] = mapped_column(BigInteger)
+
+
+class ApiReplayRow(Base):
+    __tablename__ = "crm_api_replays"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    response: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -148,7 +148,13 @@ async def api_contract_idempotency(request: Request, call_next):
         return await call_next(request)
     identity = _idempotency_identity(request)
     cache_key = f"{identity}:{request.method}:{request.url.path}:{key}"
-    cached = _API_IDEMPOTENCY.get(cache_key)
+    from bot.crm_idempotency import load_response, save_response
+
+    fingerprint = hashlib.sha256(request.url.query.encode() + b"\0" + await request.body()).hexdigest()
+    try:
+        cached = load_response(cache_key, fingerprint, _API_IDEMPOTENCY)
+    except DomainError as exc:
+        return await domain_error_response(request, exc)
     if cached:
         status, body, media_type, actor_meta = cached
         from bot.contract_api import _role, api_actor, revalidate_idempotency_guards
@@ -201,10 +207,8 @@ async def api_contract_idempotency(request: Request, call_next):
     body = b""
     async for chunk in response.body_iterator:
         body += chunk if isinstance(chunk, bytes) else str(chunk).encode()
-    if len(_API_IDEMPOTENCY) >= 512:
-        for stale_key in list(_API_IDEMPOTENCY)[:128]:
-            _API_IDEMPOTENCY.pop(stale_key, None)
-    _API_IDEMPOTENCY[cache_key] = (response.status_code, body, media_type, actor_meta)
+    save_response(cache_key, fingerprint,
+                  (response.status_code, body, media_type, actor_meta), _API_IDEMPOTENCY)
     headers = {
         name: value
         for name, value in response.headers.items()
@@ -224,6 +228,19 @@ from bot.domain_errors import DomainError
 app.add_exception_handler(StarletteHTTPException, api_contract_http_error)
 app.add_exception_handler(RequestValidationError, api_contract_validation_error)
 app.add_exception_handler(DomainError, domain_error_response)
+
+
+@app.middleware("http")
+async def crm_request_transaction(request: Request, call_next):
+    from bot.crm_unit_of_work import transaction
+
+    if not request.url.path.startswith(("/api/", "/materials/", "/r/")):
+        return await call_next(request)
+    async with transaction() as work:
+        response = await call_next(request)
+        if work is not None and response.status_code >= 400:
+            work.rollback_only = True
+        return response
 
 
 @app.middleware("http")

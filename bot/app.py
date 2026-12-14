@@ -46,15 +46,14 @@ def _apply_ngrok_public_url() -> None:
 async def main() -> None:
     with _single_instance_lock():
         _apply_ngrok_public_url()
-        try:
-            from bot.crm_db import init_crm_db
-            from bot.crm_outbox import hydrate_outbox_from_pg
-            from bot.storage import store as memory_store
+        from bot.crm_db import init_crm_db
+        from bot.crm_outbox import hydrate_outbox_from_pg
+        from bot.crm_unit_of_work import transaction
+        from bot.storage import store
 
-            init_crm_db()
-            hydrate_outbox_from_pg(memory_store)
-        except Exception:
-            log.exception("CRM PostgreSQL init skipped")
+        init_crm_db()
+        async with transaction():
+            hydrate_outbox_from_pg(store)
         if not settings.bot_token.strip():
             raise SystemExit(
                 "Задайте BOT_TOKEN в .env (скопируйте из .env.example). Токен: @BotFather"

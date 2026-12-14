@@ -59,27 +59,30 @@ async def send_due_reminders(bot: Bot, st: MemoryStore = store, now: datetime | 
 async def reminder_loop(bot: Bot) -> None:
     while True:
         try:
-            await send_due_reminders(bot)
-            from bot.lifecycle import run_lifecycle_tick
-            await run_lifecycle_tick(bot)
-            from bot.customer_acceptance import process_acceptances
-            await process_acceptances(bot)
-            from bot.customer_disputes import notify_disputes, notify_dispute_resolutions
-            await notify_disputes(bot)
-            await notify_dispute_resolutions(bot)
-            from bot.executor_difficulty import notify_difficulties
-            await notify_difficulties(bot)
-            from bot.executor_payout import send_receipt, notify_payout_started, notify_requisites_confirmed, notify_requisites_change, payout_active
-            for payout in list(store.executor_payouts):
-                order = store.orders.get(payout.get("order_id"))
-                if payout_active(order, payout) and (not payout.get("executor_request_notified") or not payout.get("manager_request_notified")):
-                    await notify_payout_started(bot, order, payout)
-                if order and payout.get("manager_change_notice_pending"):
-                    await notify_requisites_change(bot, order, payout)
-                if payout_active(order, payout) and payout.get("status") == "requisites_confirmed":
-                    await notify_requisites_confirmed(bot, order, payout)
-                if order and payout.get("receipt_pending"):
-                    await send_receipt(bot, order, payout)
+            from bot.crm_unit_of_work import transaction
+
+            async with transaction():
+                await send_due_reminders(bot)
+                from bot.lifecycle import run_lifecycle_tick
+                await run_lifecycle_tick(bot)
+                from bot.customer_acceptance import process_acceptances
+                await process_acceptances(bot)
+                from bot.customer_disputes import notify_disputes, notify_dispute_resolutions
+                await notify_disputes(bot)
+                await notify_dispute_resolutions(bot)
+                from bot.executor_difficulty import notify_difficulties
+                await notify_difficulties(bot)
+                from bot.executor_payout import send_receipt, notify_payout_started, notify_requisites_confirmed, notify_requisites_change, payout_active
+                for payout in list(store.executor_payouts):
+                    order = store.orders.get(payout.get("order_id"))
+                    if payout_active(order, payout) and (not payout.get("executor_request_notified") or not payout.get("manager_request_notified")):
+                        await notify_payout_started(bot, order, payout)
+                    if order and payout.get("manager_change_notice_pending"):
+                        await notify_requisites_change(bot, order, payout)
+                    if payout_active(order, payout) and payout.get("status") == "requisites_confirmed":
+                        await notify_requisites_confirmed(bot, order, payout)
+                    if order and payout.get("receipt_pending"):
+                        await send_receipt(bot, order, payout)
         except Exception:
             log.exception("Reminder loop failed")
         await asyncio.sleep(300)

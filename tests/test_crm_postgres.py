@@ -1,0 +1,84 @@
+"""PostgreSQL process isolation. Uses a newly created disposable database only."""
+import os
+import subprocess
+import sys
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import sessionmaker
+
+from bot import crm_db
+from bot.crm_repositories import CRMRepository
+from bot.storage import CRMState
+
+
+@pytest.fixture
+def postgres_database():
+    url = os.environ.get("CRM_TEST_ADMIN_URL")
+    if not url:
+        pytest.skip("CRM_TEST_ADMIN_URL is required for PostgreSQL integration tests")
+    name = "crm_test_" + uuid4().hex
+    admin = create_engine(url, isolation_level="AUTOCOMMIT")
+    with admin.connect() as connection:
+        connection.execute(text(f'CREATE DATABASE "{name}"'))
+    isolated_url = make_url(url).set(database=name).render_as_string(hide_password=False)
+    engine = create_engine(isolated_url)
+    crm_db.Base.metadata.create_all(engine)
+    try:
+        yield isolated_url, sessionmaker(engine, expire_on_commit=False)
+    finally:
+        engine.dispose()
+        with admin.connect() as connection:
+            connection.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+        admin.dispose()
+
+
+def test_independent_backends_cannot_overwrite_committed_state(postgres_database):
+    url, factory = postgres_database
+    with factory.begin() as db:
+        CRMRepository(db).import_payload(CRMState().payload())
+    code = '''
+import asyncio
+from bot.storage import store
+async def run():
+    async with store.transaction():
+        value = store.sequences.get("concurrent", 0)
+        await asyncio.sleep(0.3)
+        store.sequences["concurrent"] = value + 1
+        store.save()
+asyncio.run(run())
+'''
+    env = {**os.environ, "CRM_DATABASE_URL": url, "WEBAPP_PRODUCTION": "false"}
+    processes = [subprocess.Popen([sys.executable, "-c", code], env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                 for _ in range(3)]
+    for process in processes:
+        stdout, stderr = process.communicate(timeout=45)
+        assert process.returncode == 0, stdout + stderr
+    with factory() as db:
+        assert CRMRepository(db).load()["sequences"]["concurrent"] == 3
+
+
+def test_postgres_import_readback_and_failure_rollback(postgres_database, monkeypatch):
+    from bot.crm_migration import import_and_verify
+
+    _, factory = postgres_database
+    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
+    payload = CRMState().payload()
+    payload["owner_events"] = [{"event_id": "legacy", "event_name": "application_submitted",
+                                "origin": "domain", "occurred_at": "2026-01-01T00:00:00+00:00"}]
+    with pytest.raises(RuntimeError, match="injected"):
+        with factory.begin() as db:
+            assert import_and_verify(db, payload)["verified"]
+            raise RuntimeError("injected")
+    with factory() as db:
+        assert CRMRepository(db).revision() is None
+        assert db.get(crm_db.OwnerAnalyticsEventRow, "legacy") is None
+    with factory.begin() as db:
+        assert import_and_verify(db, payload)["imported"]
+        assert not import_and_verify(db, payload)["imported"]
+    with factory() as db:
+        assert db.get(crm_db.OwnerAnalyticsEventRow, "legacy") is not None
