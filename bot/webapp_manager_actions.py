@@ -10,6 +10,7 @@ from bot.customer_notify import (
     notify_customer_application_terminal,
     notify_customer_manager_reply,
 )
+from bot.domain_statuses import ApplicationStatus, OrderStatus
 from bot.storage import store
 
 log = logging.getLogger("webapp_manager")
@@ -28,7 +29,7 @@ async def claim_application(bot: Bot, app, *, manager_id: int) -> tuple[bool, st
 async def complete_application(
     bot: Bot, app, *, manager_id: int
 ) -> tuple[bool, str | None]:
-    updated, err = store.terminalize_application(app.id, status="closed")
+    updated, err = store.terminalize_application(app.id, status=ApplicationStatus.CLOSED.value)
     if not updated:
         return False, err
     await notify_customer_application_terminal(bot, updated, manager_id=manager_id)
@@ -72,7 +73,7 @@ async def advance_order_step(
 async def complete_order(
     bot: Bot, order, *, manager_id: int
 ) -> tuple[bool, str | None]:
-    updated, err = store.terminalize_order(order.id, status="closed")
+    updated, err = store.terminalize_order(order.id, status=ApplicationStatus.CLOSED.value)
     if not updated:
         return False, err
     if updated.status == "payout_pending":
@@ -88,7 +89,7 @@ async def complete_order(
 async def refuse_order(
     bot: Bot, order, *, manager_id: int
 ) -> tuple[bool, str | None]:
-    updated, err = store.terminalize_order(order.id, status="cancelled")
+    updated, err = store.terminalize_order(order.id, status=ApplicationStatus.CANCELLED.value)
     if not updated:
         return False, err
     app = store.applications.get(updated.application_id)
@@ -100,7 +101,7 @@ async def refuse_order(
 async def refuse_application(
     bot: Bot, app, *, manager_id: int
 ) -> tuple[bool, str | None]:
-    updated, err = store.terminalize_application(app.id, status="cancelled")
+    updated, err = store.terminalize_application(app.id, status=ApplicationStatus.CANCELLED.value)
     if not updated:
         return False, err
     await notify_customer_application_terminal(bot, updated, manager_id=manager_id)
@@ -124,7 +125,7 @@ async def confirm_payment(
     )
     if not updated:
         return None, err
-    if updated.status == "awaiting_payment":
+    if updated.status == ApplicationStatus.AWAITING_PAYMENT:
         line = (
             "Поступление зафиксировано частично. "
             f"Осталось доплатить {updated.amount_due()} ₽."
@@ -150,7 +151,7 @@ async def confirm_payment(
     number = escape_html(updated.customer_number or updated.id[:8])
     order = store.order_for_application(updated.id)
     payment_text = f"<b>{escape_html(line)}</b>\nЗаявка {number} · {escape_html(updated.topic or 'Работа')}"
-    if order and updated.status != "awaiting_payment":
+    if order and updated.status != ApplicationStatus.AWAITING_PAYMENT:
         payment_text += "\nЗаявка оформлена как заказ. Статус доступен в разделе «Мои заказы»."
     try:
         await upsert_customer_payment_notice(bot, updated, payment_text, reply_markup=customer_quote_notify_kb(updated.id))
@@ -175,7 +176,7 @@ async def confirm_payment(
                 hint="Оплата подтверждена. Менеджер подбирает исполнителя.",
                 manager_id=manager_id,
             )
-        elif order.status == "in_progress":
+        elif order.status == OrderStatus.IN_PROGRESS:
             await notify_customer_manager_reply(
                 bot,
                 updated,

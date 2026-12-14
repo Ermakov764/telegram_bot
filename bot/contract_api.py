@@ -13,6 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from bot.domain_statuses import ApplicationStatus, OrderStatus
 from bot.contract_schemas import (
     ApplicationCreateIn,
     QuoteRequestIn,
@@ -345,7 +346,7 @@ async def create_application_file_upload(
     app = find_app(application_id)
     if not app or app.customer_telegram_id != user.telegram_id:
         raise HTTPException(404, "Заявка не найдена")
-    if app.status not in {"draft", "awaiting_price", "needs_materials"}:
+    if app.status not in {ApplicationStatus.DRAFT, ApplicationStatus.AWAITING_PRICE, ApplicationStatus.NEEDS_MATERIALS}:
         raise HTTPException(409, "Добавление материалов на этом этапе недоступно")
     from bot.application_attachments import draft_attachments_limit
 
@@ -503,7 +504,7 @@ async def create_quote(
                 }
             )
         values["stagePlan"] = plan
-    if role == "manager" and app.status in {"awaiting_price", "quote_sent", "awaiting_requisites"}:
+    if role == "manager" and app.status in {ApplicationStatus.AWAITING_PRICE, ApplicationStatus.QUOTE_SENT, ApplicationStatus.AWAITING_REQUISITES}:
         store.claim_application(app.id, user.telegram_id)
     await manager_quote(store, app, user, {"values": values, "tariff": tariff or {}}, deliver=False)
     app = store.applications.get(app.id)
@@ -538,7 +539,7 @@ async def create_payment_schedule(
     app = find_app(application_id)
     if not app:
         raise HTTPException(404, "Заявка не найдена")
-    if app.status not in {"quote_sent", "awaiting_price", "needs_materials"}:
+    if app.status not in {ApplicationStatus.QUOTE_SENT, ApplicationStatus.AWAITING_PRICE, ApplicationStatus.NEEDS_MATERIALS}:
         raise HTTPException(409, "График уже зафиксирован")
     if not app.price_rub:
         raise HTTPException(409, "Сначала назначьте цену")
@@ -581,7 +582,7 @@ async def create_payment_receipt_upload(
     app, _order, index, _stage = find_payment(payment_id)
     if app.customer_telegram_id != user.telegram_id:
         raise HTTPException(403, "Платёж недоступен")
-    if app.status != "awaiting_payment":
+    if app.status != ApplicationStatus.AWAITING_PAYMENT:
         raise HTTPException(409, "Оплата сейчас не ожидается")
     if store.has_open_payment_verify(app.id):
         raise HTTPException(409, "Оплата уже на проверке")
@@ -718,7 +719,7 @@ async def confirm_paid(
     app, _order, index, _stage = find_payment(payment_id)
     require_application_manager(app, user)
     require_current_payment(app, index)
-    if app.status != "awaiting_payment":
+    if app.status != ApplicationStatus.AWAITING_PAYMENT:
         raise HTTPException(409, "Платёж не ожидает подтверждения")
     if not app.payment_receipt:
         raise HTTPException(409, "Заказчик не сообщил об оплате")
@@ -959,7 +960,7 @@ async def create_revision(
     order = find_order(order_id)
     if not order:
         raise HTTPException(404, "Заказ не найден")
-    if order.status in {"closed", "cancelled", "refund_pending"}:
+    if order.status in {OrderStatus.CLOSED, OrderStatus.CANCELLED, OrderStatus.REFUND_PENDING}:
         raise HTTPException(409, "Заказ уже завершён")
     deadline = body.deadline.strip()
     if deadline:
@@ -979,7 +980,7 @@ async def create_revision(
     }
     order.revision_events.append(event)
     old_status = order.status
-    if body.revision_type == "defect" and order.status in {"quality_review", "quality_accepted", "delivered"}:
+    if body.revision_type == "defect" and order.status in {OrderStatus.QUALITY_REVIEW, OrderStatus.QUALITY_ACCEPTED, OrderStatus.DELIVERED}:
         from bot.audit import record_status_change
 
         order.status = "revision"
@@ -1008,7 +1009,7 @@ async def deliver_order(order_id: str, user: WebAppUser = Depends(api_actor)) ->
     order = find_order(order_id)
     if not order:
         raise HTTPException(404, "Заказ не найден")
-    if order.status == "quality_review":
+    if order.status == OrderStatus.QUALITY_REVIEW:
         raise HTTPException(409, "Сначала примите работу через quality-checks")
     updated, error = store.advance_order(order.id, action="deliver_accepted")
     if not updated:
