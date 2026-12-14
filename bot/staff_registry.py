@@ -111,3 +111,19 @@ def upsert_staff_role(*, telegram_id: int, role: str, active: bool = True, note:
             row.updated_at = now
         db.commit()
     invalidate_staff_cache()
+
+
+def filter_revoked_ids(candidates: set[int], role: str) -> set[int]:
+    """Explicit database revocation overrides legacy environment allowlists."""
+    from bot import crm_db
+
+    if not candidates or not crm_db.crm_pg_enabled():
+        return candidates
+    crm_db.init_crm_db()
+    with crm_db.session() as db:
+        revoked = db.scalars(crm_db.select(crm_db.StaffGrantRow.telegram_id).where(
+            crm_db.StaffGrantRow.role == role,
+            crm_db.StaffGrantRow.state != "active",
+            crm_db.StaffGrantRow.telegram_id.in_(candidates),
+        )).all()
+        return candidates - set(revoked)

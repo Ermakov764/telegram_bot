@@ -290,10 +290,6 @@ def change_staff_access(*, actor_id: int, telegram_id: int, role: str,
                    "revoke": {"active", "suspended"}}
         if current_state not in allowed[action]:
             raise StaffAccessError("BAD_STATE", "Действие недоступно для этого состояния")
-        if action in {"suspend", "revoke"} and (work := _active_work(telegram_id, role)):
-            raise StaffAccessError(
-                "ACTIVE_WORK", f"Сначала передайте открытые заявки и задачи: {work}",
-            )
         if action == "restore":
             active = db.scalars(select(crm_db.StaffGrantRow)
                                 .where(crm_db.StaffGrantRow.telegram_id == telegram_id,

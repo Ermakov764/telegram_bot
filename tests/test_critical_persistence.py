@@ -55,3 +55,29 @@ def test_crm_write_failure_propagates_before_json_replace(tmp_path, monkeypatch)
         with pytest.raises(RuntimeError, match="database unavailable"):
             st.save()
     assert target.read_text() == '{"previous": true}'
+
+
+def test_emergency_revocation_works_with_active_assignments(analytics_database, monkeypatch):
+    from bot import staff_access, staff_registry
+    from bot.config import settings
+
+    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
+    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    monkeypatch.setattr(staff_access, "is_owner", lambda uid: uid == 1)
+    monkeypatch.setattr(staff_access, "_active_work", lambda uid, role: 5)
+    monkeypatch.setattr(settings, "crm_staff_from_db", False)
+    monkeypatch.setattr(settings, "manager_telegram_ids", "2")
+    with analytics_database() as db:
+        db.add(crm_db.StaffGrantRow(telegram_id=2, role="manager", state="active",
+                                  version=1, issued_by=1, updated_at=staff_access._now()))
+        db.commit()
+    result = staff_access.change_staff_access(actor_id=1, telegram_id=2, role="manager",
+                                              action="revoke", reason="Account compromised", expected_version=1)
+    assert result["state"] == "revoked"
+    assert 2 not in settings.manager_ids()
+    assert staff_registry.filter_revoked_ids({2}, "manager") == set()
+    with analytics_database() as db:
+        assert db.scalar(select(func.count()).select_from(crm_db.StaffAuditRow)) == 1
+    with pytest.raises(staff_access.StaffAccessError, match="Данные изменились"):
+        staff_access.change_staff_access(actor_id=1, telegram_id=2, role="manager",
+                                        action="revoke", reason="Retry", expected_version=1)

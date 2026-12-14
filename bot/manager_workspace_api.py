@@ -23,13 +23,7 @@ message_lock = asyncio.Lock()
 
 
 def administrator_ids() -> set[int]:
-    ids = staff_ids_for_role("administrator") | settings.developer_ids()
-    if settings.crm_staff_from_db:
-        return ids
-    raw = (settings.admin_telegram_ids or "").strip()
-    if not raw:
-        return ids
-    return ids | {int(x.strip()) for x in raw.split(",") if x.strip()}
+    return settings._staff_ids("administrator", settings.admin_telegram_ids)
 
 
 def admin_ids() -> set[int]:

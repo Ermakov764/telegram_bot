@@ -61,35 +61,22 @@ class Settings(BaseSettings):
             return set()
         return {int(value.strip()) for value in self.developer_telegram_ids.split(",") if value.strip()}
 
-    def ufs_admin_ids(self) -> set[int]:
-        from bot.staff_registry import staff_ids_for_role
+    def _staff_ids(self, role: str, configured: str) -> set[int]:
+        from bot.staff_registry import filter_revoked_ids, staff_ids_for_role
 
-        db_ids = staff_ids_for_role("ufs_admin")
-        if self.crm_staff_from_db:
-            return db_ids | self.developer_ids()
-        raw = (self.ufs_admin_telegram_ids or "").strip()
-        if not raw:
-            return self.developer_ids()
-        return {int(x.strip()) for x in raw.split(",") if x.strip()} | self.developer_ids()
+        candidates = staff_ids_for_role(role) | self.developer_ids()
+        if not self.crm_staff_from_db:
+            candidates |= {int(value.strip()) for value in configured.split(",") if value.strip()}
+        return filter_revoked_ids(candidates, role)
+
+    def ufs_admin_ids(self) -> set[int]:
+        return self._staff_ids("ufs_admin", self.ufs_admin_telegram_ids)
 
     def manager_ids(self) -> set[int]:
-        from bot.staff_registry import staff_ids_for_role
-
-        db_ids = staff_ids_for_role("manager")
-        if self.crm_staff_from_db:
-            return db_ids | self.developer_ids()
-        if not self.manager_telegram_ids.strip():
-            return self.developer_ids()
-        return {int(x.strip()) for x in self.manager_telegram_ids.split(",") if x.strip()} | self.developer_ids()
+        return self._staff_ids("manager", self.manager_telegram_ids)
 
     def executor_ids(self) -> set[int]:
-        from bot.staff_registry import staff_ids_for_role
+        return self._staff_ids("executor", self.executor_telegram_ids)
 
-        db_ids = staff_ids_for_role("executor")
-        if self.crm_staff_from_db:
-            return db_ids | self.developer_ids()
-        if not self.executor_telegram_ids.strip():
-            return self.developer_ids()
-        return {int(x.strip()) for x in self.executor_telegram_ids.split(",") if x.strip()} | self.developer_ids()
 
 settings = Settings()
