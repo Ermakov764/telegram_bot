@@ -185,6 +185,56 @@ def _mime_is_video(mime: str, filename: str = "", raw: bytes = b"") -> bool:
     return resolve_content_mime(raw, mime, filename).startswith("video/")
 
 
+async def _send_single_attachment(
+    bot,
+    *,
+    customer_id: int,
+    bio: BufferedInputFile,
+    is_photo: bool,
+    is_video: bool,
+    caption: str,
+    reply_parameters: ReplyParameters | None,
+) -> tuple[Message, str | None] | None:
+    try:
+        if is_photo:
+            sent = await bot.send_photo(
+                customer_id, bio, caption=caption or None, reply_parameters=reply_parameters
+            )
+            file_id = sent.photo[-1].file_id if sent.photo else None
+        elif is_video:
+            sent = await bot.send_video(
+                customer_id, bio, caption=caption or None, reply_parameters=reply_parameters
+            )
+            file_id = sent.video.file_id if sent.video else None
+        else:
+            sent = await bot.send_document(
+                customer_id, bio, caption=caption or None, reply_parameters=reply_parameters
+            )
+            file_id = sent.document.file_id if sent.document else None
+        return sent, file_id
+    except Exception:
+        if not reply_parameters:
+            return None
+    try:
+        if is_photo:
+            sent = await bot.send_photo(customer_id, bio, caption=caption or None)
+        elif is_video:
+            sent = await bot.send_video(customer_id, bio, caption=caption or None)
+        else:
+            sent = await bot.send_document(customer_id, bio, caption=caption or None)
+    except Exception:
+        return None
+    file_id = None
+    if sent.photo:
+        file_id = sent.photo[-1].file_id
+    elif sent.video:
+        file_id = sent.video.file_id
+    elif sent.document:
+        file_id = sent.document.file_id
+    return sent, file_id
+
+
+
 async def deliver_attachment_to_customer(
     bot,
     *,
@@ -215,42 +265,18 @@ async def deliver_attachment_to_customer(
 
     bio = BufferedInputFile(file_bytes, filename=safe_name)
     rp = _reply_parameters(application_id, reply_to_msg_id)
-    try:
-        if is_photo:
-            sent = await bot.send_photo(
-                customer_id, bio, caption=cap or None, reply_parameters=rp
-            )
-            file_id = sent.photo[-1].file_id if sent.photo else None
-        elif is_video:
-            sent = await bot.send_video(
-                customer_id, bio, caption=cap or None, reply_parameters=rp
-            )
-            file_id = sent.video.file_id if sent.video else None
-        else:
-            sent = await bot.send_document(
-                customer_id, bio, caption=cap or None, reply_parameters=rp
-            )
-            file_id = sent.document.file_id if sent.document else None
-    except Exception:
-        if rp:
-            try:
-                if is_photo:
-                    sent = await bot.send_photo(customer_id, bio, caption=cap or None)
-                elif is_video:
-                    sent = await bot.send_video(customer_id, bio, caption=cap or None)
-                else:
-                    sent = await bot.send_document(customer_id, bio, caption=cap or None)
-                file_id = None
-                if sent.photo:
-                    file_id = sent.photo[-1].file_id
-                elif sent.video:
-                    file_id = sent.video.file_id
-                elif sent.document:
-                    file_id = sent.document.file_id
-            except Exception:
-                return False, False
-        else:
-            return False, False
+    result = await _send_single_attachment(
+        bot,
+        customer_id=customer_id,
+        bio=bio,
+        is_photo=is_photo,
+        is_video=is_video,
+        caption=cap,
+        reply_parameters=rp,
+    )
+    if not result:
+        return False, False
+    sent, file_id = result
 
     if not file_id:
         return False, False
@@ -295,6 +321,133 @@ def _file_id_from_message(msg: Message) -> tuple[str | None, str, str]:
     return None, "file", "file"
 
 
+async def _send_attachments_sequentially(
+    bot,
+    *,
+    application_id: str,
+    customer_id: int,
+    manager_id: int,
+    items: list[tuple[bytes, str, str]],
+    cap: str,
+    reply_to_msg_id: str | None,
+) -> tuple[bool, bool]:
+    ok_all = True
+    last = len(items) - 1
+    for i, (raw, name, mime) in enumerate(items):
+        ok, _ = await deliver_attachment_to_customer(
+            bot,
+            application_id=application_id,
+            customer_id=customer_id,
+            manager_id=manager_id,
+            file_bytes=raw,
+            filename=name,
+            mime=mime,
+            caption=cap if i == 0 else "",
+            push_inbox=False,
+            notify_customer=i == last,
+            reply_to_msg_id=reply_to_msg_id if i == 0 else None,
+        )
+        ok_all = ok_all and ok
+    if not ok_all:
+        return False, False
+    inbox_line = cap or f"📎 {len(items)} вложений"
+    store.push_customer_message(
+        customer_id, inbox_line, kind="manager", application_id=application_id
+    )
+    return True, True
+
+
+
+def _build_media_group(
+    items: list[tuple[bytes, str, str]], caption: str
+) -> tuple[list[InputMediaPhoto | InputMediaDocument | InputMediaVideo], bool]:
+    media: list[InputMediaPhoto | InputMediaDocument | InputMediaVideo] = []
+    all_photos = True
+    for i, (raw, name, mime) in enumerate(items[:10]):
+        safe_name = (name or "file").strip()[:200] or "file"
+        bio = BufferedInputFile(raw, filename=safe_name)
+        item_cap = caption if i == 0 else None
+        is_photo = _mime_is_photo(mime, safe_name, raw)
+        is_video = _mime_is_video(mime, safe_name, raw)
+        all_photos = all_photos and is_photo
+        if is_photo:
+            media.append(InputMediaPhoto(media=bio, caption=item_cap))
+        elif is_video:
+            media.append(InputMediaVideo(media=bio, caption=item_cap))
+        else:
+            media.append(InputMediaDocument(media=bio, caption=item_cap))
+    return media, all_photos
+
+
+async def _send_media_group(
+    bot,
+    customer_id: int,
+    media: list[InputMediaPhoto | InputMediaDocument | InputMediaVideo],
+    reply_parameters: ReplyParameters | None,
+) -> list[Message] | None:
+    if reply_parameters and media:
+        try:
+            first = media[0]
+            if isinstance(first, InputMediaPhoto):
+                sent = await bot.send_photo(
+                    customer_id,
+                    first.media,
+                    caption=first.caption,
+                    reply_parameters=reply_parameters,
+                )
+            elif isinstance(first, InputMediaVideo):
+                sent = await bot.send_video(
+                    customer_id,
+                    first.media,
+                    caption=first.caption,
+                    reply_parameters=reply_parameters,
+                )
+            else:
+                sent = await bot.send_document(
+                    customer_id,
+                    first.media,
+                    caption=first.caption,
+                    reply_parameters=reply_parameters,
+                )
+            rest = media[1:]
+            sent_msgs = [sent]
+            if rest:
+                sent_msgs.extend(
+                    list(await bot.send_media_group(customer_id, media=rest))
+                )
+            return sent_msgs
+        except Exception:
+            return list(await bot.send_media_group(customer_id, media=media))
+    return list(await bot.send_media_group(customer_id, media=media))
+
+
+def _log_sent_media(
+    sent_msgs: list[Message],
+    *,
+    application_id: str,
+    customer_id: int,
+    manager_id: int,
+    caption: str,
+    reply_to_msg_id: str | None,
+) -> None:
+    for i, msg in enumerate(sent_msgs):
+        file_id, kind, disp = _file_id_from_message(msg)
+        if not file_id:
+            continue
+        log_text = caption if i == 0 and caption else f"📎 {disp}"
+        out_msg_id = store.log_manager_out(
+            application_id,
+            log_text,
+            customer_telegram_id=customer_id,
+            manager_telegram_id=manager_id,
+            kind=kind,
+            file_id=file_id,
+            reply_to_msg_id=reply_to_msg_id if i == 0 else None,
+        )
+        store.set_inbox_customer_telegram_message_id(out_msg_id, msg.message_id)
+
+
+
 async def deliver_attachments_batch(
     bot,
     *,
@@ -328,110 +481,38 @@ async def deliver_attachments_batch(
             caption=cap,
             reply_to_msg_id=reply_to_msg_id,
         )
-
     async def send_sequential() -> tuple[bool, bool]:
-        ok_all = True
-        last = len(items) - 1
-        for i, (raw, name, mime) in enumerate(items):
-            ok, _ = await deliver_attachment_to_customer(
-                bot,
-                application_id=application_id,
-                customer_id=customer_id,
-                manager_id=manager_id,
-                file_bytes=raw,
-                filename=name,
-                mime=mime,
-                caption=cap if i == 0 else "",
-                push_inbox=False,
-                notify_customer=i == last,
-                reply_to_msg_id=reply_to_msg_id if i == 0 else None,
-            )
-            ok_all = ok_all and ok
-        if not ok_all:
-            return False, False
-        inbox_line = cap or f"📎 {len(items)} вложений"
-        store.push_customer_message(
-            customer_id, inbox_line, kind="manager", application_id=application_id
+        return await _send_attachments_sequentially(
+            bot,
+            application_id=application_id,
+            customer_id=customer_id,
+            manager_id=manager_id,
+            items=items,
+            cap=cap,
+            reply_to_msg_id=reply_to_msg_id,
         )
-        return True, True
 
     if not group:
         return await send_sequential()
 
-    media: list[InputMediaPhoto | InputMediaDocument | InputMediaVideo] = []
-    all_photos = True
-    for i, (raw, name, mime) in enumerate(items[:10]):
-        safe_name = (name or "file").strip()[:200] or "file"
-        bio = BufferedInputFile(raw, filename=safe_name)
-        item_cap = cap if i == 0 else None
-        is_photo = _mime_is_photo(mime, safe_name, raw)
-        is_video = _mime_is_video(mime, safe_name, raw)
-        all_photos = all_photos and is_photo
-        if is_photo:
-            media.append(InputMediaPhoto(media=bio, caption=item_cap))
-        elif is_video:
-            media.append(InputMediaVideo(media=bio, caption=item_cap))
-        else:
-            media.append(InputMediaDocument(media=bio, caption=item_cap))
-
-    sent_msgs: list[Message] | None = None
+    media, all_photos = _build_media_group(items, cap)
     rp = _reply_parameters(application_id, reply_to_msg_id)
     try:
-        if rp and media:
-            try:
-                first = media[0]
-                if isinstance(first, InputMediaPhoto):
-                    sent = await bot.send_photo(
-                        customer_id,
-                        first.media,
-                        caption=first.caption,
-                        reply_parameters=rp,
-                    )
-                elif isinstance(first, InputMediaVideo):
-                    sent = await bot.send_video(
-                        customer_id,
-                        first.media,
-                        caption=first.caption,
-                        reply_parameters=rp,
-                    )
-                else:
-                    sent = await bot.send_document(
-                        customer_id,
-                        first.media,
-                        caption=first.caption,
-                        reply_parameters=rp,
-                    )
-                rest = media[1:]
-                sent_msgs = [sent]
-                if rest:
-                    sent_msgs.extend(
-                        list(await bot.send_media_group(customer_id, media=rest))
-                    )
-            except Exception:
-                sent_msgs = list(await bot.send_media_group(customer_id, media=media))
-        else:
-            sent_msgs = list(await bot.send_media_group(customer_id, media=media))
+        sent_msgs = await _send_media_group(bot, customer_id, media, rp)
     except Exception:
         return await send_sequential()
 
     if not sent_msgs:
         return False, False
 
-    for i, msg in enumerate(sent_msgs):
-        file_id, kind, disp = _file_id_from_message(msg)
-        if not file_id:
-            continue
-        log_text = cap if i == 0 and cap else f"📎 {disp}"
-        out_msg_id = store.log_manager_out(
-            application_id,
-            log_text,
-            customer_telegram_id=customer_id,
-            manager_telegram_id=manager_id,
-            kind=kind,
-            file_id=file_id,
-            reply_to_msg_id=reply_to_msg_id if i == 0 else None,
-        )
-        store.set_inbox_customer_telegram_message_id(out_msg_id, msg.message_id)
+    _log_sent_media(
+        sent_msgs,
+        application_id=application_id,
+        customer_id=customer_id,
+        manager_id=manager_id,
+        caption=cap,
+        reply_to_msg_id=reply_to_msg_id,
+    )
 
     n = len(sent_msgs)
     inbox_line = cap or (f"📎 {n} фото" if all_photos else f"📎 {n} вложений")
