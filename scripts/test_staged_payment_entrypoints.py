@@ -15,6 +15,7 @@ from fastapi import HTTPException, UploadFile
 from bot import bot_client
 import bot.storage as storage
 import bot.webapp_api as api
+import bot.webapp_customer_api as customer_api
 import bot.handlers.customer as customer
 import bot.handlers.manager as manager
 from bot.config import settings
@@ -68,7 +69,7 @@ async def main():
         st = storage.MemoryStore()
         patches.enter_context(patch.object(storage, "store", st))
         for name in (
-            "bot.webapp_api", "bot.webapp_manager_actions", "bot.webapp_inbox",
+            "bot.webapp_api", "bot.webapp_customer_api", "bot.webapp_manager_actions", "bot.webapp_inbox",
             "bot.webapp_order_inbox", "bot.customer_payment_view", "bot.customer_dialogue",
             "bot.customer_payment_report", "bot.handlers.customer", "bot.handlers.manager",
             "bot.executor_offers", "bot.executor_notify",
@@ -94,7 +95,7 @@ async def main():
             return await operation(bot)
 
         patches.enter_context(patch.object(bot_client, "with_bot", with_bot))
-        upload = patches.enter_context(patch.object(api, "store_receipt_in_telegram", new=AsyncMock(return_value=("receipt", "file"))))
+        upload = patches.enter_context(patch.object(customer_api, "store_receipt_in_telegram", new=AsyncMock(return_value=("receipt", "file"))))
         st.roles.update({1: "customer", 2: "manager", 3: "executor"})
         app = st.create_application(1)
         app.work_type_code = "thesis_higher"
@@ -119,13 +120,13 @@ async def main():
             return UploadFile(file, filename="receipt.pdf")
 
         async def report(stage_index):
-            return await api.post_customer_report_paid(
+            return await customer_api.post_customer_report_paid(
                 app.id, file=receipt_upload(),
                 files=[], user=customer_user, payment_stage=stage_index,
             )
 
         for index in range(3):
-            payload = await api.get_customer_payment_view(app.id, customer_user)
+            payload = await customer_api.get_customer_payment_view(app.id, customer_user)
             assert payload["price_rub"] == stages[index]["amount_rub"]
             assert payload["current_stage"] == index and payload["can_submit"]
             if index:
@@ -256,7 +257,7 @@ async def main():
             return "stale-receipt", "file"
 
         upload.side_effect = changed_payment
-        await expect_http(409, api.post_customer_report_paid(
+        await expect_http(409, customer_api.post_customer_report_paid(
             another.id, file=receipt_upload(), files=[],
             user=customer_user, payment_stage=0,
         ))
