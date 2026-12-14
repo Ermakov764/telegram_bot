@@ -2,8 +2,9 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import or_, select, update
-from bot.crm_core_models import NotificationJob
+from sqlalchemy import exists, or_, select, update
+from sqlalchemy.orm import aliased
+from bot.crm_core_models import NotificationDependency, NotificationJob
 from aiogram.types import InlineKeyboardMarkup, ReplyKeyboardMarkup
 
 from bot import crm_db
@@ -31,7 +32,12 @@ def claim_one(*, lease_seconds=120):
         raise RuntimeError("Notification delivery requires an independent transaction")
     now = datetime.now(timezone.utc)
     with crm_db.session() as db, db.begin():
+        previous = aliased(NotificationJob)
+        blocked = exists(select(NotificationDependency.job_id).join(
+            previous, previous.id == NotificationDependency.previous_job_id,
+        ).where(NotificationDependency.job_id == NotificationJob.id, previous.status != "delivered"))
         job = db.scalar(select(NotificationJob).where(
+            ~blocked,
             NotificationJob.status.in_(["pending", "sending"]),
             NotificationJob.available_at <= now,
         ).order_by(NotificationJob.available_at, NotificationJob.id)
@@ -42,7 +48,11 @@ def claim_one(*, lease_seconds=120):
         job.attempts += 1
         job.lease_token = uuid4().hex
         job.available_at = now + timedelta(seconds=lease_seconds)
-        return job.id, job.lease_token, dict(job.payload), job.attempts
+        payload = dict(job.payload)
+        dependency = db.get(NotificationDependency, job.id)
+        if dependency:
+            payload["message_id"] = db.get(NotificationJob, dependency.previous_job_id).message_id
+        return job.id, job.lease_token, payload, job.attempts
 
 
 def finish(identifier, token, *, message_id=None, error=None, attempts=1):
@@ -85,9 +95,15 @@ async def deliver_notifications(bot, *, limit=100):
                 model = InlineKeyboardMarkup if "inline_keyboard" in markup else ReplyKeyboardMarkup
                 payload["reply_markup"] = model.model_validate(markup)
             method = payload.pop("method", "send_message")
-            if method not in {"send_message", "send_photo", "send_document"}:
+            if method not in {"send_message", "send_photo", "send_document", "upsert_card"}:
                 raise ValueError("Unsupported notification method")
-            result = await asyncio.wait_for(getattr(bot, method)(**payload), timeout=45)
+            if method == "upsert_card":
+                from bot.notification_cards import deliver_card
+
+                sending = deliver_card(bot, payload)
+            else:
+                sending = getattr(bot, method)(**payload)
+            result = await asyncio.wait_for(sending, timeout=45)
         except Exception as exc:
             logging.getLogger(__name__).warning("Notification delivery failed for %s", identifier, exc_info=True)
             finish(identifier, token, error=str(exc)[:1000], attempts=attempts)

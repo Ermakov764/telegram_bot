@@ -344,3 +344,27 @@ def test_manager_events_wait_for_delivery_and_cancel_previous_recipient(runtime,
             await manager_delivery.flush_manager_events(OfflineBot())
             assert st.manager_notifications == []
     asyncio.run(scenario())
+
+
+def test_payment_card_entrypoint_queues_without_network(runtime):
+    from bot.customer_payment_webapp import upsert_customer_payment_notice
+    from bot.notification_queue import NotificationJob
+
+    st, factory = runtime
+
+    class OfflineBot:
+        async def send_message(self, *args, **kwargs):
+            raise AssertionError("Network inside CRM transaction")
+
+    async def scenario():
+        async with st.transaction():
+            app = st.applications["app"]
+            app.manager_panel["customer_payment_notice_mid"] = 42
+            await upsert_customer_payment_notice(OfflineBot(), app, "Payment due")
+            await upsert_customer_payment_notice(OfflineBot(), app, "Payment due")
+        with factory() as db:
+            jobs = db.scalars(select(NotificationJob)).all()
+            assert len(jobs) == 1
+            assert jobs[0].payload["message_id"] == 42
+            assert jobs[0].payload["method"] == "upsert_card"
+    asyncio.run(scenario())

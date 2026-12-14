@@ -101,3 +101,55 @@ def test_attachment_delivery_uses_correct_telegram_method(queue, kind):
         enqueue(db, "attachment", chat_id=7, text="Receipt", file_id="telegram-file", content_kind=kind)
     assert asyncio.run(deliver_notifications(Bot())) == 2
     assert calls == [(kind, {"chat_id": 7, kind: "telegram-file", "caption": "Receipt"})]
+
+
+def test_card_updates_wait_for_predecessor_and_reuse_message(queue):
+    from bot.notification_cards import enqueue_card
+
+    metadata = {}
+    with queue.begin() as db:
+        first = enqueue_card(db, metadata, key="payment", chat_id=7, text="First")
+        assert enqueue_card(db, metadata, key="payment", chat_id=7, text="First") == first
+        second = enqueue_card(db, metadata, key="payment", chat_id=7, text="Second")
+    # Consume the unrelated fixture notification.
+    claim = claim_one()
+    assert claim[0] == "notice"
+    finish(claim[0], claim[1], message_id=1)
+    claim = claim_one()
+    assert claim[0] == first
+    assert claim_one() is None
+    finish(claim[0], claim[1], message_id=42)
+    claim = claim_one()
+    assert claim[0] == second
+    assert claim[2]["message_id"] == 42
+
+
+def test_card_sender_edits_and_recreates_only_missing_message():
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import EditMessageText
+    from bot.notification_cards import deliver_card
+
+    class Bot:
+        failure = None
+        sent = 0
+
+        async def edit_message_text(self, **payload):
+            if self.failure:
+                raise TelegramBadRequest(method=EditMessageText(text="x", chat_id=7, message_id=42), message=self.failure)
+            return True
+
+        async def send_message(self, **payload):
+            self.sent += 1
+            return SimpleNamespace(message_id=99)
+
+    bot = Bot()
+    payload = {"chat_id": 7, "text": "Updated", "message_id": 42}
+    assert asyncio.run(deliver_card(bot, dict(payload))).message_id == 42
+    bot.failure = "message is not modified"
+    assert asyncio.run(deliver_card(bot, dict(payload))).message_id == 42
+    bot.failure = "message to edit not found"
+    assert asyncio.run(deliver_card(bot, dict(payload))).message_id == 99
+    bot.failure = "can't parse entities"
+    with pytest.raises(TelegramBadRequest):
+        asyncio.run(deliver_card(bot, dict(payload)))
+    assert bot.sent == 1

@@ -199,3 +199,23 @@ def test_slow_telegram_does_not_block_crm_write(postgres_database, monkeypatch):
             release.set()
             await delivery
     asyncio.run(scenario())
+
+
+def test_card_dependency_serializes_updates_on_postgres(postgres_database, monkeypatch):
+    from bot.notification_cards import enqueue_card
+    from bot.notification_queue import claim_one, finish
+
+    _, factory = postgres_database
+    monkeypatch.setattr(crm_db, "_Session", factory)
+    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    metadata = {}
+    with factory.begin() as db:
+        first = enqueue_card(db, metadata, key="payment", chat_id=7, text="First")
+        second = enqueue_card(db, metadata, key="payment", chat_id=7, text="Second")
+    claim = claim_one()
+    assert claim[0] == first
+    assert claim_one() is None
+    assert finish(claim[0], claim[1], message_id=42)
+    claim = claim_one()
+    assert claim[0] == second
+    assert claim[2]["message_id"] == 42

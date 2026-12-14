@@ -91,3 +91,10 @@ class NotificationJob(Base):
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_error: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+
+
+class NotificationDependency(Base):
+    __tablename__ = "crm_notification_dependencies"
+
+    job_id: Mapped[str] = mapped_column(ForeignKey("crm_notification_jobs.id"), primary_key=True)
+    previous_job_id: Mapped[str] = mapped_column(ForeignKey("crm_notification_jobs.id"), index=True)
