@@ -11,7 +11,7 @@ log = logging.getLogger(__name__)
 _outbox_locks: dict[str, asyncio.Lock] = {}
 
 
-async def _send_quote(st, app, event: OutboxEvent, bot) -> None:
+async def _send_quote(st, app, event: OutboxEvent, bot) -> str | None:
     from bot.customer_payment_webapp import (
         customer_quote_notify_kb,
         upsert_customer_payment_notice,
@@ -30,11 +30,12 @@ async def _send_quote(st, app, event: OutboxEvent, bot) -> None:
         "После перевода по реквизитам приложите чек и отправьте его на проверку.\n"
         "Вернуться к платежу можно через кнопку «Оплата» в меню бота."
     )
-    await upsert_customer_payment_notice(
+    job_id = await upsert_customer_payment_notice(
         bot, app, body,
         reply_markup=customer_quote_notify_kb(app.id, accept_quote=app.status == "quote_sent"),
     )
     st.save()
+    return job_id
 
 
 async def _send_event(st, app, event: OutboxEvent, bot) -> None:
@@ -51,9 +52,9 @@ async def _send_event(st, app, event: OutboxEvent, bot) -> None:
 
 async def flush_outbox(st, app, bot=None) -> None:
     from bot.crm_transactions import current_session
-    from bot.crm_unit_of_work import current_working_set
 
-    if current_session() is not None and not current_working_set().deliver_notifications:
+    if current_session() is not None:
+        await _queue_outbox(st, app, current_session())
         return
     async with _outbox_locks.setdefault(app.id, asyncio.Lock()):
         for event in app.manager_panel.get("outbox", []):
@@ -70,3 +71,27 @@ async def flush_outbox(st, app, bot=None) -> None:
                 continue
             outbox_delivery_finished(app, event)
             st.save()
+
+
+
+async def _queue_outbox(st, app, db):
+    from bot.notification_queue import NotificationJob, enqueue
+
+    for event in app.manager_panel.get("outbox", []):
+        if not event.get("pending"):
+            continue
+        identifier = event.get("delivery_job_id")
+        job = db.get(NotificationJob, identifier) if identifier else None
+        if job is not None:
+            if job.status == "delivered":
+                outbox_delivery_finished(app, event)
+            continue
+        if event["kind"] == "quote":
+            identifier = await _send_quote(st, app, event, None)
+        else:
+            identifier = "manager-outbox:" + event["id"]
+            receipt = event.get("receipt") if event["kind"] == "receipt" else None
+            enqueue(db, identifier, chat_id=event["recipient"], text=escape_html(event["text"]),
+                    file_id=receipt["file_id"] if receipt else None)
+        event["delivery_job_id"] = identifier
+    st.save()

@@ -23,7 +23,6 @@ class WorkingSet:
     state: object
     repository: CRMRepository
     rollback_only: bool = False
-    deliver_notifications: bool = False
     active: bool = True
 
 

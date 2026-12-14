@@ -122,9 +122,8 @@ async def upsert_customer_payment_notice(bot, app, text, *, reply_markup=None):
     if db is not None:
         from bot.notification_cards import enqueue_card
 
-        enqueue_card(db, app.manager_panel, key="customer_payment_notice",
+        return enqueue_card(db, app.manager_panel, key="customer_payment_notice",
                      chat_id=app.customer_telegram_id, text=text, reply_markup=reply_markup)
-        return
     message_id = app.manager_panel.get("customer_payment_notice_mid")
     if message_id:
         try:

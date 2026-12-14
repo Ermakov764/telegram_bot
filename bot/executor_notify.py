@@ -46,6 +46,11 @@ async def notify_executor_messages(bot: Bot, executor_id: int) -> None:
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📜 Переписка", callback_data=f"exec:hist:{order_id}:0"), InlineKeyboardButton(text="📂 Открыть заказ", callback_data=f"exec:order:{order_id}")]])
         title = f"{len(messages)} новых сообщений" if len(messages) > 1 else "Новое сообщение от менеджера"
         text = f"📬 <b>{title}</b>\nЗаказ <code>{order_id[:8]}</code>\n{escape_html(order.work_type_name)} — {escape_html(order.topic[:90])}\n\n{escape_html(preview)}"
+        from bot.crm_transactions import current_session
+
+        if current_session() is not None:
+            _queue_executor_card(current_session(), order, executor_id, messages, text, kb)
+            continue
         try:
             sent = None
             if order.executor_notice_message_id:
@@ -221,12 +226,10 @@ async def _notification_producer_loop(bot: Bot) -> None:
         try:
             from bot.crm_unit_of_work import transaction
 
-            async with transaction() as work:
+            async with transaction():
                 from bot.analytics_delivery import deliver_pending
 
                 deliver_pending()
-                if work is not None:
-                    work.deliver_notifications = True
                 await retry_stage_notifications(bot)
                 from bot.manager_stage_specs import notify_stage_specs
                 await notify_stage_specs(bot)
@@ -260,3 +263,28 @@ async def notification_retry_loop(bot: Bot) -> None:
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(_notification_producer_loop(bot))
         tasks.create_task(notification_delivery_loop(bot))
+
+
+
+def _queue_executor_card(db, order, executor_id, messages, text, keyboard):
+    from bot.notification_cards import enqueue_card
+    from bot.notification_queue import NotificationJob, cancel_pending
+
+    metadata = order.executor_notice_delivery
+    assignment = [executor_id, order.assignment_version]
+    if metadata.get("assignment") != assignment:
+        previous = metadata.get("notice_job")
+        if previous:
+            cancel_pending(db, [previous])
+        metadata.clear()
+        metadata["assignment"] = assignment
+        metadata["notice_mid"] = order.executor_notice_message_id
+    identifier = enqueue_card(db, metadata, key="notice", chat_id=executor_id,
+                              text=text, reply_markup=keyboard)
+    job = db.get(NotificationJob, identifier)
+    if job.status == "delivered":
+        order.executor_notice_message_id = job.message_id
+        for row in messages:
+            row["executor_notified"] = True
+        messages[-1]["notification_message_id"] = job.message_id
+    store.save()

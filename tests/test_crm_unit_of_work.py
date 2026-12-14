@@ -368,3 +368,65 @@ def test_payment_card_entrypoint_queues_without_network(runtime):
             assert jobs[0].payload["message_id"] == 42
             assert jobs[0].payload["method"] == "upsert_card"
     asyncio.run(scenario())
+
+
+def test_outbox_receipt_and_quote_wait_for_queue_delivery(runtime):
+    from bot.crm_outbox import append_manager_outbox
+    from bot.manager_outbox_delivery import flush_outbox
+    from bot.notification_queue import NotificationJob, claim_one, finish
+
+    st, factory = runtime
+
+    async def scenario():
+        async with st.transaction():
+            app = st.applications["app"]
+            append_manager_outbox(app, kind="receipt", recipient=7, receipt={"file_id": "receipt"}, text="Receipt")
+            append_manager_outbox(app, kind="quote", recipient=1, text="Quote")
+            await flush_outbox(st, app)
+            assert all(event["pending"] for event in app.manager_panel["outbox"])
+        with factory() as db:
+            jobs = db.scalars(select(NotificationJob)).all()
+            assert {row.payload["method"] for row in jobs} == {"send_document", "upsert_card"}
+        for _ in range(2):
+            claim = claim_one()
+            assert finish(claim[0], claim[1], message_id=42)
+        async with st.transaction():
+            await flush_outbox(st, st.applications["app"])
+            assert all(not event["pending"] for event in st.applications["app"].manager_panel["outbox"])
+    asyncio.run(scenario())
+
+
+def test_executor_card_preserves_delivery_ack_and_assignment(runtime, monkeypatch):
+    from bot import executor_notify
+    from bot.crm_transactions import current_session
+    from bot.domain_models import OrderDraft
+    from bot.notification_queue import claim_one, finish
+
+    st, _ = runtime
+    monkeypatch.setattr(executor_notify, "store", st)
+
+    async def scenario():
+        async with st.transaction():
+            order = OrderDraft(id="order", application_id="app", customer_telegram_id=1,
+                               executor_telegram_id=7, executor_notice_message_id=19)
+            st.orders[order.id] = order
+            st.executor_messages.append({"id": "message", "order_id": order.id, "text": "Hello"})
+            executor_notify._queue_executor_card(current_session(), order, 7, st.executor_messages, "Hello", None)
+            assert not st.executor_messages[0].get("executor_notified")
+        claim = claim_one()
+        assert claim[2]["message_id"] == 19
+        finish(claim[0], claim[1], message_id=19)
+        async with st.transaction():
+            order = st.orders["order"]
+            executor_notify._queue_executor_card(current_session(), order, 7, st.executor_messages, "Hello", None)
+            assert st.executor_messages[0]["executor_notified"]
+            assert st.executor_messages[0]["notification_message_id"] == 19
+            order.executor_telegram_id = 8
+            order.assignment_version += 1
+            order.executor_notice_message_id = None
+            executor_notify._queue_executor_card(current_session(), order, 8, st.executor_messages, "New assignment", None)
+        claim = claim_one()
+        assert claim[2]["chat_id"] == 8
+        assert claim[2]["message_id"] is None
+
+    asyncio.run(scenario())

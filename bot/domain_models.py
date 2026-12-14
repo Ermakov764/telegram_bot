@@ -102,6 +102,7 @@ class OrderDraft:
     executor_accepted_at: str | None = None
     executor_acceptance_seen: bool = True
     executor_notice_message_id: int | None = None
+    executor_notice_delivery: dict[str, Any] = field(default_factory=dict)
     review_deadline_at: str | None = None
     review_notice_pending: bool = False
     customer_accepted_at: str | None = None
