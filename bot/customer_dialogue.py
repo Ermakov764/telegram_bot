@@ -5,6 +5,10 @@ from __future__ import annotations
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot.customer_payment_webapp import customer_payment_webapp_button
+from bot.customer_screen_kind import (  # noqa: F401 - re-exported for Telegram handlers
+    message_is_customer_application_card,
+    message_is_customer_chat_panel,
+)
 from bot.application_status import application_status_key, application_status_label
 from bot.formatting import escape_html, short_time, status_next_step
 from bot.storage import store

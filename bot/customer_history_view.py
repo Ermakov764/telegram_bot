@@ -9,6 +9,7 @@ from bot.customer_dialogue import (
     customer_history_kb,
     history_page_text,
 )
+from bot.customer_screen_kind import message_is_customer_history  # noqa: F401
 from bot.storage import store
 from bot.reply_menu import delete_message_ids
 

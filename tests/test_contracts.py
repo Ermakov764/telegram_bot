@@ -62,3 +62,12 @@ def test_domain_error_preserves_code_and_message() -> None:
     assert error.code is ErrorCode.CONFLICT
     assert error.message == "Оплата уже на проверке"
     assert str(error) == "Оплата уже на проверке"
+
+
+def test_webapp_and_handler_modules_import() -> None:
+    """Smoke-test import boundaries and re-exports used by entrypoints."""
+    import bot.handlers.customer  # noqa: F401
+    import bot.handlers.executor  # noqa: F401
+    import bot.webapp_api as webapp_api
+
+    assert webapp_api.app.title == "Manager WebApp API"
