@@ -119,6 +119,7 @@ def admin_summary_row(st: MemoryStore, app) -> dict:
     return {
         "id": app.id,
         "displayId": meta.get("number", app.id[:8]),
+        "version": panel.revision(st, app),
         "title": app.topic or app.work_type_name,
         "workType": app.work_type_name,
         "kind": "order" if order else "app",

@@ -16,6 +16,8 @@ class NoticeReadIn(BaseModel):
 class BulkPlanItem(BaseModel):
     id: str = Field(min_length=1, max_length=80)
     manager_id: int = Field(ge=1)
+    expected_version: int = Field(ge=1)
+    expected_manager_id: int | None = Field(..., ge=1)
 
 
 class BulkTransferIn(BaseModel):

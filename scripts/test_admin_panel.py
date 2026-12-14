@@ -131,7 +131,8 @@ async def main():
             )
             assert fin.status_code == 200
             st.manager_workspace['2']['preferences']['reconcile'] = [app.id]
-            payload = {'items': [{'id': app.id, 'manager_id': 4}], 'reason': 'Передача'}
+            from bot.manager_panel import revision
+            payload = {'items': [{'id': app.id, 'manager_id': 4, 'expected_version': revision(st, app), 'expected_manager_id': 2}], 'reason': 'Передача'}
             blocked = await client.post('/api/admin/bulk-transfer', headers=headers, json=payload)
             assert blocked.status_code == 200 and not blocked.json()['results'][0]['ok']
             assert st.application_claimed_by(app.id) == 2

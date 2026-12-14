@@ -981,6 +981,15 @@
     if (oneWrap) oneWrap.hidden = adBulk.multi;
   }
 
+  function bulkPlanItem(id, manager_id) {
+    const row = (all.rows || []).find(item => item.id === id);
+    return {
+      id, manager_id,
+      expected_version: row?.version,
+      expected_manager_id: row?.managerId ? Number(row.managerId) : null,
+    };
+  }
+
   function bulkWizardReview() {
     captureBulkForm();
     if (!adBulk?.ids.size || !adBulk.why.trim()) return toast("Выберите объекты и укажите причину");
@@ -990,7 +999,7 @@
     for (const id of adBulk.ids) {
       const manager_id = +(adBulk.multi ? adBulk.map[id] || adBulk.default : adBulk.default);
       if (!manager_id) return toast("Назначьте менеджера для " + id);
-      items.push({ id, manager_id });
+      items.push(bulkPlanItem(id, manager_id));
     }
     openDlg(
       "Подтверждение перераспределения",
@@ -1040,12 +1049,12 @@
         const sel = dlg.querySelector(`select[data-bulk-row="${CSS.escape(id)}"]`);
         const manager_id = +(sel?.value || 0);
         if (!manager_id) return toast("Назначьте менеджера для " + id);
-        items.push({ id, manager_id });
+        items.push(bulkPlanItem(id, manager_id));
       }
     } else {
       const manager_id = +$("bulkManager").value;
       if (!manager_id) return toast("Выберите менеджера");
-      items.push(...[...selected].map((id) => ({ id, manager_id })));
+      items.push(...[...selected].map((id) => bulkPlanItem(id, manager_id)));
     }
     const needsReconcile = items.some((item) => (boot.reconcileIds || []).includes(item.id));
     if (needsReconcile && !$("bulkReconcileAck")?.checked) return toast("Подтвердите финансовую сверку");

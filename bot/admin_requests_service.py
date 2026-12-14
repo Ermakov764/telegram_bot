@@ -158,6 +158,11 @@ async def admin_bulk_transfer(body, user):
                 results.append({"id": item.id, "ok": False, "error": "Не найдено"})
                 continue
             from_id = panel.owner(storage.store, app)
+            if (panel.revision(storage.store, app) != item.expected_version
+                    or from_id != item.expected_manager_id):
+                results.append({"id": item.id, "ok": False, "code": ErrorCode.CONFLICT,
+                                "error": "Ответственный или версия изменились. Обновите список"})
+                continue
             reconcile = (
                 workspace(from_id).get("preferences", {}).get("reconcile", []) if from_id else []
             )

@@ -94,10 +94,11 @@ def test_async_domain_error_maps_delivery_failure():
 def test_bulk_transfer_reports_domain_failure_and_continues():
     from bot import admin_requests_service as service
 
-    items = [SimpleNamespace(id="first", manager_id=2), SimpleNamespace(id="second", manager_id=2)]
+    items = [SimpleNamespace(id="first", manager_id=2, expected_version=1, expected_manager_id=None), SimpleNamespace(id="second", manager_id=2, expected_version=1, expected_manager_id=None)]
     store = SimpleNamespace(applications={item.id: object() for item in items}, save=lambda: None)
     body = SimpleNamespace(reason="Transfer", items=items, reconcile_ack=True)
     with (
+        patch.object(service.panel, "revision", return_value=1),
         patch.object(service.storage, "store", store),
         patch.object(service.panel, "owner", return_value=None),
         patch.object(
@@ -154,3 +155,19 @@ def test_structured_preview_metadata_is_publishable(kind, field, monkeypatch):
     assert _preview_requires_artifacts(kind, {})
     assert _preview_requires_artifacts("office", {field: []})
     assert _preview_requires_artifacts("image", {field: []})
+
+
+@pytest.mark.parametrize("version, owner", [(2, None), (1, 3)])
+def test_bulk_transfer_rejects_stale_preview(version, owner):
+    from bot import admin_requests_service as service
+    from bot.admin_api_schemas import BulkTransferIn
+
+    body = BulkTransferIn(items=[{"id": "app", "manager_id": 2,
+                                  "expected_version": 1, "expected_manager_id": None}], reason="Transfer")
+    store = SimpleNamespace(applications={"app": object()}, save=lambda: None)
+    with patch.object(service.storage, "store", store), patch.object(
+        service.panel, "revision", return_value=version
+    ), patch.object(service.panel, "owner", return_value=owner), patch.object(service, "admin_reassign") as transfer:
+        result = asyncio.run(service.admin_bulk_transfer(body, SimpleNamespace(telegram_id=1)))
+    transfer.assert_not_called()
+    assert result["results"][0]["code"] == ErrorCode.CONFLICT
