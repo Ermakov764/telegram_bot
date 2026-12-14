@@ -79,3 +79,25 @@ def test_success_and_delivery_inside_crm_transaction_rejected(queue):
     with queue() as db:
         assert db.get(NotificationJob, "notice").message_id == 42
         assert db.get(NotificationJob, "notice").status == "delivered"
+
+
+@pytest.mark.parametrize("kind", ["photo", "document"])
+def test_attachment_delivery_uses_correct_telegram_method(queue, kind):
+    calls = []
+
+    class Bot:
+        async def send_message(self, **payload):
+            return SimpleNamespace(message_id=1)
+
+        async def send_photo(self, **payload):
+            calls.append(("photo", payload))
+            return SimpleNamespace(message_id=2)
+
+        async def send_document(self, **payload):
+            calls.append(("document", payload))
+            return SimpleNamespace(message_id=3)
+
+    with queue.begin() as db:
+        enqueue(db, "attachment", chat_id=7, text="Receipt", file_id="telegram-file", content_kind=kind)
+    assert asyncio.run(deliver_notifications(Bot())) == 2
+    assert calls == [(kind, {"chat_id": 7, kind: "telegram-file", "caption": "Receipt"})]

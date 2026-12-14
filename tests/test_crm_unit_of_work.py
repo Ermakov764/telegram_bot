@@ -307,3 +307,40 @@ def test_offer_entrypoint_queues_atomically_and_reconciles_delivery(runtime, mon
         with factory() as db:
             assert len(db.scalars(select(NotificationJob)).all()) == 1
     asyncio.run(scenario())
+
+
+def test_manager_events_wait_for_delivery_and_cancel_previous_recipient(runtime, monkeypatch):
+    from bot import manager_delivery
+    from bot.config import settings
+    from bot.notification_queue import NotificationJob, claim_one, finish
+
+    st, factory = runtime
+    monkeypatch.setattr(type(settings), "manager_ids", lambda self: {2, 3})
+    monkeypatch.setattr(manager_delivery, "manager_recipients_for_application",
+                        lambda app: [app.manager_panel["owner_id"]])
+
+    class OfflineBot:
+        async def send_message(self, *args, **kwargs):
+            raise AssertionError("Network inside CRM transaction")
+
+    async def scenario():
+        async with st.transaction():
+            app = st.applications["app"]
+            app.manager_panel["owner_id"] = 2
+            event = manager_delivery.queue_manager_event(app, key="test", text="Message", file_id="photo", content_kind="photo")
+            event_id = event["id"]
+            await manager_delivery.flush_manager_events(OfflineBot())
+            assert st.manager_notifications[0]["sent_to"] == []
+        async with st.transaction():
+            st.applications["app"].manager_panel["owner_id"] = 3
+            await manager_delivery.flush_manager_events(OfflineBot())
+        with factory() as db:
+            assert db.get(NotificationJob, f"manager-event:{event_id}:2").status == "cancelled"
+        claim = claim_one()
+        assert claim[2]["chat_id"] == 3
+        assert claim[2]["method"] == "send_photo"
+        assert finish(claim[0], claim[1], message_id=42)
+        async with st.transaction():
+            await manager_delivery.flush_manager_events(OfflineBot())
+            assert st.manager_notifications == []
+    asyncio.run(scenario())

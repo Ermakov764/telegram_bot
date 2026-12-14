@@ -10,13 +10,15 @@ from bot import crm_db
 from bot.crm_transactions import current_session
 
 
-
-
-def enqueue(db, identifier, *, chat_id, text, reply_markup=None):
+def enqueue(db, identifier, *, chat_id, text, reply_markup=None, file_id=None, content_kind="document"):
     """Called in the same transaction as the business operation."""
     if db.get(NotificationJob, identifier) is not None:
         return
     payload = {"chat_id": chat_id, "text": text}
+    if file_id:
+        kind = "photo" if content_kind == "photo" else "document"
+        payload = {"chat_id": chat_id, kind: file_id, "caption": text[:1024] or None,
+                   "method": "send_" + kind}
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup.model_dump(mode="json", exclude_none=True)
     db.add(NotificationJob(id=identifier, payload=payload, status="pending", attempts=0,
@@ -82,7 +84,10 @@ async def deliver_notifications(bot, *, limit=100):
             if markup:
                 model = InlineKeyboardMarkup if "inline_keyboard" in markup else ReplyKeyboardMarkup
                 payload["reply_markup"] = model.model_validate(markup)
-            result = await asyncio.wait_for(bot.send_message(**payload), timeout=45)
+            method = payload.pop("method", "send_message")
+            if method not in {"send_message", "send_photo", "send_document"}:
+                raise ValueError("Unsupported notification method")
+            result = await asyncio.wait_for(getattr(bot, method)(**payload), timeout=45)
         except Exception as exc:
             logging.getLogger(__name__).warning("Notification delivery failed for %s", identifier, exc_info=True)
             finish(identifier, token, error=str(exc)[:1000], attempts=attempts)

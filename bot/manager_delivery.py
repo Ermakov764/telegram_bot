@@ -103,6 +103,11 @@ async def flush_manager_events(
     """Дослать сохранённые события; получатели пересчитываются по текущей заявке."""
     global _notification_lock
     from bot.storage import store
+    from bot.crm_transactions import current_session
+
+    if current_session() is not None:
+        _queue_manager_events(store, current_session(), application_id=application_id)
+        return
 
     if _notification_lock is None:
         _notification_lock = asyncio.Lock()
@@ -166,3 +171,43 @@ async def flush_manager_events(
                 changed = True
         if changed:
             store.save()
+
+
+def _queue_manager_events(store, db, *, application_id=None):
+    from sqlalchemy import select
+    from bot.notification_queue import NotificationJob, cancel_pending, enqueue
+
+    for event in list(store.manager_notifications):
+        app_id = event.get("application_id")
+        if application_id and app_id != application_id:
+            continue
+        app = store.applications.get(app_id or "")
+        prefix = "manager-event:" + event["id"] + ":"
+        jobs = db.scalars(select(NotificationJob).where(NotificationJob.id.startswith(prefix))).all()
+        recipients = set(manager_recipients_for_application(app)) & settings.manager_ids() if app else set()
+        terminal = not app or app.status in store._TERMINAL_APP_STATUSES
+        stale = [job.id for job in jobs if terminal or job.payload["chat_id"] not in recipients]
+        cancel_pending(db, stale)
+        if terminal:
+            store.manager_notifications.remove(event)
+            continue
+        sent_to = set(event.get("sent_to") or [])
+        for manager_id in recipients - sent_to:
+            identifier = prefix + str(manager_id)
+            job = db.get(NotificationJob, identifier)
+            if job is not None and job.status == "delivered":
+                sent_to.add(manager_id)
+                continue
+            if job is not None and job.status == "cancelled":
+                # A manager can regain ownership before this event is delivered.
+                from datetime import datetime, timezone
+
+                job.status = "pending"
+                job.available_at = datetime.now(timezone.utc)
+            enqueue(db, identifier, chat_id=manager_id, text=event.get("text") or "",
+                    file_id=event.get("file_id"), content_kind=event.get("content_kind", "document"),
+                    reply_markup=_event_keyboard(event, app))
+        event["sent_to"] = sorted(sent_to)
+        if recipients and recipients <= sent_to:
+            store.manager_notifications.remove(event)
+    store.save()
