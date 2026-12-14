@@ -1075,6 +1075,264 @@ class MemoryStore:
         touch_manager_panel_feed()
         return app
 
+    def _record_payment_audit(
+        self,
+        app,
+        stage: dict,
+        *,
+        due_before: int,
+        amount: int,
+        result: dict,
+        actor_id: int | None,
+        actor_role: str,
+        manager_comment: str,
+        source: str,
+    ) -> None:
+        from bot.audit import record_audit
+
+        record_audit(
+            self,
+            action="payment.confirmed",
+            entity_type="payment",
+            entity_id=str(stage.get("payment_code") or stage.get("id")),
+            actor_id=actor_id,
+            actor_role=actor_role,
+            old_value={
+                "payment_status": "customer_reported_paid",
+                "confirmed_amount_rub": max(
+                    0,
+                    int(stage.get("confirmed_amount_rub") or 0)
+                    - min(due_before, amount),
+                ),
+            },
+            new_value={
+                "payment_status": stage.get("payment_status"),
+                "confirmed_amount_rub": stage.get("confirmed_amount_rub"),
+                "actual_amount_rub": amount,
+                "remaining_rub": result.get("remaining"),
+                "overpayment_rub": result.get("overpayment"),
+            },
+            reason=manager_comment
+            or "Поступление подтверждено по банковской выписке",
+            source=source,
+        )
+
+
+    def _arm_scheduled_order(self, app, order, stage: dict) -> None:
+        order.status = "in_progress"
+        stage["executor_id"] = stage.get("executor_id") or order.executor_telegram_id
+        if stage.get("executor_deadline"):
+            order.deadline_at = stage["executor_deadline"]
+        stage["executor_notice_pending"] = True
+        if app.manager_panel.get("settlement_per_stage"):
+            if stage.get("revision_state") in {"pending", "search"}:
+                order.status = "reassignment_pending"
+                stage["executor_notice_pending"] = False
+            else:
+                from bot.manager_stage_specs import activate_stage_executor
+
+                activate_stage_executor(self, app, order, stage)
+
+
+    def _confirm_scheduled_payment(
+        self,
+        app,
+        *,
+        actual_amount: int | None,
+        manager_id: int | None,
+        actor_id: int | None,
+        manager_comment: str,
+        payment_index: int | None,
+        actor_role: str,
+        source: str,
+    ) -> tuple[ApplicationDraft | None, str | None, bool]:
+        from bot.payment_schedule import apply_confirmed_amount, is_confirmed
+
+        schedule = app.payment_schedule or app.payment_stages
+        order = self.order_for_application(app.id)
+        current = min(max(0, app.current_stage), len(schedule) - 1)
+        if payment_index is not None and int(payment_index) != current:
+            return None, "PAYMENT_NOT_DUE", True
+        stage = schedule[current]
+        if stage.get("payment_status") == "confirmed" or is_confirmed(stage):
+            return None, "BAD_STATUS", True
+        if app.current_stage and (
+            not order
+            or order.status
+            not in {
+                "awaiting_stage_payment",
+                "awaiting_final_payment",
+                "final_payment_verification",
+            }
+            or (
+                not order.executor_telegram_id
+                and not app.manager_panel.get("settlement_per_stage")
+            )
+        ):
+            return None, "BAD_STATUS", True
+        due_before = app.amount_due() or 0
+        amount = due_before if actual_amount is None else max(0, int(actual_amount))
+        result = apply_confirmed_amount(
+            app, amount, manager_id=actor_id, stage_index=current
+        )
+        self._record_payment_audit(
+            app,
+            stage,
+            due_before=due_before,
+            amount=amount,
+            result=result,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            manager_comment=manager_comment,
+            source=source,
+        )
+        app.payment_receipt = None
+        stage["receipt"] = None
+        stage["manager_comment"] = (manager_comment or "")[:2000]
+        if result["kind"] == "partially_paid":
+            self._handle_partial_payment(app, stage, amount=amount, result=result)
+            return app, None, True
+        stage.update(status="in_progress", paid_at=utc_now_iso())
+        if order and order.status in {
+            "awaiting_final_payment",
+            "final_payment_verification",
+        }:
+            self._handle_final_payment_confirmed(
+                app, order, actor_id=actor_id, actor_role=actor_role, source=source
+            )
+            return app, None, True
+        if order:
+            self._arm_scheduled_order(app, order, stage)
+        return app, None, False
+
+
+
+    def _handle_partial_payment(
+        self, app, stage: dict, *, amount: int, result: dict
+    ) -> None:
+        self.complete_tasks(app.id, task_types={"payment_verify"}, save=False)
+        self.push_customer_message(
+            app.customer_telegram_id,
+            f"Получено {amount} ₽. Платёж частичный: осталось доплатить "
+            f"{result['remaining']} ₽. Код платежа: {stage.get('payment_code')}.",
+            kind="message",
+            application_id=app.id,
+        )
+        app.payment_reject_note = f"Недоплата {result['remaining']} ₽"
+        self.save()
+        from bot.panel_feed import touch_manager_panel_feed
+
+        touch_manager_panel_feed()
+
+
+    def _handle_final_payment_confirmed(
+        self,
+        app,
+        order,
+        *,
+        actor_id: int | None,
+        actor_role: str,
+        source: str,
+    ) -> None:
+        from bot.audit import record_status_change
+
+        old_order_status = order.status
+        order.status = "quality_accepted"
+        app.status = "in_progress"
+        self.complete_tasks(app.id, task_types={"payment_verify"}, save=False)
+        record_status_change(
+            self,
+            entity_type="order",
+            entity_id=order.id,
+            old_status=old_order_status,
+            new_status=order.status,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            reason="Финальный платёж подтверждён",
+            source=source,
+        )
+        self.push_customer_message(
+            app.customer_telegram_id,
+            "Финальный платёж подтверждён. Менеджер может выдать работу.",
+            kind="message",
+            application_id=app.id,
+        )
+        self.save()
+
+
+    def _finalize_payment_confirmation(
+        self,
+        app,
+        *,
+        manager_id: int | None,
+        actor_id: int | None,
+        actor_role: str,
+        source: str,
+    ) -> None:
+        from bot.audit import record_status_change
+        from bot.owner_events import record_domain_event
+
+        self.complete_tasks(app.id, task_types={"payment_verify"}, save=False)
+        app.first_paid_at = app.first_paid_at or utc_now_iso()
+        try:
+            stage = (
+                (app.payment_stages or [{}])[app.current_stage]
+                if app.payment_stages
+                else {}
+            )
+            order = self.order_for_application(app.id)
+            record_domain_event(
+                self,
+                event_name="payment_confirmed",
+                request_key=app.id,
+                order_id=order.id if order else None,
+                stage_id=str(app.current_stage),
+                occurred_at=app.first_paid_at,
+                amount_kopecks=int(
+                    round(
+                        float(
+                            stage.get("confirmed_amount_rub")
+                            or stage.get("amount_rub")
+                            or app.price_rub
+                            or 0
+                        )
+                        * 100
+                    )
+                ),
+                actor_role=actor_role,
+                external_id=f"payment:{app.id}:{app.current_stage}",
+            )
+        except Exception:
+            pass
+        old_status = app.status
+        app.status = "in_progress"
+        if old_status != app.status:
+            record_status_change(
+                self,
+                entity_type="application",
+                entity_id=app.id,
+                old_status=old_status,
+                new_status=app.status,
+                actor_id=actor_id,
+                actor_role=actor_role,
+                reason="Первый/очередной платёж подтверждён",
+                source=source,
+            )
+        self._create_order_from_application(
+            app,
+            manager_id=manager_id,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            source=source,
+            save=False,
+        )
+        self.save()
+        from bot.panel_feed import touch_manager_panel_feed
+
+        touch_manager_panel_feed()
+
+
+
     def confirm_payment(
         self,
         app_id: str,
@@ -1093,9 +1351,6 @@ class MemoryStore:
         created order. ``actor_id`` is the user who performed the confirmation;
         administration may confirm a payment without becoming responsible.
         """
-        from bot.audit import record_audit, record_status_change
-        from bot.payment_schedule import apply_confirmed_amount, is_confirmed
-
         app = self.applications.get(app_id)
         if not app:
             return None, "NOT_FOUND"
@@ -1108,127 +1363,26 @@ class MemoryStore:
         manager_id = manager_id or self.application_claimed_by(app_id)
         actor_id = actor_id or manager_id
         schedule = app.payment_schedule or app.payment_stages
-        stage = None
-        result = None
-        order = self.order_for_application(app_id)
         if schedule:
-            current = min(max(0, app.current_stage), len(schedule) - 1)
-            if payment_index is not None and int(payment_index) != current:
-                return None, "PAYMENT_NOT_DUE"
-            stage = schedule[current]
-            if stage.get("payment_status") == "confirmed" or is_confirmed(stage):
-                return None, "BAD_STATUS"
-            if app.current_stage and (
-                not order
-                or order.status not in {"awaiting_stage_payment", "awaiting_final_payment", "final_payment_verification"}
-                or (not order.executor_telegram_id and not app.manager_panel.get("settlement_per_stage"))
-            ):
-                return None, "BAD_STATUS"
-            due_before = app.amount_due() or 0
-            amount = due_before if actual_amount is None else max(0, int(actual_amount))
-            result = apply_confirmed_amount(
-                app, amount, manager_id=actor_id, stage_index=current
-            )
-            record_audit(
-                self, action="payment.confirmed", entity_type="payment",
-                entity_id=str(stage.get("payment_code") or stage.get("id")),
-                actor_id=actor_id, actor_role=actor_role,
-                old_value={"payment_status": "customer_reported_paid",
-                           "confirmed_amount_rub": max(0, int(stage.get("confirmed_amount_rub") or 0) - min(due_before, amount))},
-                new_value={"payment_status": stage.get("payment_status"),
-                           "confirmed_amount_rub": stage.get("confirmed_amount_rub"),
-                           "actual_amount_rub": amount,
-                           "remaining_rub": result.get("remaining"),
-                           "overpayment_rub": result.get("overpayment")},
-                reason=manager_comment or "Поступление подтверждено по банковской выписке",
+            app, error, handled = self._confirm_scheduled_payment(
+                app,
+                actual_amount=actual_amount,
+                manager_id=manager_id,
+                actor_id=actor_id,
+                manager_comment=manager_comment,
+                payment_index=payment_index,
+                actor_role=actor_role,
                 source=source,
             )
-            app.payment_receipt = None
-            stage["receipt"] = None
-            stage["manager_comment"] = (manager_comment or "")[:2000]
-            if result["kind"] == "partially_paid":
-                self.complete_tasks(app_id, task_types={"payment_verify"}, save=False)
-                self.push_customer_message(
-                    app.customer_telegram_id,
-                    f"Получено {amount} ₽. Платёж частичный: осталось доплатить {result['remaining']} ₽. "
-                    f"Код платежа: {stage.get('payment_code')}.",
-                    kind="message", application_id=app.id,
-                )
-                app.payment_reject_note = f"Недоплата {result['remaining']} ₽"
-                self.save()
-                from bot.panel_feed import touch_manager_panel_feed
-
-                touch_manager_panel_feed()
-                return app, None
-            stage.update(status="in_progress", paid_at=utc_now_iso())
-            if order and order.status in {"awaiting_final_payment", "final_payment_verification"}:
-                old_order_status = order.status
-                order.status = "quality_accepted"
-                app.status = "in_progress"
-                self.complete_tasks(app_id, task_types={"payment_verify"}, save=False)
-                record_status_change(
-                    self, entity_type="order", entity_id=order.id,
-                    old_status=old_order_status, new_status=order.status,
-                    actor_id=actor_id, actor_role=actor_role,
-                    reason="Финальный платёж подтверждён", source=source,
-                )
-                self.push_customer_message(
-                    app.customer_telegram_id,
-                    "Финальный платёж подтверждён. Менеджер может выдать работу.",
-                    kind="message", application_id=app.id,
-                )
-                self.save()
-                return app, None
-            if order:
-                order.status = "in_progress"
-                stage["executor_id"] = stage.get("executor_id") or order.executor_telegram_id
-                if stage.get("executor_deadline"):
-                    order.deadline_at = stage["executor_deadline"]
-                stage["executor_notice_pending"] = True
-                if app.manager_panel.get("settlement_per_stage"):
-                    if stage.get("revision_state") in {"pending", "search"}:
-                        order.status = "reassignment_pending"
-                        stage["executor_notice_pending"] = False
-                    else:
-                        from bot.manager_stage_specs import activate_stage_executor
-                        activate_stage_executor(self, app, order, stage)
-        self.complete_tasks(app_id, task_types={"payment_verify"}, save=False)
-        app.first_paid_at = app.first_paid_at or utc_now_iso()
-        try:
-            from bot.owner_events import record_domain_event
-
-            stage = stage or ((app.payment_stages or [{}])[app.current_stage] if app.payment_stages else {})
-            record_domain_event(
-                self, event_name="payment_confirmed", request_key=app.id,
-                order_id=(self.order_for_application(app.id).id if self.order_for_application(app.id) else None),
-                stage_id=str(app.current_stage),
-                occurred_at=app.first_paid_at,
-                amount_kopecks=int(round(float(stage.get("confirmed_amount_rub") or stage.get("amount_rub") or app.price_rub or 0) * 100)),
-                actor_role=actor_role, external_id=f"payment:{app.id}:{app.current_stage}",
-            )
-        except Exception:
-            pass
-        old_status = app.status
-        app.status = "in_progress"
-        if old_status != app.status:
-            record_status_change(
-                self, entity_type="application", entity_id=app.id,
-                old_status=old_status, new_status=app.status,
-                actor_id=actor_id, actor_role=actor_role,
-                reason="Первый/очередной платёж подтверждён", source=source,
-            )
-        self._create_order_from_application(
+            if error or handled:
+                return app, error
+        self._finalize_payment_confirmation(
             app,
             manager_id=manager_id,
             actor_id=actor_id,
             actor_role=actor_role,
             source=source,
-            save=False,
         )
-        self.save()
-        from bot.panel_feed import touch_manager_panel_feed
-
-        touch_manager_panel_feed()
         return app, None
 
     def reject_payment(
