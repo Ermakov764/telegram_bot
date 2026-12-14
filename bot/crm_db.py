@@ -319,6 +319,8 @@ def init_crm_db() -> None:
         return
     engine = create_engine(url, pool_pre_ping=True, future=True)
     try:
+        from bot import crm_core_models  # noqa: F401
+
         Base.metadata.create_all(engine)
         _ensure_analytics_columns(engine)
     except Exception:
@@ -330,6 +332,11 @@ def init_crm_db() -> None:
 
 
 def session() -> Session:
+    from bot.crm_transactions import BorrowedSession, current_session
+
+    active = current_session()
+    if active is not None:
+        return BorrowedSession(active)
     if _Session is None:
         raise RuntimeError("CRM database is not configured")
     return _Session()

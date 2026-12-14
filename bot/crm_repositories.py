@@ -1,0 +1,158 @@
+"""CRM row repositories. The caller owns commit, rollback and transaction locks."""
+from copy import deepcopy
+from datetime import datetime, timezone
+import hashlib
+import json
+from uuid import uuid4
+
+from sqlalchemy import select
+
+from bot import crm_db
+from bot.crm_core_models import CRMRevision, ConversationRecord, FinancialOperation, FinancialPosting, StageRecord
+from bot.crm_entities import AUX_KEYS, _sync_entities
+from bot.domain_errors import DomainError, ErrorCode
+
+
+class FinancialLedger:
+    def __init__(self, db):
+        self.db = db
+
+    def post(self, *, source_key, operation_type, debit, credit, amount_kopecks,
+             occurred_at, party_id=None, application_id=None, details=None):
+        if not isinstance(amount_kopecks, int) or amount_kopecks <= 0 or debit == credit:
+            raise DomainError(ErrorCode.VALIDATION_ERROR, "Некорректная финансовая проводка")
+        body = {"debit": debit, "credit": credit, "amount_kopecks": amount_kopecks,
+                "details": deepcopy(details or {})}
+        existing = self.db.scalar(select(FinancialOperation).where(FinancialOperation.source_key == source_key))
+        if existing:
+            if (existing.body != body or existing.operation_type != operation_type
+                    or existing.party_id != (str(party_id) if party_id is not None else None)
+                    or existing.application_id != application_id or existing.occurred_at != occurred_at):
+                raise DomainError(ErrorCode.CONFLICT, "Финансовая операция уже записана с другими параметрами")
+            return existing.id
+        operation = FinancialOperation(
+            id=uuid4().hex, source_key=source_key, operation_type=operation_type,
+            party_id=str(party_id) if party_id is not None else None,
+            application_id=application_id, occurred_at=occurred_at, body=body,
+        )
+        self.db.add(operation)
+        self.db.flush()
+        for side, account in (("debit", debit), ("credit", credit)):
+            self.db.add(FinancialPosting(operation_id=operation.id, side=side,
+                                         account=account, amount_kopecks=amount_kopecks))
+        self.db.flush()
+        return operation.id
+
+
+class CRMRepository:
+    """Normalized applications, orders, tasks, stages, conversations and auxiliary state."""
+    def __init__(self, db):
+        self.db = db
+
+    def revision(self):
+        return self.db.get(CRMRevision, "primary")
+
+    def load(self):
+        if self.revision() is None:
+            raise RuntimeError("CRM migration is required before starting the application")
+        payload = {
+            key: [deepcopy(row.body) for row in self.db.scalars(select(model)).all()]
+            for key, model in (("applications", crm_db.ApplicationEntity),
+                               ("orders", crm_db.OrderEntity), ("work_tasks", crm_db.WorkTaskEntity))
+        }
+        payload.update({row.key: deepcopy(row.payload) for row in self.db.scalars(select(crm_db.StoreAuxRow)).all()})
+        apps = {app["id"]: app for app in payload["applications"]}
+        for row in self.db.scalars(select(StageRecord).order_by(StageRecord.position)).all():
+            apps[row.application_id].setdefault(row.collection, []).append(deepcopy(row.body))
+        for key in ("manager_inbox", "executor_messages", "customer_inbox"):
+            payload[key] = {} if key == "customer_inbox" else []
+        for row in self.db.scalars(select(ConversationRecord).order_by(ConversationRecord.position)).all():
+            target = payload[row.collection]
+            if row.collection == "customer_inbox":
+                target = target.setdefault(row.scope, [])
+            target.append(deepcopy(row.body))
+        return payload
+
+    def save(self, payload):
+        payload = deepcopy(payload)
+        self._save_stages(payload["applications"])
+        self._save_conversations(payload)
+        now = datetime.now(timezone.utc)
+        for key, model, identity, default in (
+            ("applications", crm_db.ApplicationEntity, "customer_telegram_id", 0),
+            ("orders", crm_db.OrderEntity, "application_id", ""),
+            ("work_tasks", crm_db.WorkTaskEntity, "entity_id", ""),
+        ):
+            _sync_entities(self.db, model, payload.get(key, []), now,
+                           identity_field=identity, identity_default=default, default_status="")
+        self.db.flush()
+        for key in AUX_KEYS:
+            if key not in payload:
+                continue
+            row = self.db.get(crm_db.StoreAuxRow, key)
+            if row is None:
+                self.db.add(crm_db.StoreAuxRow(key=key, payload=payload[key], updated_at=now))
+            elif row.payload != payload[key]:
+                row.payload, row.updated_at = payload[key], now
+        self.flush_stages()
+
+    def _save_stages(self, applications):
+        wanted = {}
+        for app in applications:
+            for collection in ("payment_stages", "payment_schedule"):
+                for position, stage in enumerate(app.pop(collection, []) or []):
+                    wanted[(app["id"], collection, position)] = stage
+        existing = {(row.application_id, row.collection, row.position): row
+                    for row in self.db.scalars(select(StageRecord)).all()}
+        for key, row in existing.items():
+            if key not in wanted:
+                self.db.delete(row)
+        self.db.flush()
+        # Insert after application rows have been flushed, including new applications.
+        self._pending_stages = (wanted, existing)
+
+    def flush_stages(self):
+        wanted, existing = self._pending_stages
+        for key, stage in wanted.items():
+            row = existing.get(key)
+            if row is None:
+                self.db.add(StageRecord(application_id=key[0], collection=key[1], position=key[2],
+                                        status=str(stage.get("status") or ""), body=stage))
+            elif row.body != stage:
+                row.body, row.status = stage, str(stage.get("status") or "")
+        self.db.flush()
+
+    def _save_conversations(self, payload):
+        wanted = {}
+        for collection in ("manager_inbox", "executor_messages", "customer_inbox"):
+            raw = payload.pop(collection, {} if collection == "customer_inbox" else [])
+            groups = raw.items() if isinstance(raw, dict) else [("", raw)]
+            for scope, messages in groups:
+                for position, message in enumerate(messages):
+                    identifier = str(message.get("msg_id") or message.get("id") or f"legacy:{position}")
+                    wanted[(collection, str(scope), identifier)] = (position, message)
+        existing = {(row.collection, row.scope, row.message_id): row
+                    for row in self.db.scalars(select(ConversationRecord)).all()}
+        for key, row in existing.items():
+            if key not in wanted:
+                self.db.delete(row)
+        for key, (position, body) in wanted.items():
+            row = existing.get(key)
+            if row is None:
+                self.db.add(ConversationRecord(collection=key[0], scope=key[1], message_id=key[2],
+                                                position=position, body=body))
+            elif row.body != body or row.position != position:
+                row.body, row.position = body, position
+
+    def import_payload(self, payload):
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        previous = self.revision()
+        if previous:
+            if previous.source_digest != digest:
+                raise DomainError(ErrorCode.CONFLICT, "CRM уже импортирована из другого состояния")
+            return False
+        self.save(payload)
+        self.db.add(CRMRevision(id="primary", version=1, imported_at=datetime.now(timezone.utc),
+                                source_digest=digest))
+        self.db.flush()
+        return True
