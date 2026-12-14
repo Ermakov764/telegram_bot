@@ -18,7 +18,7 @@ def set_quoted(
     actor_id: int | None = None,
 ) -> ApplicationDraft | None:
     from bot.audit import record_audit, record_status_change
-    from bot.payment_schedule import build_schedule, payment_code
+    from bot.payment_schedule import build_schedule
 
     app = st.applications.get(app_id)
     if not app:
@@ -29,39 +29,8 @@ def set_quoted(
     app.price_rub = int(price_rub)
     app.schedule_mode = schedule_mode
     if payment_stages is not None:
-        valid_stages = all(
-            isinstance(stage.get("amount_rub"), int)
-            and stage["amount_rub"] > 0
-            and str(stage.get("description", "")).strip()
-            for stage in payment_stages
-        )
-        if not 2 <= len(payment_stages) <= 30 or not valid_stages:
-            return None
-        if sum(stage["amount_rub"] for stage in payment_stages) != price_rub:
-            return None
-        try:
-            schedule = []
-            keep = (
-                "id", "name", "executor_fee_kopecks", "customer_deadline", "executor_deadline",
-                "executor_id", "material_package", "spec_version", "committed_description",
-                "revision_state", "excluded_executor_ids", "spec_offers", "result_versions",
-            )
-            for index, stage in enumerate(payment_stages):
-                schedule.append({
-                    **{key: stage[key] for key in keep if key in stage},
-                    "sequence": index + 1,
-                    "payment_code": stage.get("payment_code") or payment_code(index + 1),
-                    "description": str(stage["description"]).strip()[:1000],
-                    "amount_rub": int(stage["amount_rub"]),
-                    "confirmed_amount_rub": int(stage.get("confirmed_amount_rub") or (stage["amount_rub"] if stage.get("paid_at") else 0)),
-                    "credited_rub": int(stage.get("credited_rub") or 0),
-                    "overpayment_rub": int(stage.get("overpayment_rub") or 0),
-                    "status": stage.get("status") or ("awaiting_payment" if index == 0 else "pending"),
-                    "payment_status": stage.get("payment_status") or ("confirmed" if stage.get("paid_at") else "awaiting_payment" if index == 0 else "created"),
-                    "before_delivery": bool(stage.get("before_delivery", False)),
-                    "extensions": list(stage.get("extensions") or []),
-                })
-        except ValueError:
+        schedule = _quoted_work_stages(payment_stages, price_rub)
+        if schedule is None:
             return None
         app.payment_schedule = schedule
         app.payment_stages = schedule
@@ -99,3 +68,43 @@ def set_quoted(
     st.save()
     return app
 
+
+
+def _quoted_work_stages(payment_stages, price_rub):
+    from bot.payment_schedule import payment_code
+
+    valid_stages = all(
+        isinstance(stage.get("amount_rub"), int)
+        and stage["amount_rub"] > 0
+        and str(stage.get("description", "")).strip()
+        for stage in payment_stages
+    )
+    if not 2 <= len(payment_stages) <= 30 or not valid_stages:
+        return None
+    if sum(stage["amount_rub"] for stage in payment_stages) != price_rub:
+        return None
+    try:
+        schedule = []
+        keep = (
+            "id", "name", "executor_fee_kopecks", "customer_deadline", "executor_deadline",
+            "executor_id", "material_package", "spec_version", "committed_description",
+            "revision_state", "excluded_executor_ids", "spec_offers", "result_versions",
+        )
+        for index, stage in enumerate(payment_stages):
+            schedule.append({
+                **{key: stage[key] for key in keep if key in stage},
+                "sequence": index + 1,
+                "payment_code": stage.get("payment_code") or payment_code(index + 1),
+                "description": str(stage["description"]).strip()[:1000],
+                "amount_rub": int(stage["amount_rub"]),
+                "confirmed_amount_rub": int(stage.get("confirmed_amount_rub") or (stage["amount_rub"] if stage.get("paid_at") else 0)),
+                "credited_rub": int(stage.get("credited_rub") or 0),
+                "overpayment_rub": int(stage.get("overpayment_rub") or 0),
+                "status": stage.get("status") or ("awaiting_payment" if index == 0 else "pending"),
+                "payment_status": stage.get("payment_status") or ("confirmed" if stage.get("paid_at") else "awaiting_payment" if index == 0 else "created"),
+                "before_delivery": bool(stage.get("before_delivery", False)),
+                "extensions": list(stage.get("extensions") or []),
+            })
+    except ValueError:
+        return None
+    return schedule

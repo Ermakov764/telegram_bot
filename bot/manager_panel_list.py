@@ -167,23 +167,7 @@ def list_requests(
         if assigned != manager_id and not (assigned is None and app.status == "awaiting_price"):
             continue
         row, files, messages, notes = panel.row_projection(st, app, manager_id)
-        order = st.order_for_application(app.id)
-        read_at = app.manager_panel.get("read_at", {}).get(str(manager_id), {}).get("customer", "")
-        customer_unread = (
-            sum(1 for message in st.client_messages_for_app(app.id) if message.get("at", "") > read_at)
-            if assigned == manager_id
-            else 0
-        )
-        executor_unread = 0
-        if order and order.executor_telegram_id and assigned == manager_id:
-            executor_unread = sum(
-                1
-                for message in st.executor_conversation_for(order.id, order.executor_telegram_id)
-                if message.get("sender") == "executor" and not message.get("manager_read")
-            )
-        if app.manager_panel.get("unread", {}).get(str(manager_id)):
-            customer_unread = max(1, customer_unread)
-        row["unread"] = customer_unread + executor_unread
+        row["unread"] = _row_unread(st, app, manager_id, assigned)
         if not _scope_row(row):
             continue
         if not _panel_filter(row, panel_name, ui_filter, board=board):
@@ -256,3 +240,23 @@ def workspace_matches(row: dict, filters: set[str], pinned: set[str]) -> bool:
         if "overdue" in filters and deadline >= now:
             return False
     return True
+
+
+def _row_unread(st, app, manager_id, assigned):
+    order = st.order_for_application(app.id)
+    read_at = app.manager_panel.get("read_at", {}).get(str(manager_id), {}).get("customer", "")
+    customer_unread = (
+        sum(1 for message in st.client_messages_for_app(app.id) if message.get("at", "") > read_at)
+        if assigned == manager_id
+        else 0
+    )
+    executor_unread = 0
+    if order and order.executor_telegram_id and assigned == manager_id:
+        executor_unread = sum(
+            1
+            for message in st.executor_conversation_for(order.id, order.executor_telegram_id)
+            if message.get("sender") == "executor" and not message.get("manager_read")
+        )
+    if app.manager_panel.get("unread", {}).get(str(manager_id)):
+        customer_unread = max(1, customer_unread)
+    return customer_unread + executor_unread

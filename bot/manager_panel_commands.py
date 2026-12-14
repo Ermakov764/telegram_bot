@@ -4,6 +4,8 @@ Actions reuse storage transitions and Telegram delivery paths used by the bot.
 """
 from __future__ import annotations
 
+from bot.api_errors import call_domain_async
+
 from bot.domain_statuses import TERMINAL_STATUSES
 
 from datetime import datetime, timezone
@@ -152,13 +154,13 @@ async def quote(st, app, user, payload, *, deliver: bool = True):
 async def payment_verify(st, app, user, payload):
     from bot.manager_finance_service import verify_manager_payment
 
-    await verify_manager_payment(st, app, user, payload)
+    await call_domain_async(verify_manager_payment, st, app, user, payload)
 
 
 async def payment_reject(st, app, user, payload):
     from bot.manager_finance_service import reject_manager_payment
 
-    await reject_manager_payment(st, app, user, payload)
+    await call_domain_async(reject_manager_payment, st, app, user, payload)
 
 
 async def material_update(st, app, user, payload):

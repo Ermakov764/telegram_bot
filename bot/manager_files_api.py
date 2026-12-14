@@ -1,6 +1,8 @@
 """Manager file upload, download, preview and UFS routes."""
 from __future__ import annotations
 
+from bot.material_upload_service import store_material_file
+
 import asyncio
 import hashlib
 from io import BytesIO
@@ -42,23 +44,10 @@ async def upload_files(
 ):
     app = application(app_id)
     panel.accessible(store, app, user.telegram_id)
-    if category not in {"material", "delivery", "payout", "refund"}:
-        raise HTTPException(422, "Неизвестная категория файла")
-    if not 1 <= len(files) <= 10:
-        raise HTTPException(422, "Добавьте от 1 до 10 файлов")
-    if len(comment) > 2000:
-        raise HTTPException(422, "Комментарий слишком длинный")
+    _validate_upload_selection(category, files, comment)
     limit = min(settings.customer_max_file_mb, 20) * 1024 * 1024
-    buffers = []
-    for file in files:
-        raw = await file.read(limit + 1)
-        if not raw or len(raw) > limit:
-            raise HTTPException(413, "Файл пуст или превышает допустимый размер")
-        name = PurePath((file.filename or "file").replace("\\", "/")).name[:200]
-        from bot.upload_safety import assert_upload_allowed
-
-        assert_upload_allowed(name, mime=file.content_type or "", raw=raw)
-        buffers.append((raw, name))
+    from bot.upload_buffers import read_upload_buffers
+    buffers = await read_upload_buffers(files, limit=limit, size_error="Файл пуст или превышает допустимый размер")
     key = request.headers.get("idempotency-key", "")
     if not key or len(key) > 100:
         raise HTTPException(422, "Не указан идентификатор загрузки")
@@ -81,10 +70,8 @@ async def upload_files(
             uploads[key] = upload_state
             store.save()
         from bot.bot_client import with_bot as _with_bot
-        from bot.payment_receipt_upload import store_receipt_in_telegram
         from bot.manager_chat import resolve_content_mime
         from bot.file_service_client import ufs_enabled
-        from bot.ufs_upload import mirror_to_ufs_or_fail
         uploaded = upload_state["ids"]
 
         async def upload(bot):
@@ -106,24 +93,10 @@ async def upload_files(
                 if category == "delivery":
                     item["stage"] = app.current_stage
                 ufs_key = f"{key}:{name}:{item['hash']}"
-                if ufs_enabled():
-                    version_id = await mirror_to_ufs_or_fail(
-                        scope_id=app.id,
-                        actor_id=user.telegram_id,
-                        name=name,
-                        raw=raw,
-                        idempotency_key=ufs_key,
-                        source="crm",
-                    )
-                    item["ufs_version_id"] = version_id
-                    item["file_id"] = f"ufs:{version_id}"
-                    item["kind"] = "document"
-                else:
-                    telegram_id, kind = await store_receipt_in_telegram(
-                        bot, user.telegram_id, raw, name, as_photo=False
-                    )
-                    item["file_id"] = telegram_id
-                    item["kind"] = kind
+                item.update(await store_material_file(
+                    bot, application_id=app.id, actor_id=user.telegram_id, name=name, raw=raw,
+                    idempotency_key=ufs_key, source="crm",
+                ))
                 app.manager_panel.setdefault("files", []).append(item)
                 uploaded.append(item["id"])
                 store.save()
@@ -528,3 +501,12 @@ async def download_archive(app_id: str, body: ArchiveIn, user: WebAppUser = Depe
     return Response(output.getvalue(), media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="materials-{app.id[:8]}.zip"', "X-Content-Type-Options": "nosniff",
     })
+
+
+def _validate_upload_selection(category, files, comment):
+    if category not in {"material", "delivery", "payout", "refund"}:
+        raise HTTPException(422, "Неизвестная категория файла")
+    if not 1 <= len(files) <= 10:
+        raise HTTPException(422, "Добавьте от 1 до 10 файлов")
+    if len(comment) > 2000:
+        raise HTTPException(422, "Комментарий слишком длинный")

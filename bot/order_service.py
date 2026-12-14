@@ -50,3 +50,12 @@ def set_deadline(st, order_id: str, manager_id: int, deadline_at: str | None) ->
     order.reminder_flags.pop("deadline_overdue", None)
     st.save()
     return order
+
+
+def executor_chat_order(st, order_id, manager_id, *, sending=False):
+    order = actionable_order(st, order_id, manager_id)
+    if not order.executor_telegram_id:
+        raise DomainError(ErrorCode.CONFLICT, "Чат доступен после принятия заказа исполнителем")
+    if sending and order.status in st._TERMINAL_ORDER_STATUSES:
+        raise DomainError(ErrorCode.CONFLICT, "Заказ закрыт")
+    return order

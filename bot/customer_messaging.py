@@ -65,28 +65,9 @@ async def deliver_customer_message(
             f"Фото больше {settings.customer_max_file_mb} МБ — сожмите или документом.",
         )
 
-    if document and not text and not photo:
-        body = _file_caption(document)
-        kind = "file"
-        file_id = document.file_id
-    elif photo and not document:
-        body = _photo_caption(photo, user_caption=text)
-        kind = "photo"
-        file_id = photo.file_id
-    else:
-        body = (text or "").strip()
-        if len(body) < 1 and not document and not photo:
-            return False, "Пустое сообщение"
-        kind = "text"
-        file_id = None
-        if document:
-            body = f"{body}\n{_file_caption(document)}".strip()
-            kind = "file"
-            file_id = document.file_id
-        elif photo:
-            body = f"{body}\n{_photo_caption(photo, user_caption=None)}".strip()
-            kind = "photo"
-            file_id = photo.file_id
+    body, kind, file_id = _customer_message_content(text, document, photo)
+    if not body and not document and not photo:
+        return False, "Пустое сообщение"
 
     entry: dict = {
         "type": "message",
@@ -125,17 +106,7 @@ async def deliver_customer_message(
 
     consume_customer_send_quota(user_id, 1)
 
-    n = len(body)
-    if kind == "photo":
-        file_word = "Фото передано менеджеру."
-    elif file_id:
-        file_word = "Файл передан менеджеру."
-    else:
-        file_word = f"Символов: {n}."
-    ack = f"✓ Отправлено · <code>{application_id[:8]}</code>\n{file_word}"
-    if n > CLIENT_MESSAGE_SOFT_LIMIT and not file_id:
-        ack += "\nДлинные тексты удобнее присылать файлом."
-    return True, ack
+    return _customer_delivery_ack(application_id, body, kind, file_id)
 
 
 def customer_disallowed_media_reason(message: Message) -> str | None:
@@ -191,3 +162,44 @@ def batch_ack(
     if album_trim:
         base += album_trim
     return base
+
+
+def _customer_message_content(text, document, photo):
+    if document and not text and not photo:
+        body = _file_caption(document)
+        kind = "file"
+        file_id = document.file_id
+    elif photo and not document:
+        body = _photo_caption(photo, user_caption=text)
+        kind = "photo"
+        file_id = photo.file_id
+    else:
+        body = (text or "").strip()
+        if len(body) < 1 and not document and not photo:
+            return "", "text", None
+        kind = "text"
+        file_id = None
+        if document:
+            body = f"{body}\n{_file_caption(document)}".strip()
+            kind = "file"
+            file_id = document.file_id
+        elif photo:
+            body = f"{body}\n{_photo_caption(photo, user_caption=None)}".strip()
+            kind = "photo"
+            file_id = photo.file_id
+
+    return body, kind, file_id
+
+
+def _customer_delivery_ack(application_id, body, kind, file_id):
+    n = len(body)
+    if kind == "photo":
+        file_word = "Фото передано менеджеру."
+    elif file_id:
+        file_word = "Файл передан менеджеру."
+    else:
+        file_word = f"Символов: {n}."
+    ack = f"✓ Отправлено · <code>{application_id[:8]}</code>\n{file_word}"
+    if n > CLIENT_MESSAGE_SOFT_LIMIT and not file_id:
+        ack += "\nДлинные тексты удобнее присылать файлом."
+    return True, ack

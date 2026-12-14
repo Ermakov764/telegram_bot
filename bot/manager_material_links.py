@@ -1,9 +1,9 @@
 """Revocable, application-scoped links for customer material uploads."""
 
 from bot.domain_statuses import TERMINAL_STATUSES
+from bot.material_upload_service import store_material_file
 import hashlib
 import secrets
-from pathlib import PurePath
 from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -100,22 +100,13 @@ async def download_customer_material(token: str, file_id: str):
 @router.post("/api/materials/{token}")
 async def upload_materials(token: str, files: list[UploadFile] = File(...), comment: str = Form(""), operation_id: str = Form(...)):
     from bot.bot_client import with_bot as _with_bot
-    from bot.payment_receipt_upload import store_receipt_in_telegram
     from bot.manager_chat import resolve_content_mime
     app = linked_application(token)
     if not 1 <= len(files) <= 10 or len(comment) > 2000 or not 1 <= len(operation_id) <= 100:
         raise HTTPException(422, "Проверьте количество файлов и комментарий")
     limit = min(settings.customer_max_file_mb, 20) * 1024 * 1024
-    buffers = []
-    for file in files:
-        raw = await file.read(limit + 1)
-        if not raw or len(raw) > limit:
-            raise HTTPException(413, "Файл должен иметь размер от 1 байта до 20 МБ")
-        name = PurePath((file.filename or "file").replace("\\", "/")).name[:200]
-        from bot.upload_safety import assert_upload_allowed
-
-        assert_upload_allowed(name, mime=file.content_type or "", raw=raw)
-        buffers.append((raw, name))
+    from bot.upload_buffers import read_upload_buffers
+    buffers = await read_upload_buffers(files, limit=limit, size_error="Файл должен иметь размер от 1 байта до 20 МБ")
     fingerprint = hashlib.sha256(comment.encode())
     for raw, name in buffers:
         fingerprint.update(name.encode())
@@ -129,7 +120,6 @@ async def upload_materials(token: str, files: list[UploadFile] = File(...), comm
             raise HTTPException(409, "Идентификатор загрузки уже использован для других файлов")
         uploaded = operation["ids"]
         from bot.file_service_client import ufs_enabled
-        from bot.ufs_upload import mirror_to_ufs_or_fail
 
         async def send(bot):
             for raw, name in buffers[len(uploaded):]:
@@ -146,24 +136,10 @@ async def upload_materials(token: str, files: list[UploadFile] = File(...), comm
                     "at": utc_now_iso(),
                     "comment": comment,
                 }
-                if ufs_enabled():
-                    version_id = await mirror_to_ufs_or_fail(
-                        scope_id=app.id,
-                        actor_id=f"customer:{app.customer_telegram_id}",
-                        name=name,
-                        raw=raw,
-                        idempotency_key=f"{operation_id}:{name}:{item['hash']}",
-                        source="customer_link",
-                    )
-                    item["ufs_version_id"] = version_id
-                    item["file_id"] = f"ufs:{version_id}"
-                    item["kind"] = "document"
-                else:
-                    telegram_id, kind = await store_receipt_in_telegram(
-                        bot, app.customer_telegram_id, raw, name, as_photo=False
-                    )
-                    item["file_id"] = telegram_id
-                    item["kind"] = kind
+                item.update(await store_material_file(
+                    bot, application_id=app.id, actor_id=f"customer:{app.customer_telegram_id}", name=name, raw=raw,
+                    idempotency_key=f"{operation_id}:{name}:{item['hash']}", source="customer_link",
+                ))
                 app.manager_panel.setdefault("files", []).append(item)
                 uploaded.append(file_id)
                 store.save()

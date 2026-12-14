@@ -1,16 +1,18 @@
 """Single payment confirmation contract (audit CRM-02)."""
 from __future__ import annotations
 
+from bot.domain_errors import ErrorCode
 
-from bot.crm_validators import money_integer, require
+
+from bot.domain_validators import money_integer, require
 
 
 def validate_manager_payment_confirm(app, payload: dict) -> int:
-    """Return verified amount in rubles. Raises HTTPException on mismatch."""
+    """Return verified amount in rubles. Raises DomainError on mismatch."""
     require(
         payload.get("receiptVersion") == app.payment_receipt_version and bool(app.payment_receipt_version),
         "Чек изменился. Откройте актуальную карточку",
-        409,
+        ErrorCode.CONFLICT,
     )
     actual_amount = money_integer(payload.get("actualAmount"), "сумму поступления", minimum=1)
     require(
@@ -36,8 +38,8 @@ def validate_manager_payment_reject(app, payload: dict) -> str:
     require(
         payload.get("receiptVersion") == app.payment_receipt_version and bool(app.payment_receipt_version),
         "Чек изменился. Откройте актуальную карточку",
-        409,
+        ErrorCode.CONFLICT,
     )
     reason = str(payload.get("reason") or "").strip()
-    require(reason and len(reason) <= 500, "Укажите причину отклонения", 422)
+    require(reason and len(reason) <= 500, "Укажите причину отклонения", ErrorCode.VALIDATION_ERROR)
     return reason

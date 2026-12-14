@@ -2,6 +2,24 @@
 
 from __future__ import annotations
 
+from bot.manager_api_schemas import (
+    ConfirmPaymentIn as ConfirmPaymentIn,
+    DisputeResolveIn as DisputeResolveIn,
+    OrderAdvanceIn as OrderAdvanceIn,
+    OrderDeadlineIn as OrderDeadlineIn,
+    PaymentStageIn as PaymentStageIn,
+    PayoutConfirmIn as PayoutConfirmIn,
+    QuoteIn as QuoteIn,
+    RejectPaymentIn as RejectPaymentIn,
+    SendMessageIn as SendMessageIn,
+    WorkDeliveryIn as WorkDeliveryIn,
+    WorkReviewIn as WorkReviewIn,
+)
+
+from bot.api_errors import call_domain, call_domain_async
+from bot import manager_payout_actions_service
+from bot import manager_pricing_service, manager_order_actions_service
+
 import hashlib
 import asyncio
 import time
@@ -17,7 +35,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from bot import manager_order_service as order_service
@@ -56,13 +73,9 @@ from bot.manager_presenters import (
     order_item,
 )
 from bot.webapp_manager_actions import (
-    advance_order_step as action_advance_order,
     claim_application as action_claim,
-    claim_order as action_claim_order,
     complete_application as action_complete,
-    complete_order as action_complete_order,
     refuse_application as action_refuse,
-    refuse_order as action_refuse_order,
 )
 
 from bot.webapp_order_inbox import manager_attention_orders
@@ -257,8 +270,6 @@ async def webapp_http_middleware(request: Request, call_next):
     return response
 
 
-
-
 def _user_for_file_download(request: Request, app_id: str, file_id: str) -> WebAppUser:
     """Авторизация файла: initData (заголовки/параметр) или краткоживущий ?dl=."""
     dev = dev_user_from_headers(dict(request.headers))
@@ -282,38 +293,6 @@ def _user_for_file_download(request: Request, app_id: str, file_id: str) -> WebA
         status_code=401,
         detail="Нет initData — закройте панель и откройте снова кнопкой «📱 Панель» в боте (не по ссылке ngrok в браузере).",
     )
-
-
-
-
-class SendMessageIn(BaseModel):
-    text: str = Field(min_length=1, max_length=4000)
-    reply_to_msg_id: str | None = Field(default=None, max_length=32)
-
-
-class PaymentStageIn(BaseModel):
-    description: str = Field(min_length=1, max_length=1000)
-    amount_rub: int = Field(gt=0, lt=50_000_000)
-
-
-class QuoteIn(BaseModel):
-    price_rub: int = Field(gt=0, lt=50_000_000)
-    payment_requisites: str = Field(min_length=3, max_length=2000)
-    payment_stages: list[PaymentStageIn] | None = None
-
-
-class RejectPaymentIn(BaseModel):
-    note: str = Field(default="", max_length=500)
-    receipt_version: str = ""
-
-
-class ConfirmPaymentIn(BaseModel):
-    receipt_version: str = ""
-    actual_amount: int | None = Field(default=None, alias="actualAmount")
-    bank_confirmed: bool | None = Field(default=None, alias="bankConfirmed")
-    manager_comment: str = Field(default="", alias="managerComment")
-
-    model_config = {"populate_by_name": True}
 
 
 def _resolve_app(app_id: str):
@@ -513,19 +492,7 @@ async def get_order(
 
 @app.post("/api/manager/orders/{order_id}/reassign")
 async def reassign_order(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    order = order_service.actionable_order(store, order_id, user.telegram_id)
-    updated, error = store.reassign_executor(order.id, user.telegram_id)
-    if not updated: raise HTTPException(409, error or "Переназначение недоступно")
-    from bot.executor_offers import notify_pending_offers
-    from bot.executor_difficulty import notify_difficulties
-    try:
-        async def notify(bot: Bot):
-            await notify_difficulties(bot)
-            await notify_pending_offers(bot, [o for o in store.executor_offers if o.get("order_id") == order.id and o.get("status") == "pending" and not o.get("notified_at")])
-        await _with_bot(notify)
-    except Exception:
-        pass
-    return {"ok": True}
+    return await call_domain_async(manager_order_actions_service.reassign_order, store, _with_bot, order_id, user)
 
 
 @app.post("/api/manager/orders/{order_id}/resume-executor")
@@ -533,25 +500,9 @@ async def resume_order_executor(order_id: str, user: WebAppUser = Depends(get_we
     return await order_service.resume_order_executor(store, order_id, user.telegram_id)
 
 
-class DisputeResolveIn(BaseModel):
-    decision: str = Field(min_length=5, max_length=2000)
-
-
 @app.post("/api/manager/orders/{order_id}/disputes/{dispute_id}/resolve")
 async def resolve_customer_dispute(order_id: str, dispute_id: str, body: DisputeResolveIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    order = order_service.actionable_order(store, order_id, user.telegram_id)
-    dispute = next((d for d in order.disputes if d.get("id") == dispute_id), None)
-    if not dispute or dispute.get("status") != "open": raise HTTPException(409, "Спор уже закрыт или не найден")
-    decision = body.decision.strip()
-    if len(decision) < 5: raise HTTPException(400, "Опишите решение")
-    from bot.customer_disputes import notify_dispute_resolutions
-    from bot.dispute_service import resolve_dispute
-    resolve_dispute(store, order, dispute, user.telegram_id, decision)
-    try:
-        await _with_bot(notify_dispute_resolutions)
-    except Exception:
-        pass
-    return {"ok": True}
+    return await call_domain_async(manager_order_actions_service.resolve_customer_dispute, store, _with_bot, order_id, dispute_id, body, user)
 
 
 @app.post("/api/manager/orders/{order_id}/executor-acceptance/seen")
@@ -559,37 +510,12 @@ async def acknowledge_executor_acceptance(order_id: str, user: WebAppUser = Depe
     return await order_service.acknowledge_executor_acceptance(store, order_id, user.telegram_id)
 
 
-class OrderAdvanceIn(BaseModel):
-    action: str = Field(min_length=1, max_length=40)
-
-
 @app.post("/api/manager/orders/{order_id}/claim")
 async def post_order_claim(
     order_id: str,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    order = _resolve_order(order_id)
-    if not order:
-        raise HTTPException(404, "Заказ не найден")
-
-    async def run(bot: Bot) -> dict:
-        ok, err = await action_claim_order(bot, order, manager_id=user.telegram_id)
-        if not ok:
-            if err == "ORDER_AUTO_ASSIGNED":
-                who = store.order_claimed_by(order.id)
-                raise HTTPException(
-                    400,
-                    f"Заказ закреплён за менеджером tg:{who}. "
-                    f"Общего пула заказов нет.",
-                )
-            raise HTTPException(400, "Заказы не берутся из общего пула")
-        fresh = store.orders.get(order.id)
-        return {
-            "claimed": True,
-            "application": _order_item(fresh or order, manager_telegram_id=user.telegram_id),
-        }
-
-    return await _with_bot(run)
+    return await call_domain_async(manager_order_actions_service.post_order_claim, store, _with_bot, order_id, user)
 
 
 @app.post("/api/manager/orders/{order_id}/advance")
@@ -598,25 +524,7 @@ async def post_order_advance(
     body: OrderAdvanceIn,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    order = order_service.actionable_order(store, order_id, user.telegram_id)
-    if order.executor_telegram_id and body.action.strip() == "submit_review":
-        raise HTTPException(409, "Исполнитель должен передать работу через бота")
-    if store.submissions_for_order(order.id) and body.action.strip() == "accept_quality":
-        raise HTTPException(409, "Используйте проверку переданной работы")
-
-    async def run(bot: Bot) -> dict:
-        ok, err = await action_advance_order(
-            bot, order, manager_id=user.telegram_id, action=body.action.strip()
-        )
-        if not ok:
-            raise _terminal_http_error(err)
-        fresh = store.orders.get(order.id)
-        return {
-            "advanced": True,
-            "application": _order_item(fresh or order, manager_telegram_id=user.telegram_id),
-        }
-
-    return await _with_bot(run)
+    return await call_domain_async(manager_order_actions_service.post_order_advance, store, _with_bot, order_id, body, user)
 
 
 @app.post("/api/manager/orders/{order_id}/complete")
@@ -624,15 +532,7 @@ async def post_order_complete(
     order_id: str,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    order = order_service.actionable_order(store, order_id, user.telegram_id)
-
-    async def run(bot: Bot) -> dict:
-        ok, err = await action_complete_order(bot, order, manager_id=user.telegram_id)
-        if not ok:
-            raise _terminal_http_error(err)
-        return {"status": "closed", "order_id": order.id}
-
-    return await _with_bot(run)
+    return await call_domain_async(manager_order_actions_service.post_order_complete, store, _with_bot, order_id, user)
 
 
 @app.post("/api/manager/orders/{order_id}/refuse")
@@ -640,15 +540,7 @@ async def post_order_refuse(
     order_id: str,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    order = order_service.actionable_order(store, order_id, user.telegram_id)
-
-    async def run(bot: Bot) -> dict:
-        ok, err = await action_refuse_order(bot, order, manager_id=user.telegram_id)
-        if not ok:
-            raise _terminal_http_error(err)
-        return {"status": "cancelled", "order_id": order.id}
-
-    return await _with_bot(run)
+    return await call_domain_async(manager_order_actions_service.post_order_refuse, store, _with_bot, order_id, user)
 
 
 @app.get("/api/manager/orders/{order_id}/messages")
@@ -674,21 +566,8 @@ async def get_order_messages(
 
 
 def _executor_chat_order(order_id: str, user: WebAppUser, *, sending: bool = False):
-    order = order_service.actionable_order(store, order_id, user.telegram_id)
-    if not order.executor_telegram_id:
-        raise HTTPException(409, "Чат доступен после принятия заказа исполнителем")
-    if sending and order.status in store._TERMINAL_ORDER_STATUSES:
-        raise HTTPException(409, "Заказ закрыт")
-    return order
-
-
-class OrderDeadlineIn(BaseModel):
-    deadline_at: str | None = None
-
-
-class WorkReviewIn(BaseModel):
-    decision: str
-    comment: str = Field(default="", max_length=4000)
+    from bot.order_service import executor_chat_order
+    return call_domain(executor_chat_order, store, order_id, user.telegram_id, sending=sending)
 
 
 @app.put("/api/manager/orders/{order_id}/deadline")
@@ -704,26 +583,10 @@ async def list_work_submissions(order_id: str, user: WebAppUser = Depends(get_we
 
 @app.post("/api/manager/orders/{order_id}/work-submissions/review")
 async def review_work_submission(order_id: str, body: WorkReviewIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    order = _executor_chat_order(order_id, user, sending=True)
-    row, err = store.review_executor_work(order.id, user.telegram_id, body.decision, body.comment)
-    if not row:
-        raise HTTPException(409, err or "Не удалось сохранить решение")
-    from bot.executor_notify import retry_work_notifications
-    try:
-        async def notify(bot: Bot):
-            await retry_work_notifications(bot)
-        await _with_bot(notify)
-    except Exception:
-        pass
-    return {"submission": row, "executor_notified": not row.get("executor_review_notice_pending", False)}
+    return await call_domain_async(manager_order_actions_service.review_work_submission, store, _with_bot, order_id, body, user)
 
 
 from bot.app_locks import application_lock as _application_lock
-
-
-class WorkDeliveryIn(BaseModel):
-    submission_id: str = Field(min_length=1, max_length=80)
-    indices: list[int] = Field(min_length=1, max_length=10)
 
 
 @app.post("/api/manager/orders/{order_id}/work-submissions/deliver")
@@ -743,11 +606,11 @@ async def deliver_work_files(order_id: str, body: WorkDeliveryIn, user: WebAppUs
         indices = list(dict.fromkeys(body.indices))
         already = set(row.get("customer_delivered_indices") or [])
         pending = [i for i in indices if i not in already]
-        validate_legacy_delivery_indices(row, pending or indices)
+        call_domain(validate_legacy_delivery_indices, row, pending or indices)
         if not pending:
             return {"sent": [], "failed": [], "already_sent": indices}
-        ids = catalog_ids_for_submission_indices(store, app, row, pending)
-        await dispatch_delivery_manifest(
+        ids = call_domain(catalog_ids_for_submission_indices, store, app, row, pending)
+        await call_domain_async(dispatch_delivery_manifest,
             store,
             app,
             LegacyActor(user.telegram_id),
@@ -789,65 +652,17 @@ def _payout_for_manager(order_id: str, user: WebAppUser):
 
 @app.post("/api/manager/orders/{order_id}/payout/receipt")
 async def upload_payout_receipt(order_id: str, file: UploadFile = File(...), user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    from uuid import uuid4
-    order, payout = _payout_for_manager(order_id, user)
-    if order.status != "payout_pending" or payout.get("status") != "requisites_confirmed" or payout.get("amount_kopecks") is None:
-        raise HTTPException(409, "Нужны подтверждённые реквизиты и сумма")
-    version = payout.get("requisites_version")
-    raw = await file.read()
-    if not raw or len(raw) > _MAX_MANAGER_UPLOAD:
-        raise HTTPException(400, "Нужен файл размером до 20 МБ")
-    filename = (file.filename or "receipt").strip()[:200]
-    async def upload(bot: Bot):
-        sent = await bot.send_document(user.telegram_id, BufferedInputFile(raw, filename=filename), caption=f"Черновик чека по заказу {order.id[:8]}")
-        return sent.document.file_id
-    try:
-        file_id = await _with_bot(upload)
-    except Exception:
-        raise HTTPException(502, "Не удалось сохранить файл в Telegram")
-    if order.status != "payout_pending" or payout.get("status") != "requisites_confirmed" or payout.get("requisites_version") != version:
-        raise HTTPException(409, "Реквизиты изменились; проверьте их и приложите чек заново")
-    draft_version = uuid4().hex[:8]
-    payout["receipt_draft"] = {"receipt": {"kind": "document", "file_id": file_id, "name": filename}, "version": draft_version, "requisites_version": version, "manager_id": user.telegram_id}
-    store.save()
-    return {"version": draft_version, "filename": filename}
-
-
-class PayoutConfirmIn(BaseModel):
-    version: str = Field(min_length=1, max_length=50)
+    return await call_domain_async(manager_payout_actions_service.upload_payout_receipt, store, _with_bot, order_id, file, user)
 
 
 @app.post("/api/manager/orders/{order_id}/payout/confirm")
 async def confirm_executor_payout(order_id: str, body: PayoutConfirmIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    order, payout = _payout_for_manager(order_id, user)
-    draft = payout.get("receipt_draft") or {}
-    if not draft or draft.get("version") != body.version or draft.get("requisites_version") != payout.get("requisites_version"):
-        raise HTTPException(409, "Черновик устарел, проверьте реквизиты и чек")
-    payout["receipt"] = draft["receipt"]
-    updated, error = store.complete_executor_payout(order.id, user.telegram_id)
-    if not updated:
-        payout.pop("receipt", None)
-        raise HTTPException(409, error or "Выплата недоступна")
-    payout.pop("receipt_draft", None)
-    store.save()
-    try:
-        from bot.executor_payout import send_receipt
-        async def send(bot: Bot):
-            await send_receipt(bot, order, payout)
-        await _with_bot(send)
-    except Exception:
-        pass
-    return {"ok": True, "receipt_pending": bool(payout.get("receipt_pending"))}
+    return await call_domain_async(manager_payout_actions_service.confirm_executor_payout, store, _with_bot, order_id, body, user)
 
 
 @app.post("/api/manager/orders/{order_id}/payout/discard")
 async def discard_payout_receipt(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    order, payout = _payout_for_manager(order_id, user)
-    if order.status != "payout_pending":
-        raise HTTPException(409, "Выплата завершена")
-    payout.pop("receipt_draft", None)
-    store.save()
-    return {"ok": True}
+    return await call_domain_async(manager_payout_actions_service.discard_payout_receipt, store, order_id, user)
 
 
 @app.get("/api/manager/orders/{order_id}/payout/receipt/{kind}")
@@ -867,34 +682,12 @@ async def download_payout_receipt(order_id: str, kind: str, user: WebAppUser = D
 
 @app.get("/api/manager/orders/{order_id}/executor-chat")
 async def executor_chat_history(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    order = _executor_chat_order(order_id, user)
-    rows = store.executor_conversation(order.id)
-    changed = False
-    for row in rows:
-        if row.get("sender") == "executor" and not row.get("manager_read"):
-            row["manager_read"] = True
-            changed = True
-    if changed:
-        store.save()
-    return {"messages": rows, "closed": order.status in store._TERMINAL_ORDER_STATUSES}
+    return await call_domain_async(manager_payout_actions_service.executor_chat_history, store, order_id, user)
 
 
 @app.post("/api/manager/orders/{order_id}/executor-chat")
 async def executor_chat_send(order_id: str, body: SendMessageIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    order = _executor_chat_order(order_id, user, sending=True)
-    message = body.text.strip()
-    if not message or len(message) > 4000:
-        raise HTTPException(400, "Введите сообщение длиной до 4000 символов")
-    reply_id = body.reply_to_msg_id if any(r.get("id") == body.reply_to_msg_id for r in store.executor_conversation(order.id)) else None
-    row = store.add_executor_message(order.id, "manager", user.telegram_id, message, reply_to_msg_id=reply_id)
-    from bot.executor_notify import notify_executor_messages
-    try:
-        async def notify(bot: Bot):
-            await notify_executor_messages(bot, order.executor_telegram_id)
-        await _with_bot(notify)
-    except Exception:
-        pass
-    return {"delivered": True, "notified": bool(row.get("executor_notified"))}
+    return await call_domain_async(manager_payout_actions_service.executor_chat_send, store, _with_bot, order_id, body, user)
 
 
 @app.post("/api/manager/orders/{order_id}/executor-chat/file")
@@ -1182,71 +975,7 @@ async def post_quote(
     body: QuoteIn,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    app = _resolve_app(app_id)
-    if not app:
-        raise HTTPException(404, "Заявка не найдена")
-    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
-    if not ok_act:
-        raise HTTPException(403, tip)
-    if app.status != "awaiting_price":
-        raise HTTPException(400, "Цена уже согласована для этой заявки")
-    req = body.payment_requisites.strip()
-    stages = [stage.model_dump() for stage in body.payment_stages] if body.payment_stages is not None else None
-    if stages is not None and (len(stages) != 3 or sum(stage["amount_rub"] for stage in stages) != body.price_rub or any(not stage["description"].strip() for stage in stages)):
-        raise HTTPException(422, "Укажите три части с суммами, равными общей стоимости")
-    updated = store.set_quoted(
-        app.id, body.price_rub, payment_requisites=req, payment_stages=stages
-    )
-    if not updated:
-        raise HTTPException(400, "Не удалось сохранить цену")
-    parts_note = ""
-    if updated.payment_stages:
-        parts_note = "\n" + "\n".join(f"Часть {i + 1}: {s['description']} — {s['amount_rub']} ₽" for i, s in enumerate(updated.payment_stages)) + "\nСейчас оплачивается часть 1."
-    elif updated.parts_count:
-        parts_note = f" (~{body.price_rub // updated.parts_count} ₽/часть)"
-    thread_line = (
-        f"Согласована цена: {body.price_rub} ₽{parts_note}.\n"
-        f"Реквизиты:\n{req}\n"
-        "Оплата — экран «Оплатить» или чек в боте."
-    )
-    store.log_manager_out(
-        updated.id,
-        thread_line.strip(),
-        customer_telegram_id=updated.customer_telegram_id,
-        manager_telegram_id=user.telegram_id,
-        kind="quote",
-    )
-    store.push_customer_message(
-        updated.customer_telegram_id,
-        thread_line.strip(),
-        kind="quote",
-        application_id=updated.id,
-    )
-    async def notify_customer(bot: Bot) -> dict:
-        from bot.customer_notify import notify_customer_manager_reply
-
-        await notify_customer_manager_reply(
-            bot,
-            updated,
-            kind="quote",
-            hint=(f"Платёж 1 из 3: {updated.amount_due()} ₽ · всего {body.price_rub} ₽" if updated.payment_stages else f"{body.price_rub} ₽"),
-            manager_id=user.telegram_id,
-        )
-        return {
-            "application_id": updated.id,
-            "status": updated.status,
-            "price_rub": body.price_rub,
-            "payment_requisites": req,
-        }
-
-    if settings.bot_token:
-        return await _with_bot(notify_customer)
-    return {
-        "application_id": updated.id,
-        "status": updated.status,
-        "price_rub": body.price_rub,
-        "payment_requisites": req,
-    }
+    return await call_domain_async(manager_pricing_service.post_quote, store, _with_bot, app_id, body, user)
 
 
 @app.post("/api/manager/applications/{app_id}/payment-form")
@@ -1255,74 +984,7 @@ async def post_payment_form(
     body: QuoteIn,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    """Обновить сумму и реквизиты, пока клиент ещё не отправил чек на проверку."""
-    app = _resolve_app(app_id)
-    if not app:
-        raise HTTPException(404, "Заявка не найдена")
-    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
-    if not ok_act:
-        raise HTTPException(403, tip)
-    if app.status != "awaiting_payment":
-        raise HTTPException(400, "Форма оплаты только для статуса «ожидает оплаты»")
-    if store.has_open_payment_verify(app.id):
-        raise HTTPException(409, "Чек уже на проверке — дождитесь решения")
-    req = body.payment_requisites.strip()
-    updated = store.update_payment_form(
-        app.id, body.price_rub, payment_requisites=req
-    )
-    if not updated:
-        raise HTTPException(400, "Не удалось сохранить форму оплаты")
-    parts_note = ""
-    if updated.parts_count:
-        parts_note = f" (~{body.price_rub // updated.parts_count} ₽/часть)"
-    thread_line = (
-        f"Форма оплаты: {body.price_rub} ₽{parts_note}.\n"
-        f"Реквизиты:\n{req}\n"
-        "Оплата — экран «Оплатить» в боте."
-    )
-    store.log_manager_out(
-        updated.id,
-        thread_line.strip(),
-        customer_telegram_id=updated.customer_telegram_id,
-        manager_telegram_id=user.telegram_id,
-        kind="quote",
-    )
-    store.push_customer_message(
-        updated.customer_telegram_id,
-        thread_line.strip(),
-        kind="quote",
-        application_id=updated.id,
-    )
-
-    async def notify_customer(bot: Bot) -> dict:
-        from bot.customer_notify import notify_customer_manager_reply
-
-        await notify_customer_manager_reply(
-            bot,
-            updated,
-            kind="quote",
-            hint=f"{body.price_rub} ₽ · реквизиты",
-            manager_id=user.telegram_id,
-        )
-        item = _app_item(updated, manager_telegram_id=user.telegram_id)
-        return {
-            "application_id": updated.id,
-            "status": updated.status,
-            "price_rub": body.price_rub,
-            "payment_requisites": req,
-            "application": item,
-        }
-
-    if settings.bot_token:
-        return await _with_bot(notify_customer)
-    item = _app_item(updated, manager_telegram_id=user.telegram_id)
-    return {
-        "application_id": updated.id,
-        "status": updated.status,
-        "price_rub": body.price_rub,
-        "payment_requisites": req,
-        "application": item,
-    }
+    return await call_domain_async(manager_pricing_service.post_payment_form, store, _with_bot, app_id, body, user)
 
 
 async def _with_bot(coro):
@@ -1412,32 +1074,9 @@ async def post_payment_confirm(
     body: ConfirmPaymentIn = ConfirmPaymentIn(),
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    app = _resolve_app(app_id)
-    if not app:
-        raise HTTPException(404, "Заявка не найдена")
-    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
-    if not ok_act:
-        raise HTTPException(403, tip)
-    from bot.manager_finance_service import verify_manager_payment
+    from bot.manager_finance_service import confirm_application_payment
 
-    async with _application_lock(app.id):
-        app = _resolve_app(app_id)
-        if not app:
-            raise HTTPException(404, "Заявка не найдена")
-        payload = {
-            "receiptVersion": body.receipt_version or app.payment_receipt_version,
-            "actualAmount": body.actual_amount,
-            "bankConfirmed": body.bank_confirmed,
-            "managerComment": body.manager_comment,
-        }
-        await verify_manager_payment(store, app, user, payload)
-        updated = store.applications.get(app.id)
-        order = store.order_for_application(updated.id)
-        return {
-            "application": _app_item(updated, manager_telegram_id=user.telegram_id),
-            "order_id": order.id if order else None,
-            "status": updated.status,
-        }
+    return await call_domain_async(confirm_application_payment, store, app_id, body, user)
 
 
 @app.post("/api/manager/applications/{app_id}/payment/reject")
@@ -1446,33 +1085,9 @@ async def post_payment_reject(
     body: RejectPaymentIn,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    app = _resolve_app(app_id)
-    if not app:
-        raise HTTPException(404, "Заявка не найдена")
-    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
-    if not ok_act:
-        raise HTTPException(403, tip)
-    from bot.manager_finance_service import reject_manager_payment
+    from bot.manager_finance_service import reject_application_payment
 
-    class _Actor:
-        def __init__(self, telegram_id: int):
-            self.telegram_id = telegram_id
-
-    async with _application_lock(app.id):
-        app = _resolve_app(app_id)
-        if not app:
-            raise HTTPException(404, "Заявка не найдена")
-        await reject_manager_payment(
-            store,
-            app,
-            _Actor(user.telegram_id),
-            {
-                "receiptVersion": body.receipt_version or app.payment_receipt_version,
-                "reason": body.note.strip(),
-            },
-        )
-        updated = store.applications.get(app.id)
-        return {"application": _app_item(updated, manager_telegram_id=user.telegram_id)}
+    return await call_domain_async(reject_application_payment, store, app_id, body, user)
 
 
 @app.get("/api/manager/applications/{app_id}/files")
@@ -1625,22 +1240,7 @@ async def get_application_file_content(
             data, mime = await asyncio.to_thread(fetch_original, ufs_version, app.id)
         except FileServiceError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
-        display = attachment_display_filename(app.id, file_id, "", mime)
-        force_dl = request.query_params.get("download") == "1"
-        inline = not force_dl and (
-            mime.startswith("image/")
-            or mime.startswith("video/")
-            or mime == "application/pdf"
-        )
-        return Response(
-            content=data,
-            media_type=mime,
-            headers={
-                "Content-Disposition": _content_disposition_filename(display, inline=inline),
-                "Cache-Control": "private, max-age=1800",
-                "Content-Length": str(len(data)),
-            },
-        )
+        return _application_file_response(app.id, file_id, data, mime, "", request)
 
     if ufs_enabled() and ufs_version_from_file_id(file_id):
         raise HTTPException(403, "Файл недоступен до завершения проверки UFS")
@@ -1664,28 +1264,9 @@ async def get_application_file_content(
             )
         if mime == "application/pdf" and not data.startswith(b"%PDF-"):
             raise HTTPException(502, "Файл PDF повреждён или пришёл не с сервера")
-        display = attachment_display_filename(app.id, file_id, filename, mime)
-        force_dl = request.query_params.get("download") == "1"
-        inline = not force_dl and (
-            mime.startswith("image/")
-            or mime.startswith("video/")
-            or mime == "application/pdf"
-        )
-        return Response(
-            content=data,
-            media_type=mime,
-            headers={
-                "Content-Disposition": _content_disposition_filename(
-                    display, inline=inline
-                ),
-                "Cache-Control": "private, max-age=1800",
-                "Content-Length": str(len(data)),
-            },
-        )
+        return _application_file_response(app.id, file_id, data, mime, filename, request)
 
     return await _with_bot(load)
-
-
 
 
 from bot.webapp_pages_api import router as webapp_pages_router
@@ -1745,3 +1326,15 @@ app.include_router(contract_router)
 from bot.executor_payments_webapp import router as executor_payments_router, WEB_DIR as EXECUTOR_PAYMENTS_DIR
 app.include_router(executor_payments_router)
 app.mount("/executor-payments-static", StaticFiles(directory=EXECUTOR_PAYMENTS_DIR), name="executor_payments_static")
+
+
+def _application_file_response(app_id, file_id, data, mime, filename, request):
+    display = attachment_display_filename(app_id, file_id, filename, mime)
+    inline = request.query_params.get("download") != "1" and (
+        mime.startswith("image/") or mime.startswith("video/") or mime == "application/pdf"
+    )
+    return Response(content=data, media_type=mime, headers={
+        "Content-Disposition": _content_disposition_filename(display, inline=inline),
+        "Cache-Control": "private, max-age=1800",
+        "Content-Length": str(len(data)),
+    })

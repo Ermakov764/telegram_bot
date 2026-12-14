@@ -220,42 +220,10 @@ async def post_command(app_id: str, body: CommandIn, request: Request, user: Web
         try:
             await handler(store, app, user, body.payload)
         except HTTPException as exc:
-            commands[key] = {
-                "manager_id": user.telegram_id,
-                "fingerprint": fingerprint,
-                "status": "rejected",
-                "error": str(exc.detail)[:500],
-                "at": utc_now_iso(),
-            }
-            crm_db.upsert_command_journal(
-                application_id=app.id,
-                idempotency_key=key,
-                manager_id=user.telegram_id,
-                fingerprint=fingerprint,
-                command=body.command,
-                status="rejected",
-                error=str(exc.detail)[:500],
-            )
-            store.save()
+            _record_command_failure(app, user.telegram_id, key, fingerprint, body.command, "rejected", str(exc.detail))
             raise
         except Exception as exc:
-            commands[key] = {
-                "manager_id": user.telegram_id,
-                "fingerprint": fingerprint,
-                "status": "failed",
-                "error": str(exc)[:500],
-                "at": utc_now_iso(),
-            }
-            crm_db.upsert_command_journal(
-                application_id=app.id,
-                idempotency_key=key,
-                manager_id=user.telegram_id,
-                fingerprint=fingerprint,
-                command=body.command,
-                status="failed",
-                error=str(exc)[:500],
-            )
-            store.save()
+            _record_command_failure(app, user.telegram_id, key, fingerprint, body.command, "failed", str(exc))
             raise HTTPException(502, "Операция не завершена. Повторите с новым идентификатором или обновите карточку") from exc
         commands[key]["status"] = "completed"
         crm_db.upsert_command_journal(
@@ -270,3 +238,20 @@ async def post_command(app_id: str, body: CommandIn, request: Request, user: Web
         store.save()
         _touch_panel_feed()
     return panel.bootstrap(store, user.telegram_id, hydrate_app_id=app.id)
+
+
+def _record_command_failure(app, manager_id, key, fingerprint, command, status, error):
+    from bot import crm_db
+
+    app.manager_panel["commands"][key] = {
+        "manager_id": manager_id,
+        "fingerprint": fingerprint,
+        "status": status,
+        "error": error[:500],
+        "at": utc_now_iso(),
+    }
+    crm_db.upsert_command_journal(
+        application_id=app.id, idempotency_key=key, manager_id=manager_id,
+        fingerprint=fingerprint, command=command, status=status, error=error[:500],
+    )
+    store.save()

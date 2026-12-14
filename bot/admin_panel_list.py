@@ -199,37 +199,14 @@ def list_admin_rows(
         rows.append(row)
     total = len(rows)
     page = rows[offset : offset + limit]
-    free_count = sum(1 for app in st.applications.values() if _is_free(app, panel.owner(st, app)))
-    active_orders = sum(
-        1
-        for app in st.applications.values()
-        if (o := st.order_for_application(app.id)) is not None and panel.row_status(st, app, o) != "closed"
-    )
-    late_count = 0
-    orphan_count = 0
-    for app in st.applications.values():
-        order = st.order_for_application(app.id)
-        st_label = panel.row_status(st, app, order)
-        if st_label == "closed":
-            continue
-        summary = admin_summary_row(st, app)
-        if summary.get("late"):
-            late_count += 1
-        if summary.get("orphan"):
-            orphan_count += 1
+    counts = _admin_counts(st, reconcile)
     return {
         "rows": page,
         "total": total,
         "offset": offset,
         "limit": limit,
         "reconcileIds": sorted(reconcile),
-        "counts": {
-            "free": free_count,
-            "activeOrders": active_orders,
-            "late": late_count,
-            "orphan": orphan_count,
-            "reconcile": len(reconcile),
-        },
+        "counts": counts,
     }
 
 
@@ -241,130 +218,76 @@ FINANCE_TYPE_LABELS = {
 }
 
 
+def _finance_operation(app, row, kind, amount, state, index=None):
+    suffix = "" if index is None else str(index)
+    return {
+        "id": f"{app.id}|{kind}|{suffix}",
+        "appId": app.id,
+        "kind": kind,
+        "kindLabel": FINANCE_TYPE_LABELS[kind],
+        "stageIndex": index,
+        "amount": amount,
+        "state": state,
+        "row": row,
+    }
+
+
+def _stage_finance_operations(app, row):
+    operations = []
+    status = row["status"]
+    for index, stage in enumerate(app.payment_stages):
+        price = stage.get("amount_rub") or stage.get("price_rub") or 0
+        fee = (stage.get("executor_fee_kopecks") or 0) // 100
+        incoming_state = None
+        if stage.get("paid_at"):
+            incoming_state = "Подтверждена"
+        elif index == (app.current_stage or 0) and status in ("verify", "wait"):
+            incoming_state = "Чек на проверке" if status == "verify" else "Ожидается"
+        if incoming_state:
+            operations.append(_finance_operation(app, row, "in", price, incoming_state, index))
+        outgoing_state = None
+        if stage.get("paid_out_at"):
+            outgoing_state = "Подтверждена"
+        elif stage.get("paid_at") and status in ("payout", "refund"):
+            outgoing_state = "Ожидается выплата"
+        if outgoing_state:
+            operations.append(_finance_operation(app, row, "out", fee, outgoing_state, index))
+    return operations
+
+
+def _order_finance_operations(app, order, row):
+    operations = []
+    status = row["status"]
+    if status in ("verify", "wait"):
+        state = "Чек на проверке" if status == "verify" else "Ожидается"
+        operations.append(_finance_operation(app, row, "in", row.get("amount") or 0, state))
+    if status == "payout" and order:
+        operations.append(_finance_operation(
+            app, row, "out", (order.executor_payout_kopecks or 0) // 100, "Ожидается выплата"
+        ))
+    if status == "refund":
+        operations.append(_finance_operation(app, row, "refund", row.get("amount") or 0, "Ожидается возврат"))
+    return operations
+
+
 def finance_operations(st: MemoryStore, *, manager_id: str = "all", kind: str = "all") -> list[dict]:
     reconcile = _reconcile_ids(st)
-    out: list[dict] = []
+    operations = []
     for app in st.applications.values():
         row = enrich_admin_row(st, admin_summary_row(st, app), reconcile)
         if manager_id not in ("all", "", "orphan") and row.get("managerId") != manager_id:
             continue
         if manager_id == "orphan" and not row.get("orphan"):
             continue
-        order = st.order_for_application(app.id)
-        status = row["status"]
-        stages = app.payment_stages or []
-        if stages:
-            for index, stage in enumerate(stages):
-                price = stage.get("amount_rub") or stage.get("price_rub") or 0
-                fee = (stage.get("executor_fee_kopecks") or 0) // 100
-                if stage.get("paid_at"):
-                    out.append(
-                        {
-                            "id": f"{app.id}|in|{index}",
-                            "appId": app.id,
-                            "kind": "in",
-                            "kindLabel": FINANCE_TYPE_LABELS["in"],
-                            "stageIndex": index,
-                            "amount": price,
-                            "state": "Подтверждена",
-                            "row": row,
-                        }
-                    )
-                elif index == (app.current_stage or 0) and status in ("verify", "wait"):
-                    out.append(
-                        {
-                            "id": f"{app.id}|in|{index}",
-                            "appId": app.id,
-                            "kind": "in",
-                            "kindLabel": FINANCE_TYPE_LABELS["in"],
-                            "stageIndex": index,
-                            "amount": price,
-                            "state": "Чек на проверке" if status == "verify" else "Ожидается",
-                            "row": row,
-                        }
-                    )
-                if stage.get("paid_out_at"):
-                    out.append(
-                        {
-                            "id": f"{app.id}|out|{index}",
-                            "appId": app.id,
-                            "kind": "out",
-                            "kindLabel": FINANCE_TYPE_LABELS["out"],
-                            "stageIndex": index,
-                            "amount": fee,
-                            "state": "Подтверждена",
-                            "row": row,
-                        }
-                    )
-                elif stage.get("paid_at") and status in ("payout", "refund"):
-                    out.append(
-                        {
-                            "id": f"{app.id}|out|{index}",
-                            "appId": app.id,
-                            "kind": "out",
-                            "kindLabel": FINANCE_TYPE_LABELS["out"],
-                            "stageIndex": index,
-                            "amount": fee,
-                            "state": "Ожидается выплата",
-                            "row": row,
-                        }
-                    )
+        if app.payment_stages:
+            operations.extend(_stage_finance_operations(app, row))
         else:
-            if status in ("verify", "wait"):
-                out.append(
-                    {
-                        "id": f"{app.id}|in|",
-                        "appId": app.id,
-                        "kind": "in",
-                        "kindLabel": FINANCE_TYPE_LABELS["in"],
-                        "stageIndex": None,
-                        "amount": row.get("amount") or 0,
-                        "state": "Чек на проверке" if status == "verify" else "Ожидается",
-                        "row": row,
-                    }
-                )
-            if status == "payout" and order:
-                out.append(
-                    {
-                        "id": f"{app.id}|out|",
-                        "appId": app.id,
-                        "kind": "out",
-                        "kindLabel": FINANCE_TYPE_LABELS["out"],
-                        "stageIndex": None,
-                        "amount": (order.executor_payout_kopecks or 0) // 100,
-                        "state": "Ожидается выплата",
-                        "row": row,
-                    }
-                )
-            if status == "refund":
-                out.append(
-                    {
-                        "id": f"{app.id}|refund|",
-                        "appId": app.id,
-                        "kind": "refund",
-                        "kindLabel": FINANCE_TYPE_LABELS["refund"],
-                        "stageIndex": None,
-                        "amount": row.get("amount") or 0,
-                        "state": "Ожидается возврат",
-                        "row": row,
-                    }
-                )
+            operations.extend(_order_finance_operations(app, st.order_for_application(app.id), row))
         if app.id in reconcile:
-            out.append(
-                {
-                    "id": f"{app.id}|check|",
-                    "appId": app.id,
-                    "kind": "check",
-                    "kindLabel": FINANCE_TYPE_LABELS["check"],
-                    "stageIndex": None,
-                    "amount": None,
-                    "state": "Требуется сверка",
-                    "row": row,
-                }
-            )
+            operations.append(_finance_operation(app, row, "check", None, "Требуется сверка"))
     if kind not in ("all", ""):
-        out = [item for item in out if item["kind"] == kind]
-    return out
+        operations = [item for item in operations if item["kind"] == kind]
+    return operations
 
 
 def board_lanes(rows: list[dict]) -> list[dict]:
@@ -393,3 +316,25 @@ def board_lanes(rows: list[dict]) -> list[dict]:
                 }
             )
     return lanes
+
+
+def _admin_counts(st, reconcile):
+    free_count = sum(1 for app in st.applications.values() if _is_free(app, panel.owner(st, app)))
+    active_orders = sum(
+        1
+        for app in st.applications.values()
+        if (o := st.order_for_application(app.id)) is not None and panel.row_status(st, app, o) != "closed"
+    )
+    late_count = 0
+    orphan_count = 0
+    for app in st.applications.values():
+        order = st.order_for_application(app.id)
+        st_label = panel.row_status(st, app, order)
+        if st_label == "closed":
+            continue
+        summary = admin_summary_row(st, app)
+        if summary.get("late"):
+            late_count += 1
+        if summary.get("orphan"):
+            orphan_count += 1
+    return {"free": free_count, "activeOrders": active_orders, "late": late_count, "orphan": orphan_count, "reconcile": len(reconcile)}

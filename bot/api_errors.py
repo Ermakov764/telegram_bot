@@ -18,6 +18,8 @@ _API_CONTRACT_ERROR_CODES = {
     413: ErrorCode.PAYLOAD_TOO_LARGE,
     422: ErrorCode.VALIDATION_ERROR,
     429: ErrorCode.RATE_LIMITED,
+    502: ErrorCode.DELIVERY_FAILED,
+    503: ErrorCode.UNAVAILABLE,
 }
 
 
@@ -76,3 +78,11 @@ def call_domain(operation, *args, **kwargs):
     except DomainError as exc:
         status = _DOMAIN_HTTP_STATUS[exc.code]
         raise HTTPException(status, exc.message) from exc
+
+
+async def call_domain_async(operation, *args, **kwargs):
+    """Project asynchronous service errors at the HTTP boundary."""
+    try:
+        return await operation(*args, **kwargs)
+    except DomainError as exc:
+        raise HTTPException(_DOMAIN_HTTP_STATUS[exc.code], exc.message) from exc

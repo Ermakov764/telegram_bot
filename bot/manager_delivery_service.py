@@ -1,9 +1,9 @@
 """Shared delivery rules for manager panel and legacy API (audit CRM-03, CRM-26, CRM-27)."""
 from __future__ import annotations
 
-from fastapi import HTTPException
+from bot.domain_errors import DomainError, ErrorCode
 
-from bot.crm_validators import require
+from bot.domain_validators import require
 
 
 def material_allowed_for_delivery(app, key: str, item: dict, materials_meta: dict) -> bool:
@@ -36,22 +36,22 @@ def validate_delivery_catalog_ids(
     materials_meta = app.manager_panel.get("materials", {})
     seen = set()
     for key in ids:
-        require(key in catalog and key not in seen, "Файл недоступен", 404)
+        require(key in catalog and key not in seen, "Файл недоступен", ErrorCode.NOT_FOUND)
         seen.add(key)
         item = catalog[key]
         if item["category"] == "result":
-            require(item.get("submission_id") == submission["id"], "Выберите файлы текущей версии", 409)
+            require(item.get("submission_id") == submission["id"], "Выберите файлы текущей версии", ErrorCode.CONFLICT)
             review = submission.get("file_reviews", {}).get(str(item["index"]), {"state": "approved"})
-            require(review["state"] == "approved", "Выдать можно только одобренный результат", 409)
+            require(review["state"] == "approved", "Выдать можно только одобренный результат", ErrorCode.CONFLICT)
             indices.append(int(item["index"]))
         else:
             require(
                 material_allowed_for_delivery(app, key, item, materials_meta),
                 "Этот файл нельзя включить в результат",
-                409,
+                ErrorCode.CONFLICT,
             )
     if require_executor_indices:
-        require(indices, "Выберите хотя бы один одобренный файл исполнителя", 422)
+        require(indices, "Выберите хотя бы один одобренный файл исполнителя", ErrorCode.VALIDATION_ERROR)
     return indices
 
 
@@ -60,13 +60,13 @@ def validate_legacy_delivery_indices(submission: dict, indices: list[int]) -> No
     reviews = submission.get("file_reviews") or {}
     for index in indices:
         if index < 0 or index >= len(files):
-            raise HTTPException(400, "Файл не найден")
+            raise DomainError(ErrorCode.BAD_REQUEST, "Файл не найден")
         if reviews:
             review = reviews.get(str(index), {"state": "new"})
             if review.get("state") != "approved":
-                raise HTTPException(409, "Выдать можно только одобренные файлы результата")
+                raise DomainError(ErrorCode.CONFLICT, "Выдать можно только одобренные файлы результата")
         elif submission.get("status") != "accepted":
-            raise HTTPException(409, "Выдать можно только одобренные файлы результата")
+            raise DomainError(ErrorCode.CONFLICT, "Выдать можно только одобренные файлы результата")
 
 
 def manifest_record_file(manifest: dict, catalog_id: str, item: dict) -> None:

@@ -215,17 +215,7 @@ def accept(
         )
         item["accepted"] = True
         item["acceptedAt"] = now
-    recon = _reconcile_ids(st)
-    moved = [item["id"] for item in row.get("items") or [] if item["id"] in recon]
-    if moved:
-        from_ws = st.manager_workspace.setdefault(str(from_id), {})
-        to_ws = st.manager_workspace.setdefault(str(target), {})
-        from_prefs = from_ws.setdefault("preferences", {})
-        to_prefs = to_ws.setdefault("preferences", {})
-        old = set(from_prefs.get("reconcile") or [])
-        old.difference_update(moved)
-        from_prefs["reconcile"] = sorted(old)
-        to_prefs["reconcile"] = sorted(set(to_prefs.get("reconcile") or []) | set(moved))
+    _transfer_reconcile_preferences(st, row, from_id, target)
     row["state"] = "accepted"
     row["accepted_at"] = now
     row["accepted_by"] = str(actor_id)
@@ -283,3 +273,17 @@ def pending_for(st: MemoryStore, manager_id: int) -> list[dict]:
 
 def pending_admin(st: MemoryStore) -> list[dict]:
     return [row for row in list_handoffs(st) if row.get("state") == "pending"]
+
+
+def _transfer_reconcile_preferences(st, row, from_id, target):
+    recon = _reconcile_ids(st)
+    moved = [item["id"] for item in row.get("items") or [] if item["id"] in recon]
+    if moved:
+        from_ws = st.manager_workspace.setdefault(str(from_id), {})
+        to_ws = st.manager_workspace.setdefault(str(target), {})
+        from_prefs = from_ws.setdefault("preferences", {})
+        to_prefs = to_ws.setdefault("preferences", {})
+        old = set(from_prefs.get("reconcile") or [])
+        old.difference_update(moved)
+        from_prefs["reconcile"] = sorted(old)
+        to_prefs["reconcile"] = sorted(set(to_prefs.get("reconcile") or []) | set(moved))

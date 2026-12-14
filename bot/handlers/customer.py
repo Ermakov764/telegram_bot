@@ -651,23 +651,7 @@ async def draft_navigation(callback: CallbackQuery, state: FSMContext) -> None:
     ):
         return await _draft_advance(target, state, app, current)
     if action == "edit":
-        await state.update_data(draft_editing=True)
-        await state.set_state(NewApplication.edit_fields)
-        rows = [
-            [wizard.button(wizard.LABELS[step], f"draft:step:{step}")]
-            for step in wizard.steps(app)
-            if step not in ("deadline_time", "attachments")
-        ]
-        rows += [
-            [wizard.button("К проверке заявки", "draft:review")],
-            [wizard.button("Отменить заявку", "app:cancel")],
-        ]
-        return await wizard.render(
-            target,
-            state,
-            "<b>Изменить данные</b>\nВыберите поле. Остальные данные сохранятся.",
-            InlineKeyboardMarkup(inline_keyboard=rows),
-        )
+        return await _draft_edit_fields(target, state, app)
     if action == "review":
         missing = next(
             (
@@ -680,42 +664,14 @@ async def draft_navigation(callback: CallbackQuery, state: FSMContext) -> None:
         if missing:
             return await _draft_step(target, state, app, missing)
         return await _show_confirm(target, state)
-    if action == "calendar" and current == "customer_deadline":
-        try:
-            month = (
-                wizard.local_now().date().replace(day=1)
-                if value == "current"
-                else date.fromisoformat(value + "-01")
-            )
-            if not 2001 <= month.year <= 2099:
-                return
-        except ValueError:
-            return
-        return await wizard.render(
-            target,
-            state,
-            "<b>Выберите дату сдачи</b>\nВремя выберем следующим шагом.",
-            wizard.calendar_keyboard(month.year, month.month),
-        )
-    if action in ("days", "date") and current == "customer_deadline":
-        try:
-            if action == "days":
-                if value not in ("3", "7", "14"):
-                    return
-                selected = wizard.local_now().date() + timedelta(days=int(value))
-            else:
-                selected = date.fromisoformat(value)
-        except ValueError:
-            return
-        return await _draft_set_date(target, state, app, selected)
+    if action in ("calendar", "days", "date") and current == "customer_deadline":
+        return await _draft_date_navigation(target, state, app, action, value, current)
     if action == "time" and current == "deadline_time":
         return await _draft_set_time(target, state, app, value)
     if action == "manual_time" and current == "deadline_time":
         return await wizard.show_step(target, state, app, "deadline_time")
     if action == "deadline_done" and current == "deadline_confirm":
-        app.customer_deadline_at = data["draft_deadline"]
-        store.save()
-        return await _draft_advance(target, state, app, "deadline_time")
+        return await _draft_confirm_deadline(target, state, app, data["draft_deadline"])
     if action == "skip" and current in ("description", "journal"):
         if current == "description":
             app.description = "—"
@@ -732,25 +688,7 @@ async def draft_navigation(callback: CallbackQuery, state: FSMContext) -> None:
         store.save()
         return await _draft_advance(target, state, app, current)
     if action == "files" and current == "attachments":
-        rows = [
-            [
-                wizard.button(
-                    f'Удалить {i + 1} · {att.get("name", "файл")[:35]}',
-                    f"draft:remove:{i}",
-                )
-            ]
-            for i, att in enumerate(app.draft_attachments)
-        ]
-        rows += [
-            [wizard.button("К материалам", "draft:step:attachments")],
-            [wizard.button("Отменить заявку", "app:cancel")],
-        ]
-        return await wizard.render(
-            target,
-            state,
-            "<b>Материалы</b>\nВыберите файл для удаления из заявки.",
-            InlineKeyboardMarkup(inline_keyboard=rows),
-        )
+        return await _draft_manage_files(target, state, app)
     if action == "remove" and current == "attachments" and value.isdigit():
         index = int(value)
         if index < len(app.draft_attachments):
@@ -819,23 +757,7 @@ async def draft_text_input(message: Message, state: FSMContext) -> None:
                 raise ValueError("Выберите простую, среднюю или сложную работу.")
             app.work_details["complexity"] = text
         elif step == "positions":
-            lines = [line.strip() for line in text.splitlines() if line.strip()]
-            pairs = [
-                line.replace("—", "|")
-                .replace("–", "|")
-                .replace(" - ", "|")
-                .split("|", 1)
-                for line in lines
-            ]
-            if not 1 <= len(pairs) <= 5 or any(
-                len(pair) != 2 or not all(item.strip() for item in pair)
-                for pair in pairs
-            ):
-                raise ValueError("Нужно от 1 до 5 строк формата «Тема — дисциплина».")
-            app.work_details["positions"] = [
-                {"topic": pair[0].strip()[:200], "discipline": pair[1].strip()[:200]}
-                for pair in pairs
-            ]
+            app.work_details["positions"] = _parse_draft_positions(text)
         elif step == "page_count":
             if not text.isdigit() or not 1 <= int(text) <= 10000:
                 raise ValueError("Количество страниц должно быть от 1 до 10000.")
@@ -1076,35 +998,10 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
         attempt_id=app.id, screen_id="confirm", action_id="submit_application",
         properties={"action_id": "submit_application"},
     )
-    chat_id = msg.chat.id  # type: ignore[union-attr]
-    if msg and msg.message_id:
-        await draft_track_msg(state, msg)
-    await purge_draft_flow_messages(callback.bot, chat_id, state)
-    await state.clear()
+    await _finish_application_submission(callback, state, app, msg)
 
-    await commit_and_forward_draft_files(callback.bot, app)
-    from bot.application_attachments import attachment_count_text
 
-    att_line = f"Материалы — {attachment_count_text(app)}.\n\n"
-    success_text = (
-        f"<b>Заявка {escape_html(str(app.customer_number or app.id[:8]))} отправлена</b>\n"
-        f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:80])}\n\n"
-        f"{att_line}"
-        "Менеджер рассмотрит материалы и согласует с вами стоимость. Ответ придёт в этот бот."
-    )
-    await refresh_customer_main_menu_keyboard(
-        callback.bot, chat_id, callback.from_user.id, force=True
-    )
-    menu_mid = store.get_customer_menu_anchor(callback.from_user.id)
-    if menu_mid:
-        store.clear_customer_menu_anchor(callback.from_user.id)
-        await delete_message_ids(callback.bot, chat_id, [menu_mid])
-    await callback.bot.send_message(
-        chat_id,
-        success_text,
-        reply_markup=submit_success_kb(app.id),
-    )
-    await _notify_managers_new_application(callback.bot, app)
+    await _notify_application_submitted(callback, app, msg.chat.id)
 
 
 @router.callback_query(F.data == "cust:home")
@@ -1599,12 +1496,7 @@ async def customer_open_app(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("Не найдено", show_alert=True)
         return
     if app.status in store._TERMINAL_APP_STATUSES:
-        order = store.order_for_application(app.id)
-        tip = (
-            "Заявка завершена — смотрите «Мои заказы» → Закрытые."
-            if order
-            else "Эта заявка больше не активна."
-        )
+        tip = _closed_application_tip(app)
         await callback.answer(tip, show_alert=True)
         return
     screen = customer_application_screen(
@@ -1658,20 +1550,7 @@ async def customer_open_app(callback: CallbackQuery, state: FSMContext) -> None:
             store.pop_customer_chat_panel(callback.from_user.id, app.id)
             store.pop_customer_nav_orphan(callback.from_user.id, app.id)
             store.set_customer_apps_list_mid(callback.from_user.id, msg.message_id)
-            if was_in_chat and msg.bot:
-                await _customer_restore_main_menu_after_chat(
-                    msg.bot,  # type: ignore[union-attr]
-                    msg.chat.id,  # type: ignore[union-attr]
-                    uid,
-                    app.id,
-                )
-            elif msg.bot:
-                await refresh_customer_main_menu_keyboard(
-                    msg.bot,
-                    msg.chat.id,
-                    uid,
-                    force=True,
-                )
+            await _restore_application_navigation(msg.bot, msg.chat.id, uid, app.id, was_in_chat)
             return
         except TelegramBadRequest:
             pass
@@ -1682,14 +1561,7 @@ async def customer_open_app(callback: CallbackQuery, state: FSMContext) -> None:
     else:
         sent = await bot.send_message(chat_id, screen, reply_markup=kb)
     store.set_customer_apps_list_mid(callback.from_user.id, sent.message_id)
-    if was_in_chat and bot:
-        await _customer_restore_main_menu_after_chat(
-            bot, chat_id, uid, app.id
-        )
-    else:
-        await refresh_customer_main_menu_keyboard(
-            bot, chat_id, uid, force=True
-        )
+    await _restore_application_navigation(bot, chat_id, uid, app.id, was_in_chat)
 
 
 @router.callback_query(
@@ -2419,29 +2291,7 @@ async def _deliver_customer_chat_messages(
         else:
             skipped += 1
             last_fail = ack
-    if app_id:
-        if sent == 0:
-            reply = last_fail or batch_ack(
-                app_id,
-                sent=0,
-                skipped=skipped,
-                last_ack=last_ack,
-                album_trim=album_trim,
-            )
-            bot_reply = await anchor.answer(reply)
-            if state:
-                await chat_track_msg(state, bot_reply)
-        elif skipped or album_trim:
-            notice = last_fail or f"Часть вложений не отправлена. Пропущено {skipped}."
-            if album_trim:
-                notice += f"\n{album_trim}"
-            bot_reply = await anchor.answer(notice)
-            if state:
-                await chat_track_msg(state, bot_reply)
-    elif sent == 0:
-        await anchor.answer(
-            "Текст, документ или фото. Для альбома подождите ~1 с."
-        )
+    await _customer_chat_delivery_notice(app_id, sent, skipped, last_ack, album_trim, last_fail, anchor, state)
 
 
 async def _dispatch_customer_chat(
@@ -2787,3 +2637,178 @@ async def customer_request_revision(callback: CallbackQuery) -> None:
             log.exception("Customer menu refresh failed after revision request")
     from bot.executor_notify import retry_revision_notifications
     await retry_revision_notifications(callback.bot)
+
+
+async def _draft_edit_fields(target, state, app):
+    await state.update_data(draft_editing=True)
+    await state.set_state(NewApplication.edit_fields)
+    rows = [
+        [wizard.button(wizard.LABELS[step], f"draft:step:{step}")]
+        for step in wizard.steps(app)
+        if step not in ("deadline_time", "attachments")
+    ]
+    rows += [
+        [wizard.button("К проверке заявки", "draft:review")],
+        [wizard.button("Отменить заявку", "app:cancel")],
+    ]
+    return await wizard.render(
+        target,
+        state,
+        "<b>Изменить данные</b>\nВыберите поле. Остальные данные сохранятся.",
+        InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+
+async def _draft_manage_files(target, state, app):
+    rows = [
+        [
+            wizard.button(
+                f'Удалить {i + 1} · {att.get("name", "файл")[:35]}',
+                f"draft:remove:{i}",
+            )
+        ]
+        for i, att in enumerate(app.draft_attachments)
+    ]
+    rows += [
+        [wizard.button("К материалам", "draft:step:attachments")],
+        [wizard.button("Отменить заявку", "app:cancel")],
+    ]
+    return await wizard.render(
+        target,
+        state,
+        "<b>Материалы</b>\nВыберите файл для удаления из заявки.",
+        InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+
+async def _draft_date_navigation(target, state, app, action, value, current):
+    if action == "calendar" and current == "customer_deadline":
+        try:
+            month = (
+                wizard.local_now().date().replace(day=1)
+                if value == "current"
+                else date.fromisoformat(value + "-01")
+            )
+            if not 2001 <= month.year <= 2099:
+                return
+        except ValueError:
+            return
+        return await wizard.render(
+            target,
+            state,
+            "<b>Выберите дату сдачи</b>\nВремя выберем следующим шагом.",
+            wizard.calendar_keyboard(month.year, month.month),
+        )
+    if action in ("days", "date") and current == "customer_deadline":
+        try:
+            if action == "days":
+                if value not in ("3", "7", "14"):
+                    return
+                selected = wizard.local_now().date() + timedelta(days=int(value))
+            else:
+                selected = date.fromisoformat(value)
+        except ValueError:
+            return
+        return await _draft_set_date(target, state, app, selected)
+
+
+async def _restore_application_navigation(bot, chat_id, uid, app_id, was_in_chat):
+    if not bot:
+        return
+    if was_in_chat:
+        await _customer_restore_main_menu_after_chat(bot, chat_id, uid, app_id)
+    else:
+        await refresh_customer_main_menu_keyboard(bot, chat_id, uid, force=True)
+
+
+async def _finish_application_submission(callback, state, app, msg):
+    chat_id = msg.chat.id  # type: ignore[union-attr]
+    if msg and msg.message_id:
+        await draft_track_msg(state, msg)
+    await purge_draft_flow_messages(callback.bot, chat_id, state)
+    await state.clear()
+
+
+async def _notify_application_submitted(callback, app, chat_id):
+    await commit_and_forward_draft_files(callback.bot, app)
+    from bot.application_attachments import attachment_count_text
+
+    att_line = f"Материалы — {attachment_count_text(app)}.\n\n"
+    success_text = (
+        f"<b>Заявка {escape_html(str(app.customer_number or app.id[:8]))} отправлена</b>\n"
+        f"{escape_html(app.work_type_name)} — {escape_html(app.topic[:80])}\n\n"
+        f"{att_line}"
+        "Менеджер рассмотрит материалы и согласует с вами стоимость. Ответ придёт в этот бот."
+    )
+    await refresh_customer_main_menu_keyboard(
+        callback.bot, chat_id, callback.from_user.id, force=True
+    )
+    menu_mid = store.get_customer_menu_anchor(callback.from_user.id)
+    if menu_mid:
+        store.clear_customer_menu_anchor(callback.from_user.id)
+        await delete_message_ids(callback.bot, chat_id, [menu_mid])
+    await callback.bot.send_message(
+        chat_id,
+        success_text,
+        reply_markup=submit_success_kb(app.id),
+    )
+    await _notify_managers_new_application(callback.bot, app)
+
+
+async def _customer_chat_delivery_notice(app_id, sent, skipped, last_ack, album_trim, last_fail, anchor, state):
+    if app_id:
+        if sent == 0:
+            reply = last_fail or batch_ack(
+                app_id,
+                sent=0,
+                skipped=skipped,
+                last_ack=last_ack,
+                album_trim=album_trim,
+            )
+            bot_reply = await anchor.answer(reply)
+            if state:
+                await chat_track_msg(state, bot_reply)
+        elif skipped or album_trim:
+            notice = last_fail or f"Часть вложений не отправлена. Пропущено {skipped}."
+            if album_trim:
+                notice += f"\n{album_trim}"
+            bot_reply = await anchor.answer(notice)
+            if state:
+                await chat_track_msg(state, bot_reply)
+    elif sent == 0:
+        await anchor.answer(
+            "Текст, документ или фото. Для альбома подождите ~1 с."
+        )
+
+
+def _parse_draft_positions(text):
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    pairs = [
+        line.replace("—", "|")
+        .replace("–", "|")
+        .replace(" - ", "|")
+        .split("|", 1)
+        for line in lines
+    ]
+    if not 1 <= len(pairs) <= 5 or any(
+        len(pair) != 2 or not all(item.strip() for item in pair)
+        for pair in pairs
+    ):
+        raise ValueError("Нужно от 1 до 5 строк формата «Тема — дисциплина».")
+    return [
+        {"topic": pair[0].strip()[:200], "discipline": pair[1].strip()[:200]}
+        for pair in pairs
+    ]
+
+
+async def _draft_confirm_deadline(target, state, app, deadline):
+    app.customer_deadline_at = deadline
+    store.save()
+    return await _draft_advance(target, state, app, "deadline_time")
+
+
+def _closed_application_tip(app):
+    order = store.order_for_application(app.id)
+    return (
+        "Заявка завершена — смотрите «Мои заказы» → Закрытые."
+        if order
+        else "Эта заявка больше не активна."
+    )

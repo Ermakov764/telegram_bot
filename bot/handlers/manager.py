@@ -1,6 +1,7 @@
 import logging
 
 from fastapi import HTTPException
+from bot.domain_errors import DomainError
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
@@ -670,8 +671,8 @@ async def payment_confirm_cb(callback: CallbackQuery) -> None:
                 await callback.answer("Не найдено", show_alert=True)
                 return
             await verify_manager_payment(store, app, _Actor(), payment_payload_for_telegram_confirm(app))
-    except HTTPException as exc:
-        await callback.answer(str(exc.detail), show_alert=True)
+    except (HTTPException, DomainError) as exc:
+        await callback.answer(str(exc.message if isinstance(exc, DomainError) else exc.detail), show_alert=True)
         return
     app = store.find_by_id_prefix(prefix)
     if not app:
@@ -733,8 +734,8 @@ async def payment_reject_cb(callback: CallbackQuery) -> None:
                     "reason": "Оплата не подтверждена менеджером",
                 },
             )
-    except HTTPException as exc:
-        await callback.answer(str(exc.detail), show_alert=True)
+    except (HTTPException, DomainError) as exc:
+        await callback.answer(str(exc.message if isinstance(exc, DomainError) else exc.detail), show_alert=True)
         return
     app = store.find_by_id_prefix(prefix)
     if not app:
@@ -892,12 +893,8 @@ async def quote_requisites(message: Message, state: FSMContext) -> None:
         await message.answer("Заявка не найдена")
         return
     customer_id = int(data["customer_id"])
-    parts_note = ""
-    if app.payment_stages:
-        parts_note = "\n" + "\n".join(f"Часть {i + 1}: {s['description']} — {s['amount_rub']} ₽" for i, s in enumerate(app.payment_stages)) + "\nСейчас оплачивается часть 1."
-    elif app.parts_count:
-        per = price // app.parts_count
-        parts_note = f" (~{per} ₽/часть)"
+    from bot.manager_pricing_service import quote_parts_note
+    parts_note = quote_parts_note(app, price)
     from bot.customer_payment_webapp import (
         customer_quote_message_html,
     )
@@ -927,22 +924,7 @@ async def quote_requisites(message: Message, state: FSMContext) -> None:
         hint=(f"Платёж 1 из 3: {app.amount_due()} ₽ · всего {price} ₽" if app.payment_stages else text.split("\n", 1)[-1].strip()[:120]),
         manager_id=message.from_user.id,  # type: ignore[union-attr]
     )
-    return_to_chat = data.get("return_to_chat")
-    await state.clear()
-    await message.answer(
-        f"✓ <b>{price} ₽</b> · <code>{app.id[:8]}</code> · {status_label(app.status)}"
-    )
-    if return_to_chat:
-        await _enter_chat_room(message, state, app, manager_id=message.from_user.id)  # type: ignore[union-attr]
-    else:
-        await message.answer(
-            application_screen(app.id),
-            reply_markup=manager_app_kb(
-                app.id,
-                in_chat=False,
-                manager_id=message.from_user.id,  # type: ignore[union-attr]
-            ),
-        )
+    await _finish_quote_entry(message, state, app, data, price)
 
 
 @router.message(
@@ -985,3 +967,22 @@ async def chat_room_message(message: Message, state: FSMContext) -> None:
     )
     stamp = short_time(utc_now_iso())
     await message.answer(f"{'✓' if ok else '·'} клиенту · {stamp}")
+
+
+async def _finish_quote_entry(message, state, app, data, price):
+    return_to_chat = data.get("return_to_chat")
+    await state.clear()
+    await message.answer(
+        f"✓ <b>{price} ₽</b> · <code>{app.id[:8]}</code> · {status_label(app.status)}"
+    )
+    if return_to_chat:
+        await _enter_chat_room(message, state, app, manager_id=message.from_user.id)  # type: ignore[union-attr]
+    else:
+        await message.answer(
+            application_screen(app.id),
+            reply_markup=manager_app_kb(
+                app.id,
+                in_chat=False,
+                manager_id=message.from_user.id,  # type: ignore[union-attr]
+            ),
+        )

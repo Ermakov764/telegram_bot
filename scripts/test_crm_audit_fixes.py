@@ -10,6 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from fastapi import HTTPException
+from bot.domain_errors import DomainError, ErrorCode
 
 from bot.crm_validators import telegram_id
 from bot.manager_delivery_service import (
@@ -45,7 +46,8 @@ def test_payment_confirm_requires_bank_and_amount():
             app, {"receiptVersion": "abc", "actualAmount": 1200, "bankConfirmed": False}
         )
         raise AssertionError("expected bank confirmation requirement")
-    except HTTPException:
+    except DomainError as exc:
+        assert exc.code == ErrorCode.VALIDATION_ERROR
         pass
     validate_manager_payment_confirm(app, {"receiptVersion": "abc", "actualAmount": 1200, "bankConfirmed": True})
 
@@ -59,8 +61,8 @@ def test_legacy_delivery_requires_approved_reviews():
     try:
         validate_legacy_delivery_indices(submission, [1])
         raise AssertionError("omit must be rejected")
-    except HTTPException as exc:
-        assert exc.status_code == 409
+    except DomainError as exc:
+        assert exc.code == ErrorCode.CONFLICT
 
 
 def test_delivery_manifest_includes_manager_attachment():
@@ -111,7 +113,8 @@ def test_payment_reject_requires_receipt_version():
     try:
         validate_manager_payment_reject(app, {"receiptVersion": "old", "reason": "x" * 10})
         raise AssertionError("expected version mismatch")
-    except HTTPException:
+    except DomainError as exc:
+        assert exc.code == ErrorCode.CONFLICT
         pass
 
 

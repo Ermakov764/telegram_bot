@@ -1,4 +1,5 @@
 """File review, delivery and settlements for the manager workspace."""
+from bot.api_errors import call_domain_async
 from bot import manager_order_service as order_service
 from bot import manager_panel as panel
 from bot.manager_panel_commands import integer, order_for, require, text_value
@@ -58,7 +59,7 @@ async def result_deliver(st, app, user, payload):
     require(not any(item.get("status") == "open" for item in order.disputes), "Выдача приостановлена на время спора", 409)
     ids = payload.get("fileIds")
     require(isinstance(ids, list) and 1 <= len(ids) <= 30 and len(set(ids)) == len(ids), "Выберите файлы для выдачи")
-    await dispatch_delivery_manifest(
+    await call_domain_async(dispatch_delivery_manifest,
         st,
         app,
         user,
@@ -161,7 +162,7 @@ async def cancellation_decline(st, app, user, payload):
 
 
 async def order_deadline(st, app, user, payload):
-    from bot.manager_panel_commands import date_value
+    from bot.crm_validators import date_value
     order = order_for(st, app)
     value = date_value(payload.get("deadline"), "срок исполнителя")
     if app.payment_stages:

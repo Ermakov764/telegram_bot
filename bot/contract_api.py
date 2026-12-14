@@ -407,33 +407,16 @@ async def upload_application_file(
         "at": utc_now_iso(),
         "status": "accepted",
     }
-    from bot.file_service_client import ufs_enabled
-    from bot.ufs_file_ref import ufs_file_id
-    from bot.ufs_upload import mirror_to_ufs_or_fail
+    from bot.material_upload_service import store_material_file
 
-    if ufs_enabled():
-        version_id = await mirror_to_ufs_or_fail(
-            scope_id=app.id,
-            actor_id=user.telegram_id,
-            name=filename,
-            raw=raw,
-            idempotency_key=f"application-file:{app.id}:{file_id}",
-            source="customer_application",
-        )
-        record["file_id"] = ufs_file_id(version_id)
-        record["ufs_version_id"] = version_id
-    else:
-        from bot.payment_receipt_upload import store_receipt_in_telegram
-        from bot.bot_client import with_bot as _with_bot
-
-        async def upload(bot):
-            return await store_receipt_in_telegram(
-                bot, user.telegram_id, raw, filename, as_photo=False
-            )
-
-        telegram_file_id, kind = await _with_bot(upload)
-        record["file_id"] = telegram_file_id
-        record["kind"] = kind
+    stored = await store_material_file(
+        None, application_id=app.id, actor_id=user.telegram_id, name=filename, raw=raw,
+        idempotency_key=f"application-file:{app.id}:{file_id}", source="customer_application",
+    )
+    # The v1 contract historically labels UFS materials as file attachments.
+    if "ufs_version_id" in stored:
+        stored["kind"] = "file"
+    record.update(stored)
     app.draft_attachments.append(record)
     from bot.audit import record_file_access
 

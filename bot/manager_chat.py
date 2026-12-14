@@ -459,7 +459,6 @@ async def deliver_attachments_batch(
     group: bool = True,
     reply_to_msg_id: str | None = None,
 ) -> tuple[bool, bool]:
-    from bot.customer_notify import notify_customer_manager_reply
 
     from bot.storage import store
     order = store.active_order_for_application(application_id)
@@ -514,7 +513,11 @@ async def deliver_attachments_batch(
         reply_to_msg_id=reply_to_msg_id,
     )
 
-    n = len(sent_msgs)
+    return await _notify_attachment_batch(bot, application_id, customer_id, manager_id, cap, len(sent_msgs), all_photos)
+
+
+async def _notify_attachment_batch(bot, application_id, customer_id, manager_id, cap, n, all_photos):
+    from bot.customer_notify import notify_customer_manager_reply
     inbox_line = cap or (f"📎 {n} фото" if all_photos else f"📎 {n} вложений")
     store.push_customer_message(
         customer_id, inbox_line, kind="manager", application_id=application_id

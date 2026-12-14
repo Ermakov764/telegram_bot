@@ -244,34 +244,7 @@ def manager_app_kb(
     app = store.applications.get(app_id)
     owner = store.application_claimed_by(app_id) if app else None
     rows: list[list[InlineKeyboardButton]] = []
-    if app and app.status not in store._TERMINAL_APP_STATUSES:
-        if owner is None:
-            rows.append(
-                [
-                    InlineKeyboardButton(
-                        text="✋ Взять в работу",
-                        callback_data=f"mgr:claim:{p}",
-                    )
-                ]
-            )
-        elif manager_id is not None and owner == manager_id:
-            rows.append(
-                [
-                    InlineKeyboardButton(
-                        text="✓ Вы ведёте заявку",
-                        callback_data=f"mgr:claim:{p}",
-                    )
-                ]
-            )
-        else:
-            rows.append(
-                [
-                    InlineKeyboardButton(
-                        text=f"🔒 Занято tg:{owner}",
-                        callback_data=f"mgr:busy:{p}",
-                    )
-                ]
-            )
+    rows.extend(_manager_claim_buttons(app, owner, manager_id, p))
     if (
         app
         and app.status == "awaiting_payment"
@@ -302,29 +275,10 @@ def manager_app_kb(
         if app and app.status == "awaiting_price"
         else []
     )
-    if in_chat:
-        hist_quote = [
-            InlineKeyboardButton(
-                text="📜 История", callback_data=f"mgr:history:{p}"
-            ),
-            *quote_btn,
-        ]
-        rows.append(hist_quote if len(hist_quote) > 1 else hist_quote[:1])
-    else:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    text="💬 Чат в боте", callback_data=f"mgr:enter:{p}"
-                )
-            ]
-        )
-        hist_quote = [
-            InlineKeyboardButton(
-                text="📜 История", callback_data=f"mgr:history:{p}"
-            ),
-            *quote_btn,
-        ]
-        rows.append(hist_quote if len(hist_quote) > 1 else hist_quote[:1])
+    if not in_chat:
+        rows.append([InlineKeyboardButton(text="💬 Чат в боте", callback_data=f"mgr:enter:{p}")])
+    rows.append([InlineKeyboardButton(text="📜 История", callback_data=f"mgr:history:{p}"), *quote_btn])
+    if not in_chat:
         terminal_btns: list[InlineKeyboardButton] = []
         if app and app.status in store._MANAGER_MAY_REFUSE_STATUSES:
             terminal_btns.append(
@@ -353,3 +307,36 @@ def manager_app_kb(
             )
             rows.append(terminal_btns)
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _manager_claim_buttons(app, owner, manager_id, p):
+    rows = []
+    if app and app.status not in store._TERMINAL_APP_STATUSES:
+        if owner is None:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="✋ Взять в работу",
+                        callback_data=f"mgr:claim:{p}",
+                    )
+                ]
+            )
+        elif manager_id is not None and owner == manager_id:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="✓ Вы ведёте заявку",
+                        callback_data=f"mgr:claim:{p}",
+                    )
+                ]
+            )
+        else:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=f"🔒 Занято tg:{owner}",
+                        callback_data=f"mgr:busy:{p}",
+                    )
+                ]
+            )
+    return rows

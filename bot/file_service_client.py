@@ -205,33 +205,7 @@ def build_preview_from_ufs(version_id: str, name: str, scope_id: str, catalog_fi
     stream = f"/api/manager/files/{catalog_file_id}/download?inline=1"
     derivatives = fetch_derivatives(version_id, scope_id)
     items = derivatives.get("items") or []
-    meta: dict = {}
-    ocr_text: str | None = None
-    has_office_pdf = False
-    has_thumbnail = False
-    page_thumbs: list[dict] = []
-    for item in items:
-        kind = item.get("kind") or ""
-        if kind.startswith("page_") and kind.endswith("_thumb") and item.get("state") == "ready":
-            page_no = kind.replace("page_", "").replace("_thumb", "")
-            page_thumbs.append(
-                {
-                    "page": int(page_no) if page_no.isdigit() else len(page_thumbs) + 1,
-                    "url": f"{stream}&derivative={kind}",
-                }
-            )
-        if item.get("kind") == "metadata" and item.get("state") == "ready":
-            meta = item.get("metadata") or {}
-        if item.get("kind") == "ocr" and item.get("state") == "ready":
-            ocr_meta = item.get("metadata") or {}
-            ocr_text = ocr_meta.get("text") or ocr_meta.get("ocr_text")
-            if ocr_meta.get("blocks"):
-                meta.setdefault("ocr_blocks", ocr_meta.get("blocks")[:200])
-        if item.get("kind") == "office_pdf" and item.get("state") == "ready":
-            has_office_pdf = True
-        if item.get("kind") == "thumbnail" and item.get("state") == "ready":
-            has_thumbnail = True
-
+    meta, ocr_text, has_office_pdf, has_thumbnail, page_thumbs = _preview_derivatives(items, stream)
     base = {"name": name, "source": "ufs", "ufs_version_id": version_id}
     if ocr_text:
         base["ocr_text"] = ocr_text[:20_000]
@@ -267,23 +241,7 @@ def build_preview_from_ufs(version_id: str, name: str, scope_id: str, catalog_fi
 
         return {**base, "kind": "html", "html": f"<pre>{escape(body)}</pre>"}
     if preview_kind == "archive":
-        raw_entries = meta.get("entries") or []
-        mapped = [
-            {
-                "name": e.get("name") or e.get("id") or "?",
-                "size": int(e.get("size") or 0),
-                "compressed": int(e.get("size") or 0),
-            }
-            for e in raw_entries[:500]
-        ]
-        return {
-            **base,
-            "kind": "zip",
-            "entries": mapped,
-            "entry_count": len(raw_entries),
-            "truncated": len(raw_entries) > 500,
-            "note": "Дерево из UFS после проверки безопасности.",
-        }
+        return _archive_preview(base, meta)
     if preview_kind == "image":
         url = f"{stream}&derivative=thumbnail" if has_thumbnail else stream
         return {**base, "kind": "image", "url": url}
@@ -319,3 +277,53 @@ def _spreadsheet_html(sheets: list) -> str:
             parts.append("</tr>")
         parts.append("</table>")
     return "".join(parts)
+
+def _preview_derivatives(items, stream):
+    meta: dict = {}
+    ocr_text: str | None = None
+    has_office_pdf = False
+    has_thumbnail = False
+    page_thumbs: list[dict] = []
+    for item in items:
+        kind = item.get("kind") or ""
+        if kind.startswith("page_") and kind.endswith("_thumb") and item.get("state") == "ready":
+            page_no = kind.replace("page_", "").replace("_thumb", "")
+            page_thumbs.append(
+                {
+                    "page": int(page_no) if page_no.isdigit() else len(page_thumbs) + 1,
+                    "url": f"{stream}&derivative={kind}",
+                }
+            )
+        if item.get("kind") == "metadata" and item.get("state") == "ready":
+            meta = item.get("metadata") or {}
+        if item.get("kind") == "ocr" and item.get("state") == "ready":
+            ocr_meta = item.get("metadata") or {}
+            ocr_text = ocr_meta.get("text") or ocr_meta.get("ocr_text")
+            if ocr_meta.get("blocks"):
+                meta.setdefault("ocr_blocks", ocr_meta.get("blocks")[:200])
+        if item.get("kind") == "office_pdf" and item.get("state") == "ready":
+            has_office_pdf = True
+        if item.get("kind") == "thumbnail" and item.get("state") == "ready":
+            has_thumbnail = True
+
+    return meta, ocr_text, has_office_pdf, has_thumbnail, page_thumbs
+
+
+def _archive_preview(base, meta):
+    raw_entries = meta.get("entries") or []
+    mapped = [
+        {
+            "name": e.get("name") or e.get("id") or "?",
+            "size": int(e.get("size") or 0),
+            "compressed": int(e.get("size") or 0),
+        }
+        for e in raw_entries[:500]
+    ]
+    return {
+        **base,
+        "kind": "zip",
+        "entries": mapped,
+        "entry_count": len(raw_entries),
+        "truncated": len(raw_entries) > 500,
+        "note": "Дерево из UFS после проверки безопасности.",
+    }

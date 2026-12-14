@@ -1,27 +1,27 @@
 """Unified payment verification and customer delivery (CRM-08)."""
 from __future__ import annotations
 
-from fastapi import HTTPException
+from bot.domain_errors import DomainError, ErrorCode
 
 from bot import manager_panel as panel
 from bot.manager_delivery_service import manifest_record_file, validate_delivery_catalog_ids
-from bot.manager_panel_commands import require
+from bot.domain_validators import require
 from bot.payment_verify_contract import validate_manager_payment_confirm
 from bot.storage import utc_now_iso
 
-_PAYMENT_MUTATION_ERRORS: dict[str, tuple[int, str]] = {
-    "NOT_FOUND": (404, "Заявка не найдена"),
-    "BAD_STATUS": (400, "Сейчас нельзя выполнить операцию с оплатой"),
-    "NO_TASK": (400, "Нет ожидающей проверки оплаты"),
-    "NO_RECEIPT": (400, "Клиент не приложил чек"),
+_PAYMENT_MUTATION_ERRORS: dict[str, tuple[ErrorCode, str]] = {
+    "NOT_FOUND": (ErrorCode.NOT_FOUND, "Заявка не найдена"),
+    "BAD_STATUS": (ErrorCode.BAD_REQUEST, "Сейчас нельзя выполнить операцию с оплатой"),
+    "NO_TASK": (ErrorCode.BAD_REQUEST, "Нет ожидающей проверки оплаты"),
+    "NO_RECEIPT": (ErrorCode.BAD_REQUEST, "Клиент не приложил чек"),
 }
 
 
-def _payment_mutation_http(error: str | None, *, fallback: str) -> HTTPException:
+def _payment_mutation_error(error: str | None, *, fallback: str) -> DomainError:
     if error and error in _PAYMENT_MUTATION_ERRORS:
         status, detail = _PAYMENT_MUTATION_ERRORS[error]
-        return HTTPException(status, detail)
-    return HTTPException(409, error or fallback)
+        return DomainError(status, detail)
+    return DomainError(ErrorCode.CONFLICT, error or fallback)
 
 
 def payment_payload_for_telegram_confirm(app) -> dict:
@@ -47,7 +47,7 @@ async def verify_manager_payment(st, app, user, payload: dict):
             comment=str(payload.get("managerComment") or ""),
         )
         if not updated:
-            raise _payment_mutation_http(error, fallback="Подтверждение оплаты недоступно")
+            raise _payment_mutation_error(error, fallback="Подтверждение оплаты недоступно")
 
     await _with_bot(run)
 
@@ -62,7 +62,7 @@ async def reject_manager_payment(st, app, user, payload: dict):
     async def run(bot):
         updated, error = await reject_payment(bot, app, manager_id=user.telegram_id, note=reason)
         if not updated:
-            raise _payment_mutation_http(error, fallback="Отклонение оплаты недоступно")
+            raise _payment_mutation_error(error, fallback="Отклонение оплаты недоступно")
 
     await _with_bot(run)
 
@@ -76,7 +76,7 @@ def catalog_ids_for_submission_indices(st, app, submission: dict, indices: list[
     ids: list[str] = []
     for index in indices:
         key = submission_files.get(index)
-        require(key, "Файл не найден", 404)
+        require(key, "Файл не найден", ErrorCode.NOT_FOUND)
         ids.append(key)
     return ids
 
@@ -101,39 +101,19 @@ async def dispatch_delivery_manifest(
 
     catalog = panel.file_catalog(st, app)
     validate_delivery_catalog_ids(app, catalog, submission, ids, require_executor_indices=require_executor_indices)
-    manifest = submission.get("delivery")
-    if manifest:
-        require(not manifest.get("completed"), "Комплект уже выдан", 409)
-        manifest_ids = list(manifest.get("ids") or [])
-        for key in ids:
-            if key not in manifest_ids:
-                manifest_ids.append(key)
-        manifest["ids"] = manifest_ids
-        manifest["resultIds"] = [key for key in manifest_ids if catalog[key]["category"] == "result"]
-        require(set(ids) <= set(manifest["ids"]), "Файл не входит в комплект выдачи", 409)
-    else:
-        manifest = {
-            "ids": ids,
-            "resultIds": [key for key in ids if catalog[key]["category"] == "result"],
-            "note": str(note or "")[:4000],
-            "sent": [],
-            "items": {},
-            "time": utc_now_iso(),
-        }
-        submission["delivery"] = manifest
-        st.save()
+    manifest = _delivery_manifest(st, submission, catalog, ids, note)
 
     async def send(bot):
         for key in ids:
             item_state = manifest.setdefault("items", {}).get(key, {}).get("state")
             if key in manifest["sent"] or item_state == "sent":
                 continue
-            panel.accessible(st, app, user.telegram_id)
+            require(panel.owner(st, app) == user.telegram_id, "Заявка недоступна этому менеджеру", ErrorCode.FORBIDDEN)
             require(
                 order.status == "quality_accepted"
                 and not any(item.get("status") == "open" for item in order.disputes),
                 "Выдача приостановлена",
-                409,
+                ErrorCode.CONFLICT,
             )
             item = catalog[key]
             manifest.setdefault("items", {})[key] = {"state": "sending", "at": utc_now_iso()}
@@ -152,7 +132,7 @@ async def dispatch_delivery_manifest(
             if not ok:
                 manifest["items"][key] = {"state": "failed", "at": utc_now_iso()}
                 st.save()
-                require(False, "Файл не доставлен. Повторите выдачу для оставшихся файлов", 502)
+                require(False, "Файл не доставлен. Повторите выдачу для оставшихся файлов", ErrorCode.DELIVERY_FAILED)
             manifest["sent"].append(key)
             manifest["items"][key] = {"state": "sent", "at": utc_now_iso()}
             manifest_record_file(manifest, key, item)
@@ -163,7 +143,7 @@ async def dispatch_delivery_manifest(
             st.save()
         if advance_on_complete:
             updated, error = st.advance_order(order.id, action="deliver_accepted")
-            require(updated, error or "Не удалось завершить выдачу", 409)
+            require(updated, error or "Не удалось завершить выдачу", ErrorCode.CONFLICT)
             manifest["completed"] = True
             st.save()
             await send_acceptance_notice(bot, order, st)
@@ -176,3 +156,74 @@ class LegacyActor:
 
     def __init__(self, telegram_id: int):
         self.telegram_id = telegram_id
+
+def _delivery_manifest(st, submission, catalog, ids, note):
+    manifest = submission.get("delivery")
+    if manifest:
+        require(not manifest.get("completed"), "Комплект уже выдан", ErrorCode.CONFLICT)
+        manifest_ids = list(manifest.get("ids") or [])
+        for key in ids:
+            if key not in manifest_ids:
+                manifest_ids.append(key)
+        manifest["ids"] = manifest_ids
+        manifest["resultIds"] = [key for key in manifest_ids if catalog[key]["category"] == "result"]
+        require(set(ids) <= set(manifest["ids"]), "Файл не входит в комплект выдачи", ErrorCode.CONFLICT)
+    else:
+        manifest = {
+            "ids": ids,
+            "resultIds": [key for key in ids if catalog[key]["category"] == "result"],
+            "note": str(note or "")[:4000],
+            "sent": [],
+            "items": {},
+            "time": utc_now_iso(),
+        }
+        submission["delivery"] = manifest
+        st.save()
+
+    return manifest
+
+
+def _payment_application(st, app_id, manager_id):
+    app = st.applications.get(app_id) or st.find_by_id_prefix(app_id[:8])
+    require(app, "Заявка не найдена", ErrorCode.NOT_FOUND)
+    allowed, reason = st.manager_may_act_on_application(app.id, manager_id)
+    require(allowed, reason, ErrorCode.FORBIDDEN)
+    return app
+
+
+async def confirm_application_payment(st, app_id, body, user):
+    from bot.app_locks import application_lock
+    from bot.manager_presenters import application_item
+
+    app = _payment_application(st, app_id, user.telegram_id)
+    async with application_lock(app.id):
+        app = _payment_application(st, app_id, user.telegram_id)
+        payload = {
+            "receiptVersion": body.receipt_version or app.payment_receipt_version,
+            "actualAmount": body.actual_amount,
+            "bankConfirmed": body.bank_confirmed,
+            "managerComment": body.manager_comment,
+        }
+        await verify_manager_payment(st, app, user, payload)
+        updated = st.applications[app.id]
+        order = st.order_for_application(updated.id)
+        return {
+            "application": application_item(st, updated, manager_telegram_id=user.telegram_id),
+            "order_id": order.id if order else None,
+            "status": updated.status,
+        }
+
+
+async def reject_application_payment(st, app_id, body, user):
+    from bot.app_locks import application_lock
+    from bot.manager_presenters import application_item
+
+    app = _payment_application(st, app_id, user.telegram_id)
+    async with application_lock(app.id):
+        app = _payment_application(st, app_id, user.telegram_id)
+        await reject_manager_payment(st, app, user, {
+            "receiptVersion": body.receipt_version or app.payment_receipt_version,
+            "reason": body.note.strip(),
+        })
+        updated = st.applications[app.id]
+        return {"application": application_item(st, updated, manager_telegram_id=user.telegram_id)}
