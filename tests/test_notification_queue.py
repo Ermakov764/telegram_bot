@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -338,4 +339,106 @@ def test_ufs_attachment_delivered_as_signed_link(queue, monkeypatch):
     assert "/content" in payload["text"]
     assert "download=1" in payload["text"]
     assert "dl=" in payload["text"]
+
+
+def test_authority_revoked_after_claim_blocks_telegram_call(queue, monkeypatch):
+    import bot.notification_queue as nq
+    from bot.config import settings
+
+    _consume_notice_fixture()
+    monkeypatch.setattr(settings, "manager_telegram_ids", "7")
+    with queue.begin() as db:
+        enqueue(db, "a-race", chat_id=7, text="Ready", required_role="manager")
+    original_claim = nq.claim_one
+
+    def claim_then_revoke(**kwargs):
+        claim = original_claim(**kwargs)
+        monkeypatch.setattr(settings, "manager_telegram_ids", "")
+        return claim
+
+    monkeypatch.setattr(nq, "claim_one", claim_then_revoke)
+    calls = []
+
+    class Bot:
+        async def send_message(self, **payload):
+            calls.append(payload)
+            return SimpleNamespace(message_id=1)
+
+    assert asyncio.run(deliver_notifications(Bot(), limit=1)) == 0
+    assert calls == []
+    with queue() as db:
+        job = db.get(NotificationJob, "a-race")
+        assert job.status == "cancelled"
+        assert job.error_code == "access_revoked"
+
+
+def test_expired_leases_stop_at_attempt_limit(queue, monkeypatch):
+    from bot.config import settings
+
+    _consume_notice_fixture()
+    monkeypatch.setattr(settings, "notification_max_attempts", 2)
+    with queue.begin() as db:
+        enqueue(db, "a-lease", chat_id=7, text="Ready")
+
+    for _ in range(2):
+        assert claim_one() is not None
+        with queue.begin() as db:
+            db.get(NotificationJob, "a-lease").available_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+    assert claim_one() is None
+    with queue() as db:
+        job = db.get(NotificationJob, "a-lease")
+        assert job.status == "dead_letter"
+        assert job.error_code == "lease_expired"
+        assert job.attempts == 2
+        assert job.outcome_unknown is True
+
+
+def test_unknown_outcome_is_kept_until_delivery_is_confirmed(queue):
+    _consume_notice_fixture()
+    with queue.begin() as db:
+        enqueue(db, "a-timeout", chat_id=7, text="Ready")
+    claim = claim_one()
+    assert finish(claim[0], claim[1], error="timeout", attempts=claim[3],
+                  error_code="delivery_unknown", disposition="unknown")
+    with queue.begin() as db:
+        job = db.get(NotificationJob, "a-timeout")
+        assert job.status == "pending"
+        assert job.outcome_unknown is True
+        job.available_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    claim = claim_one()
+    assert finish(claim[0], claim[1], message_id=3)
+    with queue() as db:
+        job = db.get(NotificationJob, "a-timeout")
+        assert job.status == "delivered"
+        assert job.outcome_unknown is False
+
+
+def test_customer_signed_link_is_limited_to_its_own_application(monkeypatch):
+    from starlette.requests import Request
+
+    from bot.config import settings
+    from bot.file_download_token import make_file_download_token
+    import bot.webapp_api as webapp_api
+
+    monkeypatch.setattr(settings, "bot_token", "secret")
+    monkeypatch.setattr(webapp_api, "is_manager", lambda uid: False)
+    _user_for_file_download = webapp_api._user_for_file_download
+    app = SimpleNamespace(id="app", customer_telegram_id=1)
+
+    def request_with(token):
+        return Request({"type": "http", "method": "GET", "path": "/", "headers": [],
+                        "query_string": f"dl={token}".encode()})
+
+    user = _user_for_file_download(request_with(make_file_download_token(1, "app", "file-1")),
+                                   "app", "file-1", app=app)
+    assert user.telegram_id == 1
+    stranger = make_file_download_token(2, "app", "file-1")
+    with pytest.raises(HTTPException) as error:
+        _user_for_file_download(request_with(stranger), "app", "file-1", app=app)
+    assert error.value.status_code == 401
+    with pytest.raises(HTTPException) as error:
+        _user_for_file_download(request_with(make_file_download_token(1, "app", "file-1")),
+                                "app", "file-1")
+    assert error.value.status_code == 401
 

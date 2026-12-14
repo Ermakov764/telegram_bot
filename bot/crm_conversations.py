@@ -20,7 +20,10 @@ class ConversationCollection:
                 value = {int(key): messages for key, messages in value.items()}
             instance.__dict__[self.name] = value
             deferred.remove(self.name)
-        return instance.__dict__[self.name]
+        try:
+            return instance.__dict__[self.name]
+        except KeyError:
+            raise AttributeError(f"Conversation collection {self.name!r} is not loaded") from None
 
     def __set__(self, instance, value):
         instance.__dict__.get("_deferred_conversations", set()).discard(self.name)

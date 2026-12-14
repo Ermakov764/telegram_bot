@@ -131,11 +131,13 @@ async def flush_manager_events(
                 continue
             sent_to = set(event.get("sent_to") or [])
             pending = [mid for mid in recipients if mid not in sent_to]
+            closed = False
             for manager_id in pending:
                 try:
                     await pace_telegram_api()
                     current_app = store.applications.get(event.get("application_id") or "")
                     if not current_app or current_app.status in store._TERMINAL_APP_STATUSES:
+                        closed = True
                         break
                     if manager_id not in manager_recipients_for_application(current_app):
                         continue
@@ -191,6 +193,10 @@ async def flush_manager_events(
                 event["sent_to"] = sorted(sent_to)
                 changed = True
                 store.save()
+            if closed:
+                store.manager_notifications.remove(event)
+                changed = True
+                continue
             if all(mid in sent_to for mid in recipients):
                 store.manager_notifications.remove(event)
                 changed = True

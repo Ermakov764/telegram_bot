@@ -15,6 +15,12 @@ TERMINAL_JOB_STATUSES = ("delivered", "cancelled", "dead_letter")
 DEPENDENCY_RELEASED_STATUSES = ("delivered", "cancelled", "dead_letter")
 
 
+def _max_attempts() -> int:
+    from bot.config import settings
+
+    return max(1, int(getattr(settings, "notification_max_attempts", 8) or 8))
+
+
 def enqueue(db, identifier, *, chat_id, text, reply_markup=None, file_id=None, content_kind="document",
             application_id=None, order_id=None, required_role=None, assignment_version=None,
             sensitive=False, file_name=None):
@@ -75,6 +81,7 @@ def claim_one(*, lease_seconds=120):
                 previous.status.notin_(list(DEPENDENCY_RELEASED_STATUSES))))
         from bot.notification_access import job_access_from_columns, validate_job_access
 
+        max_attempts = _max_attempts()
         for _ in range(100):
             job = db.scalar(select(NotificationJob).where(
                 ~blocked,
@@ -84,6 +91,18 @@ def claim_one(*, lease_seconds=120):
               .with_for_update(skip_locked=True).limit(1))
             if job is None:
                 return None
+            lease_expired = job.status == "sending"
+            if job.attempts >= max_attempts:
+                job.status = "dead_letter"
+                job.lease_token = None
+                job.dead_lettered_at = now
+                job.error_code = "lease_expired" if lease_expired else "attempts_exhausted"
+                job.last_error = f"dead_letter: {job.error_code} after {job.attempts} attempts"[:1000]
+                job.outcome_unknown = job.outcome_unknown or lease_expired
+                db.flush()
+                continue
+            if lease_expired:
+                job.outcome_unknown = True
             job.status = "sending"
             job.attempts += 1
             job.lease_token = uuid4().hex
@@ -173,16 +192,16 @@ def _retry_delay(attempts: int, *, disposition: str | None = None, retry_after: 
 
 def finish(identifier, token, *, message_id=None, error=None, attempts=1,
            error_code=None, disposition=None, retry_after=None):
-    from bot.config import settings
-
     now = datetime.now(timezone.utc)
     values = {"lease_token": None, "last_error": error}
     if error is None:
         values.update(status="delivered", delivered_at=now, message_id=message_id,
-                      error_code=None, dead_lettered_at=None)
+                      error_code=None, dead_lettered_at=None, outcome_unknown=False)
     else:
-        max_attempts = max(1, int(getattr(settings, "notification_max_attempts", 8) or 8))
+        max_attempts = _max_attempts()
         code = (error_code or "delivery_failed")[:64]
+        if disposition == "unknown":
+            values["outcome_unknown"] = True
         if disposition == "cancel":
             values.update(status="cancelled", cancelled_at=now, error_code=code)
         elif disposition == "dead_letter":
@@ -227,6 +246,28 @@ def cancel_claimed(identifier, token, *, reason="access_revoked"):
         return result.rowcount == 1
 
 
+def recheck_claim_access(identifier, token) -> bool:
+    """Revalidate authority in a fresh transaction right before the Telegram call."""
+    from bot.notification_access import job_access_from_columns, validate_job_access
+
+    with crm_db.session() as db, db.begin():
+        job = db.scalar(select(NotificationJob).where(
+            NotificationJob.id == identifier,
+            NotificationJob.status == "sending",
+            NotificationJob.lease_token == token,
+        ))
+        if job is None:
+            return False
+        access = job_access_from_columns(job)
+        if not access.needs_check:
+            return True
+        allowed, reason = validate_job_access(db, access)
+    if allowed:
+        return True
+    cancel_claimed(identifier, token, reason=reason or "access_revoked")
+    return False
+
+
 def _job_dict(job) -> dict:
     return {
         "id": job.id,
@@ -244,6 +285,7 @@ def _job_dict(job) -> dict:
         "sensitive": bool(job.sensitive),
         "cancelled_at": job.cancelled_at,
         "dead_lettered_at": job.dead_lettered_at,
+        "outcome_unknown": bool(job.outcome_unknown),
     }
 
 
@@ -309,6 +351,8 @@ async def deliver_notifications(bot, *, limit=100):
             method = payload.pop("method", "send_message")
             if method not in {"send_message", "send_photo", "send_document", "upsert_card"}:
                 raise ValueError("Unsupported notification method")
+            if not recheck_claim_access(identifier, token):
+                continue
             if method == "upsert_card":
                 from bot.notification_cards import deliver_card
 

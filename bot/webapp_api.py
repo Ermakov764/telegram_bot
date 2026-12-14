@@ -287,8 +287,12 @@ async def webapp_http_middleware(request: Request, call_next):
     return response
 
 
-def _user_for_file_download(request: Request, app_id: str, file_id: str) -> WebAppUser:
-    """Авторизация файла: initData (заголовки/параметр) или краткоживущий ?dl=."""
+def _user_for_file_download(request: Request, app_id: str, file_id: str, app=None) -> WebAppUser:
+    """Авторизация файла: initData (заголовки/параметр) или краткоживущий ?dl=.
+
+    Подписанная ссылка выдаётся на конкретного пользователя и файл. Заказчику её выдают
+    только для файлов его заявки (чеки возврата и т.п.), поэтому он допускается при совпадении.
+    """
     dev = dev_user_from_headers(dict(request.headers))
     if dev:
         return dev
@@ -300,7 +304,12 @@ def _user_for_file_download(request: Request, app_id: str, file_id: str) -> WebA
     dl = (request.query_params.get("dl") or "").strip()
     if dl:
         uid = verify_file_download_token(dl, app_id, file_id)
-        if uid is not None and is_manager(uid):
+        customer_link = (
+            app is not None
+            and uid is not None
+            and uid == getattr(app, "customer_telegram_id", None)
+        )
+        if uid is not None and (is_manager(uid) or customer_link):
             return WebAppUser(telegram_id=uid, username=None)
         raise HTTPException(
             status_code=401,
@@ -1233,9 +1242,10 @@ async def get_application_file_content(
         raise HTTPException(404, "Заявка не найдена")
     if not file_belongs_to_application(app.id, file_id):
         raise HTTPException(404, "Файл не найден в этой заявке")
-    download_user = _user_for_file_download(request, app.id, file_id)
+    download_user = _user_for_file_download(request, app.id, file_id, app=app)
     from bot.manager_panel import accessible
-    accessible(store, app, download_user.telegram_id)
+    if download_user.telegram_id != app.customer_telegram_id or is_manager(download_user.telegram_id):
+        accessible(store, app, download_user.telegram_id)
     from bot.audit import record_file_access
 
     record_file_access(

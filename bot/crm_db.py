@@ -328,6 +328,7 @@ def _ensure_notification_columns(engine) -> None:
         "error_code": "VARCHAR(64)",
         "cancelled_at": "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME",
         "dead_lettered_at": "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME",
+        "outcome_unknown": "BOOLEAN NOT NULL DEFAULT FALSE",
     }
     missing = {name: ddl for name, ddl in additions.items() if name not in existing}
     if missing:

@@ -100,6 +100,8 @@ class NotificationJob(Base):
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     dead_lettered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    outcome_unknown: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    """Попытка могла дойти до Telegram, но подтверждения нет (истёкшая аренда или таймаут)."""
 
 
 class NotificationDependency(Base):
