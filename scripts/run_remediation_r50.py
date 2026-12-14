@@ -109,7 +109,13 @@ def static_checks() -> None:
         record("R05", "blocked" if STRICT else "skipped", "UFS offline", "integration")
 
     record("R02", "passed" if "assemble_parts_to_key" in s3txt else "failed", "multipart assembly", "static")
-    record("R04", "passed" if "mirror_to_ufs_or_fail" in mgr else "failed", "fail-closed CRM", "static")
+    upload_service = (ROOT / "bot/material_upload_service.py").read_text()
+    fail_closed = (
+        "store_material_file" in mgr
+        and "mirror_to_ufs_or_fail" in upload_service
+        and "except" not in upload_service
+    )
+    record("R04", "passed" if fail_closed else "failed", "fail-closed CRM", "static")
     record("R13", "passed" if "require_scope_id" in routes else "failed", "scope headers", "static")
     record("R15", "passed" if "ufs_admin_ids()" in admin else "failed", "admin ACL", "static")
     record("R16", "passed" if "textContent" in html and "last_error" in html else "failed", "safe error DOM", "static")
