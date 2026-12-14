@@ -291,65 +291,79 @@ def chat_message_rows(st, app, order, catalog: dict[str, dict]) -> dict[str, lis
     return out
 
 
-def row_projection(st, app, manager_id, *, admin_view: bool = False):
-    order = st.order_for_application(app.id)
-    assigned = owner(st, app)
-    own = assigned == manager_id or admin_view
-    meta = app.manager_panel
-    status = row_status(st, app, order)
-    base = {
-        "id": app.id, "requestKey": app.id, "displayId": meta.get("number", app.id[:8]),
-        "version": revision(st, app), "applicationId": app.id, "orderId": order.id if order else None,
-        "managerId": str(assigned) if assigned else None, "owner": own,
-        "kind": "order" if order else "app", "status": status,
-        "title": app.topic or app.work_type_name, "workType": app.work_type_name,
-        "person": meta.get("customer_name") or f"Заказчик {app.customer_telegram_id}",
-        "due": local_time(app.customer_deadline_at).replace("T", " "),
-        "customerDeadline": local_time(app.customer_deadline_at), "createdAt": app.created_at,
-        "amount": app.price_rub or 0,
-        "amountDue": app.amount_due(),
-        "paymentSchedule": schedule_summary(app),
-        "desc": app.description if own else "",
-        "files": [], "events": [], "unread": 0,
+def _row_receipt_ids(app, catalog: dict[str, dict]) -> list[str]:
+    current_receipts = {
+        item.get("file_id") for item in receipt_file_entries(app.payment_receipt)
     }
-    if not own:
-        base.update(
-            amount=0,
-            person="Заказчик",
-            desc="",
-            files=[],
-            events=[],
-            materialIds=[],
-            receiptIds=[],
-            paymentStages=[],
-        )
-        return base, {}, {}, []
-    catalog = file_catalog(st, app)
-    material_reviews = meta.get("materials", {})
-    materials = []
-    for file_id, item in catalog.items():
-        if item["category"] != "material":
-            continue
-        materials.append({"id": file_id, "status": "new", "selected": False, "stage": "all",
-                          "source": item.get("source", "Менеджер"), "time": local_time(item.get("at")),
-                          "comment": item.get("comment", ""), "internal": "", "executorNote": "", **material_reviews.get(file_id, {})})
-    payouts = [p for p in st.executor_payouts if order and p.get("order_id") == order.id]
-    amount_kopecks = order.executor_payout_kopecks if order else meta.get("executor_fee_kopecks")
-    base.update({
+    seen_receipts = set()
+    receipt_ids: list[str] = []
+    for key, item in catalog.items():
+        telegram_id = item.get("file_id")
+        if (
+            item["category"] == "payment"
+            and telegram_id in current_receipts
+            and telegram_id not in seen_receipts
+        ):
+            receipt_ids.append(key)
+            seen_receipts.add(telegram_id)
+    return receipt_ids
+
+
+def _row_own_details(
+    st,
+    app,
+    order,
+    meta: dict,
+    *,
+    catalog: dict[str, dict],
+    materials: list[dict],
+    payouts: list[dict],
+    amount_kopecks,
+) -> dict:
+    return {
         "payout": amount_kopecks // 100 if amount_kopecks is not None else None,
-        "executor": f"Исполнитель {order.executor_telegram_id}" if order and order.executor_telegram_id else None,
+        "executor": (
+            f"Исполнитель {order.executor_telegram_id}"
+            if order and order.executor_telegram_id
+            else None
+        ),
         "executorId": order.executor_telegram_id if order else None,
-        "conversationId": f"{order.id}:{order.assignment_version}" if order else None,
+        "conversationId": (
+            f"{order.id}:{order.assignment_version}" if order else None
+        ),
         "orderStatus": order.status if order else None,
-        "executorAcceptanceUnread": bool(order and order.executor_accepted_at and not order.executor_acceptance_seen),
-        "executorDeadline": local_time(order.deadline_at if order else meta.get("executor_deadline")),
-        "files": [catalog[item["id"]]["name"] for item in materials if item["status"] != "deleted"],
+        "executorAcceptanceUnread": bool(
+            order
+            and order.executor_accepted_at
+            and not order.executor_acceptance_seen
+        ),
+        "executorDeadline": local_time(
+            order.deadline_at if order else meta.get("executor_deadline")
+        ),
+        "files": [
+            catalog[item["id"]]["name"]
+            for item in materials
+            if item["status"] != "deleted"
+        ],
         "materialIds": [item["id"] for item in materials],
-        "materialSpace": {"items": materials, "packages": meta.get("packages", []), "shareUrl": settings.webapp_public_url.rstrip("/") + "/materials/" + meta["share_token"] if meta.get("share_token") else ""},
-        "approvedMaterialPackage": meta.get("package", {"version": 1, "files": []}),
+        "materialSpace": {
+            "items": materials,
+            "packages": meta.get("packages", []),
+            "shareUrl": settings.webapp_public_url.rstrip("/")
+            + "/materials/"
+            + meta["share_token"]
+            if meta.get("share_token")
+            else "",
+        },
+        "approvedMaterialPackage": meta.get(
+            "package", {"version": 1, "files": []}
+        ),
         "events": [event["text"] for event in meta.get("audit", [])],
-        "requisites": app.payment_requisites, "paymentComment": meta.get("payment_comment", ""),
-        "displayId": getattr(order, "number", "") or app.customer_number or app.id[:8],
+        "requisites": app.payment_requisites,
+        "paymentComment": meta.get("payment_comment", ""),
+        "displayId": getattr(order, "number", "")
+        or app.customer_number
+        or app.id[:8],
         "customerNumber": app.customer_number,
         "orderNumber": getattr(order, "number", "") if order else "",
         "quoteStatus": app.status,
@@ -364,50 +378,221 @@ def row_projection(st, app, manager_id, *, admin_view: bool = False):
         "disputes": order.disputes if order else [],
         "cancelRequest": order.cancel_request if order else None,
         "payouts": payouts,
-        "eligibleCount": sum(1 for offer in st.executor_offers if order and offer.get("order_id") == order.id and offer.get("status") == "pending"),
-    })
+        "eligibleCount": sum(
+            1
+            for offer in st.executor_offers
+            if order
+            and offer.get("order_id") == order.id
+            and offer.get("status") == "pending"
+        ),
+    }
+
+
+
+def _stage_projection(
+    st,
+    app,
+    order,
+    meta: dict,
+    *,
+    index: int,
+    stage: dict,
+    payout: dict | None,
+    catalog: dict[str, dict],
+    base: dict,
+) -> dict:
+    return {
+        "id": stage.get("id", f"{app.id}-{index}"),
+        "name": stage.get("name", f"Этап {index + 1}"),
+        "result": (
+            stage["description"]
+            if stage.get("revision_state") != "pending"
+            else stage.get("committed_description", stage["description"])
+        ),
+        "price": stage["amount_rub"],
+        "pendingSpec": stage.get("pending_spec_description")
+        if stage.get("revision_state") == "pending"
+        else None,
+        "fee": stage.get("executor_fee_kopecks", stage["amount_rub"] * 30) // 100,
+        "execDue": local_time(
+            stage.get("executor_deadline")
+            or (order.deadline_at if order else meta.get("executor_deadline"))
+        ),
+        "clientDue": local_time(
+            stage.get("customer_deadline") or app.customer_deadline_at
+        ),
+        "paid": bool(stage.get("paid_at")),
+        "accepted": stage.get("status") == "accepted",
+        "paidOut": bool(payout and payout.get("status") == "paid"),
+        "payoutId": payout["id"] if payout else None,
+        "issued": bool(
+            result_versions(st, order, catalog, index)
+            and result_versions(st, order, catalog, index)[-1]["issued"]
+        ),
+        "assignee": (
+            f"Исполнитель {stage.get('executor_id') or order.executor_telegram_id}"
+            if order
+            and stage.get("revision_state") != "search"
+            and (stage.get("executor_id") or order.executor_telegram_id)
+            else None
+        ),
+        "receiptIds": (
+            base["receiptIds"]
+            if index == app.current_stage
+            else [
+                key
+                for key, item in catalog.items()
+                if item["category"] == "payment" and item.get("stage") == index
+            ]
+        ),
+        "payoutFileIds": [
+            key
+            for key, item in catalog.items()
+            if payout and item.get("payout_id") == payout["id"]
+        ],
+        "specHistory": stage.get("spec_history", []),
+        "pendingMaterialPackage": stage.get("pending_material_package"),
+        "specVersion": stage.get("spec_version", 1),
+        "revisionState": stage.get("revision_state", ""),
+        "materialPackage": stage.get("material_package")
+        or base["approvedMaterialPackage"],
+        "resultVersions224": result_versions(st, order, catalog, index),
+    }
+
+
+
+def _row_base(st, app, order, assigned, *, own: bool, meta: dict, status: str) -> dict:
+    return {
+        "id": app.id,
+        "requestKey": app.id,
+        "displayId": meta.get("number", app.id[:8]),
+        "version": revision(st, app),
+        "applicationId": app.id,
+        "orderId": order.id if order else None,
+        "managerId": str(assigned) if assigned else None,
+        "owner": own,
+        "kind": "order" if order else "app",
+        "status": status,
+        "title": app.topic or app.work_type_name,
+        "workType": app.work_type_name,
+        "person": meta.get("customer_name")
+        or f"Заказчик {app.customer_telegram_id}",
+        "due": local_time(app.customer_deadline_at).replace("T", " "),
+        "customerDeadline": local_time(app.customer_deadline_at),
+        "createdAt": app.created_at,
+        "amount": app.price_rub or 0,
+        "amountDue": app.amount_due(),
+        "paymentSchedule": schedule_summary(app),
+        "desc": app.description if own else "",
+        "files": [],
+        "events": [],
+        "unread": 0,
+    }
+
+
+
+def _row_payment_stages(
+    st,
+    app,
+    order,
+    meta: dict,
+    *,
+    catalog: dict[str, dict],
+    payouts: list[dict],
+    base: dict,
+) -> dict:
+    stages = [
+        _stage_projection(
+            st,
+            app,
+            order,
+            meta,
+            index=index,
+            stage=stage,
+            payout=next((p for p in payouts if p.get("stage") == index), None),
+            catalog=catalog,
+            base=base,
+        )
+        for index, stage in enumerate(app.payment_stages)
+    ]
+    return {"paymentStages": stages, "stageIndex": app.current_stage}
+
+
+def row_projection(st, app, manager_id, *, admin_view: bool = False):
+    order = st.order_for_application(app.id)
+    assigned = owner(st, app)
+    own = assigned == manager_id or admin_view
+    meta = app.manager_panel
+    status = row_status(st, app, order)
+    base = _row_base(
+        st, app, order, assigned, own=own, meta=meta, status=status
+    )
+    if not own:
+        base.update(
+            amount=0,
+            person="Заказчик",
+            desc="",
+            files=[],
+            events=[],
+            materialIds=[],
+            receiptIds=[],
+            paymentStages=[],
+        )
+        return base, {}, {}, []
+    catalog = file_catalog(st, app)
+    material_reviews = meta.get("materials", {})
+    materials = [
+        {
+            "id": file_id,
+            "status": "new",
+            "selected": False,
+            "stage": "all",
+            "source": item.get("source", "Менеджер"),
+            "time": local_time(item.get("at")),
+            "comment": item.get("comment", ""),
+            "internal": "",
+            "executorNote": "",
+            **material_reviews.get(file_id, {}),
+        }
+        for file_id, item in catalog.items()
+        if item["category"] == "material"
+    ]
+    payouts = [
+        p for p in st.executor_payouts if order and p.get("order_id") == order.id
+    ]
+    amount_kopecks = (
+        order.executor_payout_kopecks if order else meta.get("executor_fee_kopecks")
+    )
+    base.update(
+        _row_own_details(
+            st,
+            app,
+            order,
+            meta,
+            catalog=catalog,
+            materials=materials,
+            payouts=payouts,
+            amount_kopecks=amount_kopecks,
+        )
+    )
     from bot.sla import sla_payload
 
     base["sla"] = sla_payload(st, "application", app.id) + (
         sla_payload(st, "order", order.id) if order else []
     )
-    current_receipts = {item.get("file_id") for item in receipt_file_entries(app.payment_receipt)}
-    seen_receipts = set()
-    for key, item in catalog.items():
-        telegram_id = item.get("file_id")
-        if item["category"] == "payment" and telegram_id in current_receipts and telegram_id not in seen_receipts:
-            base["receiptIds"].append(key)
-            seen_receipts.add(telegram_id)
+    base["receiptIds"] = _row_receipt_ids(app, catalog)
     if app.payment_stages:
-        stages = []
-        for index, stage in enumerate(app.payment_stages):
-            payout = next((p for p in payouts if p.get("stage") == index), None)
-            stages.append({
-                "id": stage.get("id", f"{app.id}-{index}"), "name": stage.get("name", f"Этап {index + 1}"),
-                "result": (
-                    stage["description"]
-                    if stage.get("revision_state") != "pending"
-                    else stage.get("committed_description", stage["description"])
-                ),
-                "price": stage["amount_rub"],
-                "pendingSpec": stage.get("pending_spec_description") if stage.get("revision_state") == "pending" else None,
-                "fee": stage.get("executor_fee_kopecks", stage["amount_rub"] * 30) // 100,
-                "execDue": local_time(stage.get("executor_deadline") or (order.deadline_at if order else meta.get("executor_deadline"))),
-                "clientDue": local_time(stage.get("customer_deadline") or app.customer_deadline_at),
-                "paid": bool(stage.get("paid_at")), "accepted": stage.get("status") == "accepted",
-                "paidOut": bool(payout and payout.get("status") == "paid"),
-                "payoutId": payout["id"] if payout else None,
-                "issued": bool(result_versions(st, order, catalog, index) and result_versions(st, order, catalog, index)[-1]["issued"]),
-                "assignee": f"Исполнитель {stage.get('executor_id') or order.executor_telegram_id}" if order and stage.get("revision_state") != "search" and (stage.get("executor_id") or order.executor_telegram_id) else None,
-                "receiptIds": base["receiptIds"] if index == app.current_stage else [key for key, item in catalog.items() if item["category"] == "payment" and item.get("stage") == index],
-                "payoutFileIds": [key for key, item in catalog.items() if payout and item.get("payout_id") == payout["id"]],
-                "specHistory": stage.get("spec_history", []),
-                "pendingMaterialPackage": stage.get("pending_material_package"),
-                "specVersion": stage.get("spec_version", 1), "revisionState": stage.get("revision_state", ""),
-                "materialPackage": stage.get("material_package") or base["approvedMaterialPackage"],
-                "resultVersions224": result_versions(st, order, catalog, index),
-            })
-        base.update(paymentStages=stages, stageIndex=app.current_stage)
+        base.update(
+            _row_payment_stages(
+                st,
+                app,
+                order,
+                meta,
+                catalog=catalog,
+                payouts=payouts,
+                base=base,
+            )
+        )
     messages = chat_message_rows(st, app, order, catalog)
     return base, catalog, messages, meta.get("notes", [])
 
