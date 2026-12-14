@@ -136,3 +136,21 @@ def test_rtf_uses_office_preview_when_detected_as_text(monkeypatch):
     from app.processors.registry import preview_kind_for_mime
 
     assert preview_kind_for_mime("text/rtf", "document.rtf") == "office"
+
+
+@pytest.mark.parametrize(
+    "kind, field",
+    [
+        ("spreadsheet", "sheets"),
+        ("archive", "entries"),
+        ("epub", "chapters"),
+    ],
+)
+def test_structured_preview_metadata_is_publishable(kind, field, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "services/file_service"))
+    from app.domain import _preview_requires_artifacts
+
+    assert not _preview_requires_artifacts(kind, {field: []})
+    assert _preview_requires_artifacts(kind, {})
+    assert _preview_requires_artifacts("office", {field: []})
+    assert _preview_requires_artifacts("image", {field: []})

@@ -105,11 +105,10 @@ def _preview_failure(meta: dict, artifacts: list) -> str | None:
 def _preview_requires_artifacts(kind: str, meta: dict) -> bool:
     if meta.get("unsupported"):
         return False
-    if kind == "office":
-        return True
-    if kind in {"pdf", "spreadsheet", "image", "archive", "text", "media", "epub"}:
-        return True
-    return False
+    metadata_field = {"spreadsheet": "sheets", "archive": "entries", "epub": "chapters"}.get(kind)
+    if metadata_field:
+        return not isinstance(meta.get(metadata_field), list)
+    return kind in {"office", "pdf", "image", "text", "media"}
 
 
 def run_preview_job(db: Session, job: FileJob) -> None:
