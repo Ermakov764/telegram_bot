@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import time
+from urllib.parse import quote
 
 from bot.config import settings
 
@@ -48,3 +49,51 @@ def verify_file_download_token(token: str, app_id: str, file_id: str) -> int | N
         return int(uid_s)
     except (ValueError, TypeError):
         return None
+
+
+def make_file_download_url(
+    user_id: int,
+    app_id: str,
+    file_id: str,
+    *,
+    filename: str = "",
+    base_url: str | None = None,
+) -> str | None:
+    """Absolute signed UFS/webapp download URL for out-of-band notifications."""
+    base = (base_url if base_url is not None else getattr(settings, "webapp_public_url", "") or "").strip().rstrip("/")
+    if not base or not settings.bot_token or not user_id or not app_id or not file_id:
+        return None
+    token = make_file_download_token(int(user_id), str(app_id), str(file_id))
+    url = (
+        f"{base}/api/manager/applications/{quote(str(app_id), safe='')}"
+        f"/files/{quote(str(file_id), safe='')}/content"
+        f"?download=1&dl={quote(token, safe='.-_')}"
+    )
+    if filename:
+        url += f"&name={quote(str(filename)[:200], safe='')}"
+    return url
+
+
+def signed_file_link_html(
+    text: str,
+    *,
+    user_id: int | None,
+    app_id: str | None,
+    file_id: str,
+    filename: str = "",
+) -> str:
+    """Append a signed link (never a raw Telegram file_id) to an HTML message."""
+    from bot.formatting import escape_html
+
+    body = (text or "").strip()
+    url = (
+        make_file_download_url(int(user_id), str(app_id), str(file_id), filename=filename)
+        if user_id and app_id
+        else None
+    )
+    if url:
+        label = escape_html((filename or "файл").strip() or "файл")
+        link = f'<a href="{escape_html(url)}">{label}</a>'
+        return f"{body}\n\n📎 {link}" if body else f"📎 <b>Файл:</b> {link}"
+    note = "📎 Файл доступен в панели менеджера."
+    return f"{body}\n\n{note}" if body else note

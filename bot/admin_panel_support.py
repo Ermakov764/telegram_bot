@@ -115,6 +115,15 @@ def admin_reassign(
     if order:
         order.manager_telegram_id = to_id
     app.manager_panel.pop("quote_draft", None)
+    from bot.notification_access import cancel_pending_for_application
+
+    cancel_pending_for_application(
+        application_id=app.id,
+        order_id=order.id if order else None,
+        keep_recipient=to_id,
+        role="manager",
+        reason="assignment_changed",
+    )
     label_from = f"менеджер {from_id}" if from_id else "без ответственного"
     panel.audit(app, actor_id, f"Администратор: {label_from} → {to_id}. {reason}")
 

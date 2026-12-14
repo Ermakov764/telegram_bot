@@ -54,7 +54,7 @@ class PostgresStore:
 
     def save(self):
         work = current_working_set()
-        work.repository.save(work.state.payload())
+        work.repository.save(work.state.payload(include_deferred=False))
 
     @asynccontextmanager
     async def transaction(self):
@@ -78,11 +78,14 @@ class PostgresStore:
                 await acquire_database_lock(db)
                 repository = CRMRepository(db)
                 state = CRMState()
-                raw = repository.load()
+                raw = repository.load(include_conversations=False)
                 state._load_core(raw)
                 state._load_admin(raw)
                 state._load_executor_owner(raw)
                 state._load_audit(raw)
+                from bot.crm_conversations import defer_conversations
+
+                defer_conversations(state, repository)
                 state._migrate_payment_schedules()
                 work = WorkingSet(state, repository)
                 token = _current.set(work)
@@ -94,7 +97,7 @@ class PostgresStore:
                         from bot.crm_financial_registry import synchronize
 
                         synchronize(db, state)
-                        repository.save(state.payload())
+                        repository.save(state.payload(include_deferred=False))
                         if repository.changed:
                             repository.revision().version += 1
                 finally:

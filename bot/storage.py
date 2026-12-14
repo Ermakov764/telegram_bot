@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bot.domain_statuses import TERMINAL_STATUSES
+from bot.crm_conversations import ConversationCollection
 
 import json
 import os
@@ -21,6 +22,10 @@ _ADMINISTRATION_ROLES = frozenset({"administrator", "superuser"})
 
 
 class CRMState:
+    manager_inbox = ConversationCollection()
+    executor_messages = ConversationCollection()
+    customer_inbox = ConversationCollection()
+
     def __init__(self) -> None:
         self.roles: dict[int, str] = {}
         self.executor_paused: list[int] = []
@@ -403,11 +408,7 @@ class CRMState:
             "applications": [asdict(a) for a in self.applications.values()],
             "orders": [asdict(o) for o in self.orders.values()],
             "work_tasks": [asdict(t) for t in self.work_tasks.values()],
-            "manager_inbox": self.manager_inbox,
             "manager_notifications": self.manager_notifications,
-            "customer_inbox": {
-                str(k): v for k, v in self.customer_inbox.items()
-            },
             "customer_active_dialog": {
                 str(k): v for k, v in self.customer_active_dialog.items()
             },
@@ -453,7 +454,6 @@ class CRMState:
         return {
             "executor_paused": self.executor_paused,
             "executor_offers": self.executor_offers,
-            "executor_messages": self.executor_messages,
             "executor_payouts": self.executor_payouts,
             "work_submissions": self.work_submissions,
             "executor_submission_drafts": self.executor_submission_drafts,
@@ -491,8 +491,18 @@ class CRMState:
 
 
 
-    def payload(self) -> dict[str, Any]:
+    def payload(self, *, include_deferred=True) -> dict[str, Any]:
+        from bot.crm_conversations import COLLECTIONS
+
+        conversations = {}
+        deferred = self.__dict__.get("_deferred_conversations", set())
+        for name in COLLECTIONS:
+            if include_deferred or name not in deferred:
+                conversations[name] = getattr(self, name)
+        if "customer_inbox" in conversations:
+            conversations["customer_inbox"] = {str(key): value for key, value in conversations["customer_inbox"].items()}
         return {
+            **conversations,
             **self._payload_core(),
             **self._payload_executor_owner(),
             **self._payload_audit(),
@@ -504,7 +514,7 @@ class CRMState:
         work = current_working_set()
         if work.state is not self:
             raise RuntimeError("Cannot save a working set from another transaction")
-        work.repository.save(self.payload())
+        work.repository.save(self.payload(include_deferred=False))
 
     def get_role(self, user_id: int) -> str | None:
         return self.roles.get(user_id)
@@ -952,6 +962,16 @@ class CRMState:
             t.status = "claimed"
             t.claimed_by = manager_telegram_id
             t.updated_at = now
+        from bot.notification_access import cancel_pending_for_application
+
+        order = self.order_for_application(application_id)
+        cancel_pending_for_application(
+            application_id=application_id,
+            order_id=order.id if order else None,
+            keep_recipient=manager_telegram_id,
+            role="manager",
+            reason="assignment_changed",
+        )
         self.save()
         return True, None
 
@@ -1540,6 +1560,17 @@ class CRMState:
             actor_role="system", reason="Заявка завершена", source="backend",
         )
         self.cancel_tasks_for_entity(app_id)
+        from bot.notification_access import cancel_pending_for_application
+
+        order = self.order_for_application(app_id)
+        for role in ("manager", "executor"):
+            cancel_pending_for_application(
+                application_id=app_id,
+                order_id=order.id if order else None,
+                keep_recipient=None,
+                role=role,
+                reason="entity_closed",
+            )
         self.save()
         return app, None
 
@@ -1901,6 +1932,15 @@ class CRMState:
         app = self.applications.get(order.application_id)
         if app and app.payment_stages:
             app.payment_stages[app.current_stage]["executor_id"] = int(executor_id)
+        from bot.notification_access import cancel_pending_for_application
+
+        cancel_pending_for_application(
+            application_id=order.application_id,
+            order_id=order.id,
+            keep_recipient=int(executor_id),
+            role="executor",
+            reason="assignment_changed",
+        )
         order.status = "in_progress"
         order.executor_accepted_at = now
         order.executor_acceptance_seen = False
@@ -1998,6 +2038,15 @@ class CRMState:
         order.executor_notice_message_id = None
         order.status = "awaiting_executor"
         self.executor_submission_drafts.pop(order.id, None)
+        from bot.notification_access import cancel_pending_for_application
+
+        cancel_pending_for_application(
+            application_id=order.application_id,
+            order_id=order.id,
+            keep_recipient=None,
+            role="executor",
+            reason="assignment_changed",
+        )
         self._start_order_matching(order.id, save=False)
         from bot.executor_offers import create_offers_for_order
         create_offers_for_order(self, order.id)

@@ -31,6 +31,14 @@ def outbox_delivery_failed(app, event: dict, error: str) -> None:
         crm_db.mark_outbox(app.id, event_id, status="pending", error=error)
 
 
+def outbox_delivery_cancelled(app, event: dict, reason: str) -> None:
+    event["pending"] = False
+    event["cancelled_reason"] = str(reason or "cancelled")[:64]
+    event_id = str(event.get("id") or "")
+    if event_id:
+        crm_db.mark_outbox(app.id, event_id, status="cancelled", error=event["cancelled_reason"])
+
+
 def hydrate_outbox_from_pg(store) -> None:
     if not crm_db.crm_pg_enabled():
         return

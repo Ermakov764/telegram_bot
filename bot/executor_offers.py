@@ -171,13 +171,16 @@ def queue_pending_offers(offers):
         app = store.applications.get(order.application_id)
         enqueue(db, identifier, chat_id=eid,
                 text=offer_format(order, app, offer) + "\n\n👇 Решение по предложению:",
-                reply_markup=offer_keyboard(offer["id"]))
+                reply_markup=offer_keyboard(offer["id"]),
+                application_id=order.application_id, order_id=order.id,
+                required_role="executor",
+                assignment_version=order.assignment_version)
         from bot.executor_notify import active_executor_sessions
         from bot.webapp_auth import is_executor
 
         if is_executor(eid) and eid not in active_executor_sessions:
             enqueue(db, identifier + ":menu", chat_id=eid, text="Меню исполнителя",
-                    reply_markup=main_menu_for_user(eid))
+                    reply_markup=main_menu_for_user(eid), required_role="executor")
     store.save()
 
 

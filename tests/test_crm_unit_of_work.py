@@ -280,12 +280,14 @@ def test_background_task_opens_new_session_after_parent_commit(runtime):
 
 def test_offer_entrypoint_queues_atomically_and_reconciles_delivery(runtime, monkeypatch):
     from bot import executor_offers, webapp_auth
+    from bot.config import settings
     from bot.domain_models import OrderDraft
     from bot.notification_queue import NotificationJob, claim_one, finish
 
     st, factory = runtime
     monkeypatch.setattr(executor_offers, "store", st)
     monkeypatch.setattr(webapp_auth, "is_executor", lambda uid: False)
+    monkeypatch.setattr(settings, "executor_telegram_ids", "7")
 
     class OfflineBot:
         async def send_message(self, *args, **kwargs):
@@ -316,6 +318,7 @@ def test_manager_events_wait_for_delivery_and_cancel_previous_recipient(runtime,
 
     st, factory = runtime
     monkeypatch.setattr(type(settings), "manager_ids", lambda self: {2, 3})
+    monkeypatch.setattr(settings, "manager_telegram_ids", "2,3")
     monkeypatch.setattr(manager_delivery, "manager_recipients_for_application",
                         lambda app: [app.manager_panel["owner_id"]])
 
@@ -370,12 +373,14 @@ def test_payment_card_entrypoint_queues_without_network(runtime):
     asyncio.run(scenario())
 
 
-def test_outbox_receipt_and_quote_wait_for_queue_delivery(runtime):
+def test_outbox_receipt_and_quote_wait_for_queue_delivery(runtime, monkeypatch):
+    from bot.config import settings
     from bot.crm_outbox import append_manager_outbox
     from bot.manager_outbox_delivery import flush_outbox
     from bot.notification_queue import NotificationJob, claim_one, finish
 
     st, factory = runtime
+    monkeypatch.setattr(settings, "manager_telegram_ids", "7")
 
     async def scenario():
         async with st.transaction():
@@ -398,12 +403,14 @@ def test_outbox_receipt_and_quote_wait_for_queue_delivery(runtime):
 
 def test_executor_card_preserves_delivery_ack_and_assignment(runtime, monkeypatch):
     from bot import executor_notify
+    from bot.config import settings
     from bot.crm_transactions import current_session
     from bot.domain_models import OrderDraft
     from bot.notification_queue import claim_one, finish
 
     st, _ = runtime
     monkeypatch.setattr(executor_notify, "store", st)
+    monkeypatch.setattr(settings, "executor_telegram_ids", "7,8")
 
     async def scenario():
         async with st.transaction():
@@ -430,3 +437,61 @@ def test_executor_card_preserves_delivery_ack_and_assignment(runtime, monkeypatc
         assert claim[2]["message_id"] is None
 
     asyncio.run(scenario())
+
+
+def test_unrelated_write_does_not_load_or_replace_conversations(runtime):
+    from sqlalchemy import event
+
+    st, factory = runtime
+
+    async def seed():
+        async with st.transaction():
+            st.manager_inbox = [{"id": "manager", "text": "Keep"}]
+            st.executor_messages = [{"id": "executor", "text": "Keep"}]
+            st.customer_inbox = {7: [{"id": "customer", "text": "Keep"}]}
+    asyncio.run(seed())
+    engine = factory.kw["bind"]
+    statements = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    async def modify():
+        async with st.transaction():
+            st.set_role(7, "manager")
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        asyncio.run(modify())
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert not any("crm_conversation_records" in sql for sql in statements)
+    with factory() as db:
+        payload = CRMRepository(db).load()
+        assert payload["manager_inbox"][0]["id"] == "manager"
+        assert payload["executor_messages"][0]["id"] == "executor"
+        assert payload["customer_inbox"]["7"][0]["id"] == "customer"
+
+
+def test_deferred_conversation_mutations_and_full_export(runtime):
+    st, factory = runtime
+
+    async def scenario():
+        async with st.transaction():
+            st.manager_inbox.append({"id": "manager", "text": "Original"})
+            st.executor_messages.append({"id": "executor", "text": "Keep"})
+        async with st.transaction():
+            assert st.manager_inbox[0]["text"] == "Original"
+            st.manager_inbox[0]["text"] = "Changed"
+            st.customer_inbox.setdefault(7, []).append({"id": "customer", "text": "New"})
+            st.save()
+        async with st.transaction():
+            st.manager_inbox = []
+        async with st.transaction() as work:
+            exported = work.state.payload()
+            assert exported["manager_inbox"] == []
+            assert exported["executor_messages"][0]["text"] == "Keep"
+            assert exported["customer_inbox"]["7"][0]["text"] == "New"
+    asyncio.run(scenario())
+    with factory() as db:
+        assert CRMRepository(db).load()["manager_inbox"] == []

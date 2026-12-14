@@ -307,6 +307,10 @@ def change_staff_access(*, actor_id: int, telegram_id: int, role: str,
         row.updated_at = _now()
         _audit(db, actor=actor_id, subject=telegram_id, role=role,
                action=action, reason=reason.strip())
+        if action in {"suspend", "revoke"}:
+            from bot.notification_access import cancel_jobs_for_recipient
+
+            cancel_jobs_for_recipient(db, telegram_id, role=role, reason="access_revoked")
         db.commit()
         return {"telegram_id": telegram_id, "role": role, "state": row.state,
                 "version": row.version}

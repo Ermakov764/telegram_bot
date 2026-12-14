@@ -40,6 +40,23 @@ async def main():
         await flush_outbox(store, app, bot)
         bot.send_document.assert_awaited_once_with(3, "file", caption="Receipt")
         assert not legacy["pending"]
+
+        # UFS-чек доставляется подписанной ссылкой, а не raw file_id.
+        ufs_bot = SimpleNamespace(send_message=AsyncMock(), send_document=AsyncMock())
+        ufs_app = SimpleNamespace(id="app-ufs", manager_panel={})
+        append_manager_outbox(
+            ufs_app, kind="receipt", recipient=3,
+            receipt={"file_id": "ufs:v1", "name": "receipt.pdf"}, text="Receipt",
+        )
+        await flush_outbox(store, ufs_app, ufs_bot)
+        ufs_bot.send_document.assert_not_awaited()
+        ufs_bot.send_message.assert_awaited_once()
+        ufs_text = ufs_bot.send_message.call_args.args[1]
+        assert "ufs:v1" not in ufs_text
+        assert ("/content" in ufs_text and "dl=" in ufs_text) or (
+            "Файл доступен в панели менеджера" in ufs_text
+        )
+        assert not ufs_app.manager_panel["outbox"][0]["pending"]
         app.amount_due = lambda: 100
         app.customer_number = "K1"
         app.topic = "Topic"
@@ -58,6 +75,28 @@ async def main():
             await flush_outbox(store, app, bot)
             store.bump_customer_unread.assert_called_once_with("app")
             assert not quote["pending"]
+
+        # Получатель потерял доступ: событие отменяется без сетевой отправки.
+        revoked_app = SimpleNamespace(
+            id="app-revoked", manager_panel={"outbox": []}, customer_telegram_id=1,
+        )
+        revoked_store = SimpleNamespace(
+            applications={"app-revoked": revoked_app}, save=Mock(),
+        )
+        revoked_bot = SimpleNamespace(send_message=AsyncMock(), send_document=AsyncMock())
+        revoked_event = append_manager_outbox(
+            revoked_app, kind="text", recipient=3, text="Hello",
+        )
+        with (
+            patch("bot.manager_delivery.manager_recipients_for_application", return_value=[2, 4]),
+            patch("bot.manager_outbox_delivery.log"),
+        ):
+            await flush_outbox(revoked_store, revoked_app, revoked_bot)
+        revoked_bot.send_message.assert_not_awaited()
+        revoked_bot.send_document.assert_not_awaited()
+        assert not revoked_event["pending"]
+        assert revoked_event["cancelled_reason"] == "access_revoked"
+        assert mark.call_args.kwargs["status"] == "cancelled"
     print("PASS outbox contracts, legacy receipts, retries, quote unread and serialization")
 
 

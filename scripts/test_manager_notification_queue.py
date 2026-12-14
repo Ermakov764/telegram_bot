@@ -89,6 +89,7 @@ async def main() -> None:
         "manager_telegram_ids": settings.manager_telegram_ids,
         "developer_telegram_ids": settings.developer_telegram_ids,
         "bot_token": settings.bot_token,
+        "webapp_public_url": settings.webapp_public_url,
         "crm_use_pg_store": settings.crm_use_pg_store,
         "crm_store_primary": settings.crm_store_primary,
         "crm_normalized_store": settings.crm_normalized_store,
@@ -104,6 +105,7 @@ async def main() -> None:
         settings.manager_telegram_ids = "2,4"
         settings.developer_telegram_ids = ""
         settings.bot_token = ""
+        settings.webapp_public_url = ""
         settings.crm_use_pg_store = False
         settings.crm_store_primary = False
         settings.crm_normalized_store = False
@@ -175,6 +177,28 @@ async def main() -> None:
             ]
             assert all(row[2].get("reply_markup") for row in bot.documents)
             assert not st.manager_notifications
+
+            # UFS-вложение: подписанная ссылка вместо raw Telegram file_id.
+            ufs_app = submitted_app(st, 1, "UFS-файл")
+            ufs_app.draft_attachments = [
+                {"file_id": "ufs:v1", "kind": "file", "name": "task.pdf"}
+            ]
+            st.save()
+            settings.bot_token = "test-secret"
+            settings.webapp_public_url = "https://crm.example.test"
+            ufs_bot = FakeBot()
+            await application_attachments.commit_and_forward_draft_files(
+                ufs_bot, ufs_app
+            )
+            assert not ufs_bot.documents
+            assert chats(ufs_bot.messages) == [2, 4]
+            assert all(
+                "/content" in text and "download=1" in text and "dl=" in text
+                for _, text, _ in ufs_bot.messages
+            )
+            assert not st.manager_notifications
+            settings.bot_token = ""
+            settings.webapp_public_url = ""
 
             # Чек из нескольких файлов — только ответственному; клавиатура
             # проверки оплаты на каждом файле.

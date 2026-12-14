@@ -101,6 +101,7 @@ async def deliver_customer_message(
         text=f"💬 <b>Клиент</b>{app_line}\n{escape_html(body[:500])}",
         file_id=file_id,
         content_kind=kind,
+        file_name=entry.get("attachment_name"),
     )
     await flush_manager_events(bot, application_id=application_id)
 

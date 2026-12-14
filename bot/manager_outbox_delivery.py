@@ -3,12 +3,39 @@ import asyncio
 import logging
 
 from bot import bot_client
-from bot.crm_outbox import outbox_delivery_failed, outbox_delivery_finished
+from bot.crm_outbox import outbox_delivery_cancelled, outbox_delivery_failed, outbox_delivery_finished
 from bot.formatting import escape_html
 from bot.notification_events import OutboxEvent
 
 log = logging.getLogger(__name__)
 _outbox_locks: dict[str, asyncio.Lock] = {}
+
+
+def _authorized_recipient(st, app, event: OutboxEvent) -> tuple[bool, int | None]:
+    """Recheck current recipient right before legacy direct delivery."""
+    applications = getattr(st, "applications", None)
+    if not isinstance(applications, dict):
+        return False, event.get("recipient")
+    current = applications.get(app.id)
+    if current is None:
+        return True, None
+    terminal = getattr(st, "_TERMINAL_APP_STATUSES", frozenset({"closed", "cancelled"}))
+    if str(getattr(current, "status", "") or "").lower() in terminal:
+        return True, None
+    recipient = event.get("recipient")
+    customer_id = getattr(current, "customer_telegram_id", None)
+    if event.get("kind") == "quote":
+        return True, customer_id or recipient
+    if recipient == customer_id:
+        return True, recipient
+    from bot.manager_delivery import manager_recipients_for_application
+
+    allowed = manager_recipients_for_application(current)
+    if recipient in allowed:
+        return True, recipient
+    if len(allowed) == 1:
+        return True, allowed[0]
+    return True, None
 
 
 async def _send_quote(st, app, event: OutboxEvent, bot) -> str | None:
@@ -42,9 +69,27 @@ async def _send_event(st, app, event: OutboxEvent, bot) -> None:
     if event["kind"] == "quote":
         await _send_quote(st, app, event, bot)
     elif event["kind"] == "receipt":
-        await bot.send_document(
-            event["recipient"], event["receipt"]["file_id"], caption=escape_html(event["text"])
-        )
+        receipt = event["receipt"]
+        file_id = str(receipt.get("file_id") or "")
+        from bot.ufs_file_ref import ufs_version_from_file_id
+
+        if file_id and ufs_version_from_file_id(file_id):
+            from bot.file_download_token import signed_file_link_html
+
+            await bot.send_message(
+                event["recipient"],
+                signed_file_link_html(
+                    escape_html(event["text"]),
+                    user_id=event["recipient"],
+                    app_id=app.id,
+                    file_id=file_id,
+                    filename=str(receipt.get("name") or "чек"),
+                ),
+            )
+        else:
+            await bot.send_document(
+                event["recipient"], receipt["file_id"], caption=escape_html(event["text"])
+            )
     else:
         # Legacy text events may use a descriptive kind such as manager_materials.
         await bot.send_message(event["recipient"], escape_html(event["text"]))
@@ -60,6 +105,13 @@ async def flush_outbox(st, app, bot=None) -> None:
         for event in app.manager_panel.get("outbox", []):
             if not event.get("pending"):
                 continue
+            checked, recipient = _authorized_recipient(st, app, event)
+            if checked and recipient is None:
+                outbox_delivery_cancelled(app, event, "access_revoked")
+                st.save()
+                continue
+            if recipient is not None:
+                event["recipient"] = recipient
             try:
                 if bot is None:
                     await bot_client.with_bot(lambda client: _send_event(st, app, event, client))
@@ -91,7 +143,14 @@ async def _queue_outbox(st, app, db):
         else:
             identifier = "manager-outbox:" + event["id"]
             receipt = event.get("receipt") if event["kind"] == "receipt" else None
+            manager_recipient = event.get("recipient") != getattr(app, "customer_telegram_id", None)
             enqueue(db, identifier, chat_id=event["recipient"], text=escape_html(event["text"]),
-                    file_id=receipt["file_id"] if receipt else None)
+                    file_id=receipt["file_id"] if receipt else None,
+                    application_id=app.id,
+                    order_id=event.get("order_id"),
+                    required_role="manager" if manager_recipient else None,
+                    assignment_version=event.get("assignment_version"),
+                    sensitive=bool(receipt),
+                    file_name=str(receipt.get("name") or "чек") if receipt else None)
         event["delivery_job_id"] = identifier
     st.save()

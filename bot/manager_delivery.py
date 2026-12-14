@@ -58,6 +58,7 @@ def queue_manager_event(
     file_id: str | None = None,
     content_kind: str = "text",
     keyboard: str = "open",
+    file_name: str | None = None,
 ) -> ManagerNotification:
     """Сохранить событие до успешной доставки всем актуальным получателям."""
     from bot.storage import store, utc_now_iso
@@ -80,6 +81,8 @@ def queue_manager_event(
         "sent_to": [],
         "created_at": utc_now_iso(),
     }
+    if file_name:
+        row["file_name"] = file_name
     store.manager_notifications.append(row)
     store.save()
     return row
@@ -131,9 +134,31 @@ async def flush_manager_events(
             for manager_id in pending:
                 try:
                     await pace_telegram_api()
+                    current_app = store.applications.get(event.get("application_id") or "")
+                    if not current_app or current_app.status in store._TERMINAL_APP_STATUSES:
+                        break
+                    if manager_id not in manager_recipients_for_application(current_app):
+                        continue
                     event_keyboard = _event_keyboard(event, app)
                     file_id = event.get("file_id")
-                    if file_id:
+                    from bot.ufs_file_ref import ufs_version_from_file_id
+
+                    if file_id and ufs_version_from_file_id(str(file_id)):
+                        from bot.file_download_token import signed_file_link_html
+
+                        link_text = signed_file_link_html(
+                            event.get("text") or "",
+                            user_id=manager_id,
+                            app_id=app.id,
+                            file_id=str(file_id),
+                            filename=str(event.get("file_name") or "файл"),
+                        )
+                        await bot.send_message(
+                            manager_id,
+                            link_text,
+                            reply_markup=event_keyboard,
+                        )
+                    elif file_id:
                         caption = (event.get("text") or "").strip()[:1024] or None
                         if event.get("content_kind") == "photo":
                             await bot.send_photo(
@@ -204,9 +229,15 @@ def _queue_manager_events(store, db, *, application_id=None):
 
                 job.status = "pending"
                 job.available_at = datetime.now(timezone.utc)
+                job.error_code = None
+                job.cancelled_at = None
+                job.lease_token = None
             enqueue(db, identifier, chat_id=manager_id, text=event.get("text") or "",
                     file_id=event.get("file_id"), content_kind=event.get("content_kind", "document"),
-                    reply_markup=_event_keyboard(event, app))
+                    reply_markup=_event_keyboard(event, app),
+                    application_id=app.id, required_role="manager",
+                    sensitive=bool(event.get("file_id")),
+                    file_name=event.get("file_name"))
         event["sent_to"] = sorted(sent_to)
         if recipients and recipients <= sent_to:
             store.manager_notifications.remove(event)

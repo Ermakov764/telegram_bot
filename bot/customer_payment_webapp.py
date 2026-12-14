@@ -122,8 +122,16 @@ async def upsert_customer_payment_notice(bot, app, text, *, reply_markup=None):
     if db is not None:
         from bot.notification_cards import enqueue_card
 
+        order = None
+        try:
+            from bot.storage import store
+
+            order = store.order_for_application(app.id)
+        except Exception:
+            order = None
         return enqueue_card(db, app.manager_panel, key="customer_payment_notice",
-                     chat_id=app.customer_telegram_id, text=text, reply_markup=reply_markup)
+                     chat_id=app.customer_telegram_id, text=text, reply_markup=reply_markup,
+                     application_id=app.id, order_id=order.id if order else None)
     message_id = app.manager_panel.get("customer_payment_notice_mid")
     if message_id:
         try:

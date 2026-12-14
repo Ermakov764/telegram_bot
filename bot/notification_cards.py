@@ -8,7 +8,9 @@ from bot.crm_core_models import NotificationDependency, NotificationJob
 from bot.notification_queue import enqueue
 
 
-def enqueue_card(db, metadata, *, key, chat_id, text, reply_markup=None):
+def enqueue_card(db, metadata, *, key, chat_id, text, reply_markup=None,
+                 application_id=None, order_id=None, required_role=None,
+                 assignment_version=None, sensitive=False):
     previous_id = metadata.get(key + "_job")
     previous = db.get(NotificationJob, previous_id) if previous_id else None
     if previous and previous.message_id:
@@ -17,7 +19,10 @@ def enqueue_card(db, metadata, *, key, chat_id, text, reply_markup=None):
     if previous and previous.status != "cancelled" and previous.payload.get("text") == text and previous.payload.get("reply_markup") == markup:
         return previous.id
     identifier = "card:" + uuid4().hex
-    enqueue(db, identifier, chat_id=chat_id, text=text, reply_markup=reply_markup)
+    enqueue(db, identifier, chat_id=chat_id, text=text, reply_markup=reply_markup,
+            application_id=application_id, order_id=order_id,
+            required_role=required_role, assignment_version=assignment_version,
+            sensitive=sensitive)
     job = db.get(NotificationJob, identifier)
     job.payload = {**job.payload, "method": "upsert_card", "message_id": metadata.get(key + "_mid")}
     if previous and previous.status != "cancelled":

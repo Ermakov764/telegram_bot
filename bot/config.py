@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     customer_max_sends_per_minute: int = 25
     customer_max_file_mb: int = 20
     customer_api_pace_ms: int = 50
+    notification_max_attempts: int = Field(default=8, ge=1, le=100)
+    """После исчерпания попыток задание уходит в Dead Letter Queue."""
+    notification_max_backoff_seconds: int = Field(default=3600, ge=1, le=86400)
     """Шаблон реквизитов в панели менеджера (форма оплаты)."""
     payment_requisites_template: str = ""
 

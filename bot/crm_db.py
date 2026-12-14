@@ -310,6 +310,42 @@ def _ensure_analytics_columns(engine) -> None:
             connection.execute(text(f"ALTER TABLE owner_analytics_events ADD COLUMN {name} {ddl}"))
 
 
+def _ensure_notification_columns(engine) -> None:
+    """Additive upgrade of durable notification jobs for access metadata, DLQ and cancellation."""
+    if inspect is None or text is None:
+        return
+    inspector = inspect(engine)
+    if not inspector.has_table("crm_notification_jobs"):
+        return
+    existing = {column["name"] for column in inspector.get_columns("crm_notification_jobs")}
+    additions = {
+        "application_id": "VARCHAR(160)",
+        "order_id": "VARCHAR(160)",
+        "recipient_id": "BIGINT",
+        "required_role": "VARCHAR(32)",
+        "assignment_version": "INTEGER",
+        "sensitive": "BOOLEAN DEFAULT FALSE",
+        "error_code": "VARCHAR(64)",
+        "cancelled_at": "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME",
+        "dead_lettered_at": "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME",
+    }
+    missing = {name: ddl for name, ddl in additions.items() if name not in existing}
+    if missing:
+        with engine.begin() as connection:
+            for name, ddl in missing.items():
+                connection.execute(text(f"ALTER TABLE crm_notification_jobs ADD COLUMN {name} {ddl}"))
+    indexes = {
+        "ix_crm_notification_jobs_application_id": "application_id",
+        "ix_crm_notification_jobs_order_id": "order_id",
+        "ix_crm_notification_jobs_recipient_id": "recipient_id",
+    }
+    with engine.begin() as connection:
+        for index_name, column in indexes.items():
+            connection.execute(text(
+                f"CREATE INDEX IF NOT EXISTS {index_name} ON crm_notification_jobs ({column})"
+            ))
+
+
 def init_crm_db() -> None:
     global _engine, _Session
     url = (settings.crm_database_url or "").strip()
@@ -323,6 +359,7 @@ def init_crm_db() -> None:
 
         Base.metadata.create_all(engine)
         _ensure_analytics_columns(engine)
+        _ensure_notification_columns(engine)
         from bot.crm_ledger_schema import install_ledger_guards
 
         install_ledger_guards(engine)

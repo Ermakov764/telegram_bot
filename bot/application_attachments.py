@@ -190,5 +190,6 @@ async def commit_and_forward_draft_files(bot: Bot, app: ApplicationDraft) -> Non
             text=cap,
             file_id=fid,
             content_kind=kind,
+            file_name=name,
         )
     await flush_manager_events(bot, application_id=app.id)

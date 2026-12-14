@@ -44,6 +44,7 @@ def test_event_failure_does_not_acknowledge_or_evict_cache():
 
 def test_crm_write_failure_propagates_before_json_replace(tmp_path, monkeypatch):
     st = object.__new__(storage.MemoryStore)
+    storage.CRMState.__init__(st)
     monkeypatch.setattr(st, "_payload_core", lambda: {})
     monkeypatch.setattr(st, "_payload_executor_owner", lambda: {})
     monkeypatch.setattr(st, "_payload_audit", lambda: {})

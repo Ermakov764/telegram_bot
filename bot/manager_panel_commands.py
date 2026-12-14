@@ -58,6 +58,15 @@ async def transfer(st, app, user, payload):
     if order:
         order.manager_telegram_id = manager_id
     app.manager_panel.pop("quote_draft", None)
+    from bot.notification_access import cancel_pending_for_application
+
+    cancel_pending_for_application(
+        application_id=app.id,
+        order_id=order.id if order else None,
+        keep_recipient=manager_id,
+        role="manager",
+        reason="assignment_changed",
+    )
     panel.audit(app, user.telegram_id, f"Передано менеджеру {manager_id}. {reason}")
 
 

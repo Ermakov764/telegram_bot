@@ -70,6 +70,15 @@ def activate_stage_executor(st, app, order, stage):
         order.assignment_version += 1
         order.executor_notice_message_id = None
         order.executor_telegram_id = executor_id
+        from bot.notification_access import cancel_pending_for_application
+
+        cancel_pending_for_application(
+            application_id=app.id,
+            order_id=order.id,
+            keep_recipient=executor_id,
+            role="executor",
+            reason="assignment_changed",
+        )
     if stage.get("paid_at"):
         order.status = "in_progress"
         stage["executor_notice_pending"] = True
@@ -95,7 +104,10 @@ async def notify_stage_specs(bot, st=store):
                 try:
                     from bot.notification_queue import send_or_enqueue
 
-                    await send_or_enqueue(bot, f"stage-spec:{app.id}:{index}:{offer['version']}:{offer['executor_id']}", offer["executor_id"], text, reply_markup=keyboard)
+                    await send_or_enqueue(bot, f"stage-spec:{app.id}:{index}:{offer['version']}:{offer['executor_id']}", offer["executor_id"], text, reply_markup=keyboard,
+                                          application_id=app.id, order_id=order.id,
+                                          required_role="executor",
+                                          assignment_version=order.assignment_version)
                 except Exception:
                     log.exception("Stage specification notification pending")
                     continue

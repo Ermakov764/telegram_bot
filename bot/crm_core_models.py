@@ -1,7 +1,7 @@
 """Persistent CRM revisions, stage records, conversations and financial journal."""
 from datetime import datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, String
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from bot.crm_db import Base
@@ -91,6 +91,15 @@ class NotificationJob(Base):
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_error: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    application_id: Mapped[str | None] = mapped_column(String(160), nullable=True, index=True)
+    order_id: Mapped[str | None] = mapped_column(String(160), nullable=True, index=True)
+    recipient_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
+    required_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    assignment_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sensitive: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    dead_lettered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class NotificationDependency(Base):

@@ -216,6 +216,17 @@ def accept(
         item["accepted"] = True
         item["acceptedAt"] = now
     _transfer_reconcile_preferences(st, row, from_id, target)
+    from bot.notification_access import cancel_pending_for_application
+
+    for item in row.get("items") or []:
+        order = st.order_for_application(item["id"])
+        cancel_pending_for_application(
+            application_id=item["id"],
+            order_id=order.id if order else None,
+            keep_recipient=target,
+            role="manager",
+            reason="assignment_changed",
+        )
     row["state"] = "accepted"
     row["accepted_at"] = now
     row["accepted_by"] = str(actor_id)
