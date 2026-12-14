@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import bot.storage as storage
 from bot.config import settings
 from bot import lifecycle
+from store_harness import use_memory_store
 
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
 
@@ -244,7 +245,7 @@ async def main():
             test_default_deadline,
             test_review_ending_reminder,
         ):
-            st = storage.MemoryStore()
+            st = use_memory_store()
             await fn(st)
             print("ok", fn.__name__)
         assert storage.DATA_FILE.exists()

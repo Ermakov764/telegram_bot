@@ -1,0 +1,17 @@
+.git
+.github
+.venv
+.env
+.reference
+__pycache__
+*.pyc
+.pytest_cache
+.coverage
+htmlcov
+data
+docs
+tools
+services
+Universal_File_Service_V1
+tests
+node_modules

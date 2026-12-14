@@ -9,14 +9,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import bot.storage as storage
 import bot.executor_offers as offers
 from bot.config import settings
+from store_harness import use_memory_store
 
 
 async def main():
     with tempfile.TemporaryDirectory() as tmp:
         storage.DATA_DIR = Path(tmp)
         storage.DATA_FILE = Path(tmp) / "store.json"
-        st = storage.MemoryStore()
-        offers.store = st
+        st = use_memory_store()
         settings.allow_self_assignment = False
         settings.executor_telegram_ids = "1,2,3,4"
         order = storage.OrderDraft(id="order", application_id="app", customer_telegram_id=1,
@@ -36,7 +36,9 @@ async def main():
 
         class Bot:
             def __init__(self): self.recipients = []
-            async def send_message(self, user_id, text, **kwargs): self.recipients.append(user_id)
+            async def send_message(self, user_id, text, **kwargs):
+                if "Решение по предложению" in text:
+                    self.recipients.append(user_id)
 
         bot = Bot()
         await offers.notify_pending_offers(bot, rows + [stale])

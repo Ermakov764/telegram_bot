@@ -17,14 +17,14 @@ ORDER_ATTENTION_LABEL = {
 
 
 def order_action_hint(
-    order: OrderDraft, *, manager_telegram_id: int, can_act: bool
+    st, order: OrderDraft, *, manager_telegram_id: int, can_act: bool
 ) -> str:
     if can_act and any(d.get("status") == "open" for d in order.disputes):
         return "Открыт спор заказчика — требуется решение"
     if can_act and order.status == OrderStatus.REASSIGNMENT_PENDING:
         return "Исполнитель не может выполнить — требуется переназначение"
     if order.status == OrderStatus.AWAITING_EXECUTOR and can_act:
-        eligible = any(o.get("order_id") == order.id and o.get("status") == "pending" and (settings.allow_self_assignment or o.get("executor_telegram_id") not in (order.customer_telegram_id, order.manager_telegram_id)) for o in store.executor_offers)
+        eligible = any(o.get("order_id") == order.id and o.get("status") == "pending" and (settings.allow_self_assignment or o.get("executor_telegram_id") not in (order.customer_telegram_id, order.manager_telegram_id)) for o in st.executor_offers)
         return "Ожидается ответ исполнителя" if eligible else "Нет доступных исполнителей для этого заказа"
     if order.status == OrderStatus.AWAITING_STAGE_PAYMENT and can_act:
         return "Ожидается оплата следующей части. Чек появится в разделе заявок."
@@ -39,7 +39,7 @@ def order_action_hint(
             return "Заказчик запросил правки — уточните детали и сообщите исполнителю"
         return "Ожидается работа исполнителя" if order.executor_telegram_id else "Отправить на проверку"
     if order.status == OrderStatus.DELIVERED and can_act:
-        app = store.applications.get(order.application_id)
+        app = st.applications.get(order.application_id)
         if app and app.payment_stages:
             return "Ожидается приёмка части заказчиком"
         return "Ожидается приёмка заказчика или окончание срока правок"
@@ -47,21 +47,21 @@ def order_action_hint(
         return "Совершить оплату исполнителю — откройте уведомление бота"
     if order.status == OrderStatus.QUALITY_ACCEPTED and can_act:
         return "Передать работу клиенту"
-    if can_act and store.client_messages_for_app(order.application_id):
+    if can_act and st.client_messages_for_app(order.application_id):
         return "Ответить клиенту"
-    owner = store.order_claimed_by(order.id)
+    owner = st.order_claimed_by(order.id)
     if owner and owner != manager_telegram_id:
         return f"Ведёт менеджер tg:{owner}"
     return ""
 
 
-def order_next_action(order: OrderDraft, *, can_act: bool) -> tuple[str | None, str | None]:
+def order_next_action(st, order: OrderDraft, *, can_act: bool) -> tuple[str | None, str | None]:
     """(action_code, button_label) — только ручные шаги менеджера после автоподбора."""
     if not can_act:
         return None, None
     if order.status == OrderStatus.QUALITY_ACCEPTED:
         return "deliver_accepted", "Запросить приёмку заказчика"
-    if order.executor_telegram_id and (order.status == OrderStatus.IN_PROGRESS or store.submissions_for_order(order.id)):
+    if order.executor_telegram_id and (order.status == OrderStatus.IN_PROGRESS or st.submissions_for_order(order.id)):
         return None, None
     if order.status == OrderStatus.IN_PROGRESS:
         return "submit_review", "На проверку"

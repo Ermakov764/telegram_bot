@@ -14,23 +14,23 @@ ATTENTION_LABEL = {
 }
 
 
-def action_hint(app: ApplicationDraft, *, manager_telegram_id: int, can_act: bool) -> str:
-    if store.has_open_payment_verify(app.id) and can_act:
+def action_hint(st, app: ApplicationDraft, *, manager_telegram_id: int, can_act: bool) -> str:
+    if st.has_open_payment_verify(app.id) and can_act:
         return ATTENTION_LABEL["payment"]
     if app.status == ApplicationStatus.AWAITING_PRICE and can_act:
         return ATTENTION_LABEL["price"]
     if app.status == ApplicationStatus.AWAITING_PAYMENT and can_act:
-        if store.has_open_payment_verify(app.id):
+        if st.has_open_payment_verify(app.id):
             return ATTENTION_LABEL["payment"]
         if not (app.price_rub and (app.payment_requisites or "").strip()):
             return ATTENTION_LABEL["payment_form"]
         return ATTENTION_LABEL["awaiting_payment"]
-    claimed = store.application_claimed_by(app.id)
+    claimed = st.application_claimed_by(app.id)
     if claimed is None and app.status == ApplicationStatus.AWAITING_PRICE:
         return ATTENTION_LABEL["new_pool"]
-    if can_act and store.client_messages_for_app(app.id):
+    if can_act and st.client_messages_for_app(app.id):
         return "Ответить клиенту"
-    owner = store.application_claimed_by(app.id)
+    owner = st.application_claimed_by(app.id)
     if owner and owner != manager_telegram_id:
         return f"Ведёт менеджер tg:{owner}"
     return ""

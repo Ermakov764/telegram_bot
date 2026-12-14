@@ -14,14 +14,14 @@ from bot.config import settings
 from bot.handlers import common
 from bot.keyboards import main_menu_kb, role_choice_kb
 from bot.webapp_auth import is_administration, is_manager
+from store_harness import use_memory_store
 
 
 async def main() -> None:
     with tempfile.TemporaryDirectory() as directory:
         storage.DATA_DIR = Path(directory)
         storage.DATA_FILE = Path(directory) / "store.json"
-        storage.store = storage.MemoryStore()
-        common.store = storage.store
+        use_memory_store()
         settings.crm_staff_from_db = False
         settings.crm_database_url = ""
         settings.manager_telegram_ids = "200"

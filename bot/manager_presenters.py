@@ -198,11 +198,11 @@ def _application_payment_fields(application) -> dict:
 
 
 def _application_meta_fields(
-    application, *, manager_telegram_id: int, attention_kind: str | None, can_act: bool
+    st, application, *, manager_telegram_id: int, attention_kind: str | None, can_act: bool
 ) -> dict:
     return {
         "action_hint": action_hint(
-            application, manager_telegram_id=manager_telegram_id, can_act=can_act
+            st, application, manager_telegram_id=manager_telegram_id, can_act=can_act
         ),
         "attention_kind": attention_kind,
         "attention_label": (
@@ -271,6 +271,7 @@ def application_item(
         **receipt_fields,
         **_application_payment_fields(application),
         **_application_meta_fields(
+            st,
             application,
             manager_telegram_id=manager_telegram_id,
             attention_kind=attention_kind,
@@ -457,6 +458,7 @@ def _order_executor_fields(
 
 
 def _order_meta_fields(
+    st,
     order,
     *,
     application,
@@ -474,7 +476,7 @@ def _order_meta_fields(
         if application
         else 0,
         "action_hint": order_action_hint(
-            order, manager_telegram_id=manager_telegram_id, can_act=can_act
+            st, order, manager_telegram_id=manager_telegram_id, can_act=can_act
         ),
         "attention_kind": attention_kind,
         "attention_label": (
@@ -502,7 +504,7 @@ def order_item(
     preview = _last_preview(entry, messages)
     claimed = st.order_claimed_by(order.id)
     can_act, act_tip = st.manager_may_act_on_order(order.id, manager_telegram_id)
-    next_action, next_label = order_next_action(order, can_act=can_act)
+    next_action, next_label = order_next_action(st, order, can_act=can_act)
     delivery = _order_work_delivery(st, order)
     work_delivery_label = delivery.pop("work_delivery_label")
     payout = _order_payout_payload(st, order, can_act=can_act)
@@ -529,6 +531,7 @@ def order_item(
             can_act=can_act,
         ),
         **_order_meta_fields(
+            st,
             order,
             application=application,
             manager_telegram_id=manager_telegram_id,

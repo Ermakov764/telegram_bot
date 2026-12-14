@@ -1,0 +1,54 @@
+# CRM API (with Mini App) and Telegram Service as separate containers.
+# Both share the CRM PostgreSQL; the CRM lock serializes their transactions.
+# Telegram Service must keep exactly one replica: polling allows one consumer per bot.
+x-app-env: &app-env
+  CRM_DATABASE_URL: postgresql+psycopg://crm:${CRM_POSTGRES_PASSWORD:-crm}@crm-postgres:5432/crm
+  WEBAPP_HOST: 0.0.0.0
+
+services:
+  crm-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: crm
+      POSTGRES_PASSWORD: ${CRM_POSTGRES_PASSWORD:-crm}
+      POSTGRES_DB: crm
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - crm_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crm -d crm"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  crm-api:
+    build: .
+    image: telegram-crm:local
+    command: ["python", "-m", "bot.crm_api_main"]
+    env_file: .env
+    environment:
+      <<: *app-env
+      WEBAPP_LISTEN: "1"
+    ports:
+      - "127.0.0.1:8787:8787"
+    depends_on:
+      crm-postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  telegram-service:
+    build: .
+    image: telegram-crm:local
+    command: ["python", "-m", "bot"]
+    env_file: .env
+    environment:
+      <<: *app-env
+      WEBAPP_LISTEN: "0"
+    depends_on:
+      crm-postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  crm_pg:
