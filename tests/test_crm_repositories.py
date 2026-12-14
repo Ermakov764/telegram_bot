@@ -80,3 +80,52 @@ def test_financial_journal_is_balanced_and_idempotent(database):
         postings = db.scalars(select(FinancialPosting)).all()
         assert len(postings) == 2
         assert sum(row.amount_kopecks * (1 if row.side == "debit" else -1) for row in postings) == 0
+
+
+def test_unchanged_save_has_no_sql_and_does_not_change_timestamps(database):
+    from sqlalchemy import event
+
+    with database.begin() as db:
+        CRMRepository(db).import_payload(sample())
+    statements = []
+    with database.begin() as db:
+        repo = CRMRepository(db)
+        loaded = repo.load()
+        original = db.get(crm_db.ApplicationEntity, "app").updated_at
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+        event.listen(db.bind, "before_cursor_execute", capture)
+        try:
+            assert repo.save(loaded) is False
+            assert not repo.changed
+            assert statements == []
+            loaded["roles"]["3"] = "executor"
+            assert repo.save(loaded) is True
+            assert db.get(crm_db.ApplicationEntity, "app").updated_at == original
+            assert not any(sql.startswith("UPDATE crm_applications") for sql in statements)
+        finally:
+            event.remove(db.bind, "before_cursor_execute", capture)
+
+
+def test_entity_sync_query_count_is_independent_of_row_count(database):
+    from sqlalchemy import event
+    from bot.crm_entities import _sync_entities
+    from datetime import datetime, timezone
+
+    records = [{"id": str(index), "customer_telegram_id": index, "status": "draft"} for index in range(100)]
+    with database.begin() as db:
+        _sync_entities(db, crm_db.ApplicationEntity, records, datetime.now(timezone.utc),
+                       identity_field="customer_telegram_id", identity_default=0, default_status="draft")
+    statements = []
+    with database.begin() as db:
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+        event.listen(db.bind, "before_cursor_execute", capture)
+        try:
+            _sync_entities(db, crm_db.ApplicationEntity, records, datetime.now(timezone.utc),
+                           identity_field="customer_telegram_id", identity_default=0, default_status="draft")
+            db.flush()
+            assert len(statements) == 1
+            assert statements[0].startswith("SELECT")
+        finally:
+            event.remove(db.bind, "before_cursor_execute", capture)

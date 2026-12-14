@@ -48,6 +48,8 @@ class CRMRepository:
     """Normalized applications, orders, tasks, stages, conversations and auxiliary state."""
     def __init__(self, db):
         self.db = db
+        self._saved_payload = None
+        self.changed = False
 
     def revision(self):
         return self.db.get(CRMRevision, "primary")
@@ -62,6 +64,9 @@ class CRMRepository:
         }
         payload.update({row.key: deepcopy(row.payload) for row in self.db.scalars(select(crm_db.StoreAuxRow)).all()})
         apps = {app["id"]: app for app in payload["applications"]}
+        for app in apps.values():
+            app["payment_stages"] = []
+            app["payment_schedule"] = []
         for row in self.db.scalars(select(StageRecord).order_by(StageRecord.position)).all():
             apps[row.application_id].setdefault(row.collection, []).append(deepcopy(row.body))
         for key in ("manager_inbox", "executor_messages", "customer_inbox"):
@@ -71,9 +76,15 @@ class CRMRepository:
             if row.collection == "customer_inbox":
                 target = target.setdefault(row.scope, [])
             target.append(deepcopy(row.body))
+        self._saved_payload = deepcopy(payload)
         return payload
 
     def save(self, payload):
+        # Compare the JSON representation stored by SQL, including string object keys.
+        payload = json.loads(json.dumps(payload, ensure_ascii=False))
+        if self._saved_payload == payload:
+            return False
+        original = deepcopy(payload)
         payload = deepcopy(payload)
         for collection in ("applications", "orders", "work_tasks"):
             records = payload.get(collection, [])
@@ -91,15 +102,19 @@ class CRMRepository:
             _sync_entities(self.db, model, payload.get(key, []), now,
                            identity_field=identity, identity_default=default, default_status="")
         self.db.flush()
+        auxiliary = {row.key: row for row in self.db.scalars(select(crm_db.StoreAuxRow)).all()}
         for key in AUX_KEYS:
             if key not in payload:
                 continue
-            row = self.db.get(crm_db.StoreAuxRow, key)
+            row = auxiliary.get(key)
             if row is None:
                 self.db.add(crm_db.StoreAuxRow(key=key, payload=payload[key], updated_at=now))
             elif row.payload != payload[key]:
                 row.payload, row.updated_at = payload[key], now
         self.flush_stages()
+        self._saved_payload = original
+        self.changed = True
+        return True
 
     def _save_stages(self, applications):
         wanted = {}

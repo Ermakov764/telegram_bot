@@ -75,7 +75,7 @@ def test_concurrent_operations_reload_committed_state(runtime):
             assert st.applications["app"].topic == ""
     asyncio.run(scenario())
     with factory() as db:
-        assert db.get(CRMRevision, "primary").version == 5
+        assert db.get(CRMRevision, "primary").version == 4
 
 
 def test_helper_save_preserves_single_outer_commit(runtime):

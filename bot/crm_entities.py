@@ -135,26 +135,23 @@ def load_payload() -> dict | None:
         return payload
 
 def _sync_entities(db, model, records, now, *, identity_field, identity_default, default_status):
+    existing = {row.id: row for row in db.scalars(crm_db.select(model)).all()}
     identifiers = {str(record.get("id")) for record in records if record.get("id")}
-    for identifier in db.scalars(crm_db.select(model.id)).all():
+    for identifier, row in existing.items():
         if identifier not in identifiers:
-            row = db.get(model, identifier)
-            if row:
-                db.delete(row)
+            db.delete(row)
     for record in records:
         identifier = str(record.get("id") or "")
         if not identifier:
             continue
         identity = type(identity_default)(record.get(identity_field) or identity_default)
-        values = {
-            identity_field: identity,
-            "status": str(record.get("status") or default_status),
-            "body": dict(record),
-            "updated_at": now,
-        }
-        row = db.get(model, identifier)
+        status = str(record.get("status") or default_status)
+        row = existing.get(identifier)
         if row is None:
-            db.add(model(id=identifier, **values))
-        else:
-            for field, value in values.items():
-                setattr(row, field, value)
+            db.add(model(id=identifier, **{identity_field: identity}, status=status,
+                         body=dict(record), updated_at=now))
+        elif row.body != record or getattr(row, identity_field) != identity or row.status != status:
+            setattr(row, identity_field, identity)
+            row.status = status
+            row.body = dict(record)
+            row.updated_at = now

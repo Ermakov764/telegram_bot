@@ -92,7 +92,8 @@ class PostgresStore:
 
                         synchronize(db, state)
                         repository.save(state.payload())
-                        repository.revision().version += 1
+                        if repository.changed:
+                            repository.revision().version += 1
                 finally:
                     work.active = False
                     _current.reset(token)
