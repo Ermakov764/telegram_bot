@@ -323,6 +323,9 @@ def init_crm_db() -> None:
 
         Base.metadata.create_all(engine)
         _ensure_analytics_columns(engine)
+        from bot.crm_ledger_schema import install_ledger_guards
+
+        install_ledger_guards(engine)
     except Exception:
         engine.dispose()
         raise
@@ -394,6 +397,7 @@ def pending_outbox_ids(application_id: str) -> set[str]:
             select(OutboxRow.id).where(
                 OutboxRow.application_id == application_id,
                 OutboxRow.status == "pending",
+                OutboxRow.kind != "analytics",
             )
         ).all()
         return set(rows)
@@ -463,6 +467,7 @@ def reconcile_outbox_from_pg(app) -> None:
             select(OutboxRow).where(
                 OutboxRow.application_id == app.id,
                 OutboxRow.status == "pending",
+                OutboxRow.kind != "analytics",
             )
         ).all()
         if not rows:

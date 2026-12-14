@@ -82,3 +82,26 @@ def test_postgres_import_readback_and_failure_rollback(postgres_database, monkey
         assert not import_and_verify(db, payload)["imported"]
     with factory() as db:
         assert db.get(crm_db.OwnerAnalyticsEventRow, "legacy") is not None
+
+
+def test_database_rejects_unbalanced_and_mutated_financial_journal(postgres_database):
+    from datetime import datetime, timezone
+    from sqlalchemy.exc import DBAPIError
+    from bot.crm_ledger_schema import install_ledger_guards
+    from bot.crm_repositories import FinancialLedger
+
+    _, factory = postgres_database
+    with factory() as db:
+        install_ledger_guards(db.bind)
+    with factory.begin() as db:
+        identifier = FinancialLedger(db).post(source_key="receipt:1", operation_type="customer_receipt",
+                                              debit="cash", credit="customer_funds", amount_kopecks=100,
+                                              occurred_at=datetime.now(timezone.utc).isoformat())
+    with pytest.raises(DBAPIError, match="immutable"):
+        with factory.begin() as db:
+            db.execute(text("DELETE FROM crm_financial_postings WHERE operation_id = :id"), {"id": identifier})
+    with pytest.raises(DBAPIError, match="balanced"):
+        with factory.begin() as db:
+            db.execute(text("INSERT INTO crm_financial_operations "
+                            "(id, source_key, operation_type, occurred_at, body) "
+                            "VALUES ('unbalanced', 'bad', 'receipt', 'unknown', '{}')"))

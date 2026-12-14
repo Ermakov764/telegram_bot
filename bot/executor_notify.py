@@ -218,7 +218,12 @@ async def notification_retry_loop(bot: Bot) -> None:
         try:
             from bot.crm_unit_of_work import transaction
 
-            async with transaction():
+            async with transaction() as work:
+                from bot.analytics_delivery import deliver_pending
+
+                deliver_pending()
+                if work is not None:
+                    work.deliver_notifications = True
                 await retry_stage_notifications(bot)
                 from bot.manager_stage_specs import notify_stage_specs
                 await notify_stage_specs(bot)

@@ -60,6 +60,15 @@ def import_and_verify(db, payload):
                 actual, original = normalize(actual), normalize(original)
             if actual != original:
                 raise RuntimeError(f"CRM migration verification failed for {key}")
+        from bot.storage import CRMState
+        from bot.crm_financial_registry import synchronize
+
+        state = CRMState()
+        state._load_core(payload)
+        state._load_admin(payload)
+        state._load_executor_owner(payload)
+        state._load_audit(payload)
+        synchronize(db, state)
         from bot.owner_events import persist_event
         from bot.crm_transactions import bind_session
 

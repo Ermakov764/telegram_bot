@@ -114,3 +114,30 @@ def test_http_replay_commits_and_rolls_back_with_business_state(runtime):
                 load_response("request", "changed", fallback)
         assert fallback == {}
     asyncio.run(scenario())
+
+
+def test_analytics_outbox_survives_failed_delivery_and_replays(runtime, monkeypatch):
+    from bot import owner_events
+    from bot.analytics_delivery import deliver_pending
+
+    st, factory = runtime
+
+    async def scenario():
+        async with st.transaction():
+            event = owner_events.record_domain_event(st, event_name="application_submitted", request_key="app")
+        with factory() as db:
+            assert db.get(crm_db.OutboxRow, "analytics:" + event["event_id"]).status == "pending"
+        original = owner_events.persist_event
+        with monkeypatch.context() as patch:
+            patch.setattr(owner_events, "persist_event", lambda row: (_ for _ in ()).throw(RuntimeError("projection unavailable")))
+            with pytest.raises(RuntimeError, match="projection unavailable"):
+                async with st.transaction():
+                    deliver_pending()
+        monkeypatch.setattr(owner_events, "persist_event", original)
+        async with st.transaction():
+            assert deliver_pending() == 1
+            assert deliver_pending() == 0
+        with factory() as db:
+            assert db.get(crm_db.OutboxRow, "analytics:" + event["event_id"]).status == "completed"
+            assert len(db.scalars(select(crm_db.OwnerAnalyticsEventRow)).all()) == 1
+    asyncio.run(scenario())

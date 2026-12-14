@@ -68,3 +68,11 @@ class ApiReplayRow(Base):
     fingerprint: Mapped[str] = mapped_column(String(64))
     response: Mapped[dict] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FinancialSource(Base):
+    __tablename__ = "crm_financial_sources"
+
+    id: Mapped[str] = mapped_column(String(160), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    body: Mapped[dict] = mapped_column(JSON)

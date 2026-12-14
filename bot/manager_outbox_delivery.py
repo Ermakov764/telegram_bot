@@ -50,6 +50,11 @@ async def _send_event(st, app, event: OutboxEvent, bot) -> None:
 
 
 async def flush_outbox(st, app, bot=None) -> None:
+    from bot.crm_transactions import current_session
+    from bot.crm_unit_of_work import current_working_set
+
+    if current_session() is not None and not current_working_set().deliver_notifications:
+        return
     async with _outbox_locks.setdefault(app.id, asyncio.Lock()):
         for event in app.manager_panel.get("outbox", []):
             if not event.get("pending"):

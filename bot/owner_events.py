@@ -244,13 +244,18 @@ def events_for_period(st, start, end) -> list[dict[str, Any]]:
     ]
     from bot import storage as storage_module
 
-    if st is not getattr(storage_module, "store", None) or not _db_ready():
+    from bot.crm_transactions import current_session
+
+    if (st is not getattr(storage_module, "store", None) and current_session() is None) or not _db_ready():
         return _merge_events(memory)
     return _merge_events(memory, load_events_for_period(start, end))
 
 
 def _append_event(st, row: dict[str, Any]) -> None:
     persisted = persist_event(row)
+    from bot.analytics_delivery import enqueue_event
+
+    enqueue_event(row)
     st.owner_events.append(row)
     if persisted and len(st.owner_events) > 20000:
         del st.owner_events[: len(st.owner_events) - 20000]

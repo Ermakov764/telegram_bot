@@ -936,6 +936,12 @@ class CRMState:
         for t in tasks:
             if t.claimed_by and t.claimed_by != manager_telegram_id:
                 return False, "TASK_ALREADY_CLAIMED"
+        from bot.audit import record_audit
+
+        if not any(row.get("action") == "application.accepted" and row.get("entity_id") == application_id
+                   for row in self.audit_log):
+            record_audit(self, action="application.accepted", entity_type="application", entity_id=application_id,
+                         actor_id=manager_telegram_id, actor_role="manager")
         now = utc_now_iso()
         for t in tasks:
             t.status = "claimed"
@@ -1318,7 +1324,7 @@ class CRMState:
             request_key=app.id,
             order_id=order.id if order else None,
             stage_id=str(app.current_stage),
-            occurred_at=app.first_paid_at,
+            occurred_at=stage.get("paid_at") or utc_now_iso(),
             amount_kopecks=int(
                 round(
                     float(
@@ -3379,15 +3385,8 @@ class MemoryStore(CRMState):
         os.replace(tmp, DATA_FILE)
 
 
-def _runtime_store():
-    from bot.config import settings
-    from bot.crm_unit_of_work import PostgresStore
+# Runtime CRM is PostgreSQL-only. MemoryStore is constructed explicitly by
+# offline fixtures; no environment flag silently selects JSON persistence.
+from bot.crm_unit_of_work import PostgresStore
 
-    if settings.crm_database_url.strip():
-        return PostgresStore()
-    if settings.webapp_production:
-        raise RuntimeError("CRM_DATABASE_URL and an imported PostgreSQL CRM are required")
-    return MemoryStore()
-
-
-store = _runtime_store()
+store = PostgresStore()

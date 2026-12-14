@@ -89,11 +89,12 @@ def period(
     date_from: str | None,
     date_to: str | None,
     timezone_name: str | None = None,
+    *, data_store=None,
 ) -> tuple[datetime, datetime, str]:
     """Calendar period [from, to_exclusive) in the owner's timezone."""
     from bot import storage
 
-    settings = settings_document(storage.store)
+    settings = settings_document(data_store if data_store is not None else storage.store)
     tz_name = (timezone_name or settings["timezone"] or "Europe/Moscow").strip()
     try:
         zone = ZoneInfo(tz_name)

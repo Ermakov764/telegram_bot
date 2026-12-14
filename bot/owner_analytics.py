@@ -50,13 +50,9 @@ def _stage_amount_kopecks(stage: dict[str, Any]) -> int:
 
 
 def _paid_kopecks(app) -> int:
-    # Staged orders are paid strictly by stage. A missing paid_at on every stage
-    # is not an implicit full prepayment, even if the application is in progress.
-    if app.payment_stages:
-        return sum(_stage_amount_kopecks(stage) for stage in _paid_stages(app))
-    if app.first_paid_at or app.status in {ApplicationStatus.IN_PROGRESS, ApplicationStatus.CLOSED}:
-        return int(round(float(app.price_rub or 0) * 100))
-    return 0
+    from bot.payment_facts import receipt_facts
+
+    return sum(row["amount_kopecks"] for row in receipt_facts(app))
 
 
 def _first_paid_at(st, app) -> str | None:
@@ -138,31 +134,13 @@ def _receipt_rows(st) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for app in st.applications.values():
         order = _order(st, app)
-        stages = _paid_stages(app)
-        if stages:
-            for index, stage in enumerate(app.payment_stages or []):
-                if not stage.get("paid_at"):
-                    continue
-                rows.append({
-                    "id": f"receipt:{app.id}:{index}", "type": "customer_receipt",
-                    "state": "confirmed", "amount_kopecks": _stage_amount_kopecks(stage),
-                    "actual_at": stage.get("paid_at"), "recorded_at": stage.get("paid_at"),
-                    "actor_id": _manager_of(app), "app_id": app.id,
-                    "order_id": order.id if order else None, "stage": index,
-                    "reference": f"{app.id}:{index}", "title": app.topic or app.work_type_name,
-                    "quality": "complete",
-                })
-        elif not app.payment_stages and (paid := _paid_kopecks(app)):
-            rows.append({
-                "id": f"receipt:{app.id}:0", "type": "customer_receipt",
-                "state": "confirmed", "amount_kopecks": paid,
-                "actual_at": _first_paid_at(st, app),
-                "recorded_at": app.first_paid_at or _first_paid_at(st, app),
-                "actor_id": _manager_of(app), "app_id": app.id,
-                "order_id": order.id if order else None, "stage": 0,
-                "reference": f"{app.id}:0", "title": app.topic or app.work_type_name,
-                "quality": "complete" if app.first_paid_at else "partial",
-            })
+        from bot.payment_facts import receipt_facts
+
+        for receipt in receipt_facts(app):
+            receipt["order_id"] = order.id if order else None
+            if not receipt["actual_at"]:
+                receipt["actual_at"] = _first_paid_at(st, app)
+            rows.append(receipt)
         if order and order.refund and order.refund.get("status") == "paid":
             rows.append({
                 "id": f"refund:{order.id}", "type": "customer_refund",
@@ -543,55 +521,10 @@ def category_analytics(st, *, date_from=None, date_to=None, timezone_name=None) 
     }
 
 
-def team_analytics(st, *, date_from=None, date_to=None, timezone_name=None) -> dict:
-    start, end, tz = owner_period(date_from, date_to, timezone_name)
-    from bot.owner_model import manager_rows
+def team_analytics(st, **params) -> dict:
+    from bot.owner_team_analytics import team_analytics as build_team_analytics
 
-    rows = []
-    known = {row["id"] for row in manager_rows(st)}
-    for app in st.applications.values():
-        owner_id = _manager_of(app)
-        if owner_id:
-            known.add(owner_id)
-    for manager_id in sorted(known):
-        owned = [app for app in st.applications.values() if _manager_of(app) == manager_id]
-        in_period_apps = [app for app in owned if in_period(app.created_at, start, end)]
-        paid_apps = [app for app in in_period_apps if _first_paid_at(st, app)]
-        completed = [app for app in paid_apps if _completed(st, app)]
-        receipts = sum(_paid_kopecks(app) for app in paid_apps)
-        refunds = sum(
-            int(round(float((_order(st, app).refund or {}).get("amount_rub") or 0) * 100))
-            for app in paid_apps
-            if _order(st, app) and _order(st, app).refund and _order(st, app).refund.get("status") == "paid"
-        )
-        transfers_in = sum(
-            len([row for row in app.manager_panel.get("transfers", []) if row.get("to") == manager_id])
-            for app in st.applications.values()
-        )
-        transfers_out = sum(
-            len([row for row in app.manager_panel.get("transfers", []) if row.get("from") == manager_id])
-            for app in st.applications.values()
-        )
-        rows.append({
-            "id": manager_id, "name": f"Менеджер {manager_id}",
-            "applications": len(in_period_apps), "paid_orders": len(paid_apps),
-            "completed": len(completed), "receipts_rub": money_rub(receipts),
-            "refunds_rub": money_rub(refunds), "conversion": percent(len(paid_apps), len(in_period_apps)),
-            "active_now": len([app for app in owned if app.status not in TERMINAL_STATUSES]),
-            "open_tasks": sum(1 for task in st.work_tasks.values() if task.claimed_by == manager_id and task.status in {"queued", "claimed"}),
-            "transfers_in": transfers_in, "transfers_out": transfers_out,
-            "issue_count": len((st.manager_workspace.get(str(manager_id)) or {}).get("issues") or []),
-        })
-    return {
-        "period": {"from": start.isoformat(), "to_exclusive": end.isoformat(), "timezone": tz},
-        "rows": rows,
-        "metrics": [
-            metric("team_size", "Менеджеров с работой", len(rows)),
-            metric("team_paid_orders", "Оплаченных заказов команды", sum(row["paid_orders"] for row in rows)),
-            metric("team_receipts", "Поступления команды", round(sum(row["receipts_rub"] for row in rows), 2), unit="rub"),
-        ],
-        "quality": {"complete": False, "note": "Атрибуция заявки — текущий ответственный; история переводов показана отдельно."},
-    }
+    return build_team_analytics(st, **params)
 
 
 def _is_test_row(row: dict[str, Any]) -> bool:

@@ -23,6 +23,7 @@ class WorkingSet:
     state: object
     repository: CRMRepository
     rollback_only: bool = False
+    deliver_notifications: bool = False
     active: bool = True
 
 
@@ -85,6 +86,9 @@ class PostgresStore:
                     if work.rollback_only:
                         db.rollback()
                     else:
+                        from bot.crm_financial_registry import synchronize
+
+                        synchronize(db, state)
                         repository.save(state.payload())
                         repository.revision().version += 1
                 finally:
