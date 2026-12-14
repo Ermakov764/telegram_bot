@@ -276,3 +276,34 @@ def test_background_task_opens_new_session_after_parent_commit(runtime):
         async with st.transaction():
             assert st.get_role(8) == "executor"
     asyncio.run(scenario())
+
+
+def test_offer_entrypoint_queues_atomically_and_reconciles_delivery(runtime, monkeypatch):
+    from bot import executor_offers, webapp_auth
+    from bot.domain_models import OrderDraft
+    from bot.notification_queue import NotificationJob, claim_one, finish
+
+    st, factory = runtime
+    monkeypatch.setattr(executor_offers, "store", st)
+    monkeypatch.setattr(webapp_auth, "is_executor", lambda uid: False)
+
+    class OfflineBot:
+        async def send_message(self, *args, **kwargs):
+            raise AssertionError("Network call inside producer transaction")
+
+    async def scenario():
+        async with st.transaction():
+            st.orders["order"] = OrderDraft(id="order", application_id="app", customer_telegram_id=1)
+            st.executor_offers.append({"id": "offer", "order_id": "order",
+                                       "executor_telegram_id": 7, "status": "pending"})
+            await executor_offers.notify_pending_offers(OfflineBot(), st.executor_offers)
+            await executor_offers.notify_pending_offers(OfflineBot(), st.executor_offers)
+        claim = claim_one()
+        assert claim[0] == "executor-offer:offer"
+        assert finish(claim[0], claim[1], message_id=42)
+        async with st.transaction():
+            await executor_offers.notify_pending_offers(OfflineBot(), st.executor_offers)
+            assert st.executor_offers[0]["notified_at"]
+        with factory() as db:
+            assert len(db.scalars(select(NotificationJob)).all()) == 1
+    asyncio.run(scenario())

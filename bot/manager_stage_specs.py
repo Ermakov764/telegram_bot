@@ -93,7 +93,9 @@ async def notify_stage_specs(bot, st=store):
                 ])
                 text = f"Заявка {app.id[:8]} · этап {index + 1} · ТЗ v{offer['version']}\n{escape_html(stage['description'])}\nВознаграждение {stage.get('executor_fee_kopecks', 0) / 100:g} ₽\nСрок {escape_html(stage.get('executor_deadline', 'уточните у менеджера'))}\nРабота начинается после подтверждения оплаты этапа."
                 try:
-                    await bot.send_message(offer["executor_id"], text, reply_markup=keyboard)
+                    from bot.notification_queue import send_or_enqueue
+
+                    await send_or_enqueue(bot, f"stage-spec:{app.id}:{index}:{offer['version']}:{offer['executor_id']}", offer["executor_id"], text, reply_markup=keyboard)
                 except Exception:
                     log.exception("Stage specification notification pending")
                     continue

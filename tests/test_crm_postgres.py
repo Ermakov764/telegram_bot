@@ -140,3 +140,62 @@ def test_read_only_transactions_preserve_postgres_rows(postgres_database, monkey
                 assert store.get_role(7) == "customer"
     asyncio.run(scenario())
     assert versions() == before
+
+
+def test_notification_claim_skips_locked_job(postgres_database, monkeypatch):
+    from sqlalchemy import select
+    from bot.notification_queue import NotificationJob, claim_one, enqueue, finish
+
+    _, factory = postgres_database
+    monkeypatch.setattr(crm_db, "_Session", factory)
+    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    with factory.begin() as db:
+        enqueue(db, "first", chat_id=1, text="First")
+        enqueue(db, "second", chat_id=2, text="Second")
+    with factory.begin() as locked:
+        locked.scalar(select(NotificationJob).where(NotificationJob.id == "first").with_for_update())
+        claim = claim_one()
+        assert claim[0] == "second"
+        assert finish(claim[0], claim[1], message_id=8)
+    assert claim_one()[0] == "first"
+
+
+def test_slow_telegram_does_not_block_crm_write(postgres_database, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from bot.notification_queue import deliver_notifications, enqueue
+    from bot.crm_unit_of_work import PostgresStore
+
+    _, factory = postgres_database
+    monkeypatch.setattr(crm_db, "_Session", factory)
+    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
+    with factory.begin() as db:
+        CRMRepository(db).import_payload(CRMState().payload())
+        enqueue(db, "slow", chat_id=1, text="Ready")
+
+    async def scenario():
+        sending = asyncio.Event()
+        release = asyncio.Event()
+
+        class Bot:
+            async def send_message(self, **payload):
+                sending.set()
+                await release.wait()
+                return SimpleNamespace(message_id=7)
+
+        async def change_crm():
+            store = PostgresStore()
+            async with store.transaction():
+                store.set_role(7, "manager")
+
+        delivery = asyncio.create_task(deliver_notifications(Bot()))
+        try:
+            await asyncio.wait_for(sending.wait(), timeout=2)
+            await asyncio.wait_for(change_crm(), timeout=2)
+            with factory() as db:
+                assert CRMRepository(db).load()["roles"]["7"] == "manager"
+        finally:
+            release.set()
+            await delivery
+    asyncio.run(scenario())

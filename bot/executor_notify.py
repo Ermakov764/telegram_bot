@@ -6,6 +6,7 @@ from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from bot.formatting import escape_html
 from bot.menu_kb import main_menu_for_user
+from bot.notification_queue import send_or_enqueue
 from bot.storage import store
 from bot.webapp_auth import is_executor
 
@@ -18,7 +19,9 @@ async def refresh_executor_menu(bot: Bot, executor_id: int) -> None:
     if not is_executor(executor_id) or executor_id in active_executor_sessions:
         return
     try:
-        await bot.send_message(executor_id, "Меню исполнителя", reply_markup=main_menu_for_user(executor_id))
+        from uuid import uuid4
+
+        await send_or_enqueue(bot, "executor-menu:" + uuid4().hex, executor_id, "Меню исполнителя", reply_markup=main_menu_for_user(executor_id))
     except Exception:
         log.exception("Executor menu refresh failed")
 
@@ -84,7 +87,7 @@ async def retry_manager_notifications(bot: Bot, *, data_store=None) -> None:
             if not order_id:
                 continue
             try:
-                await bot.send_message(manager_id, f"💬 Новое сообщение исполнителя по заказу <code>{escape_html(order_id[:8])}</code>. Откройте чат исполнителя в панели.")
+                await send_or_enqueue(bot, "manager-chat:" + str(manager_id) + ":" + str(rows[-1].get("msg_id") or rows[-1].get("id") or order_id), manager_id, f"💬 Новое сообщение исполнителя по заказу <code>{escape_html(order_id[:8])}</code>. Откройте чат исполнителя в панели.")
             except Exception:
                 log.warning("Manager notification failed for order %s", order_id, exc_info=True)
                 continue
@@ -125,7 +128,7 @@ async def _retry_work_notifications_locked(bot: Bot, *, data_store=None) -> None
             text = f"📋 Заказ <code>{escape_html(order.id[:8])}</code>: версия {row.get('version')} {label}." + (f"\n\n{comment}" if comment else "")
             kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📂 Открыть заказ", callback_data=f"exec:order:{order.id}")]])
             try:
-                await bot.send_message(row["executor_id"], text, reply_markup=kb)
+                await send_or_enqueue(bot, f"review:{order.id}:{row.get('version')}:{row.get('status')}:{row.get('reviewed_at')}", row["executor_id"], text, reply_markup=kb)
                 reviews = row.get("file_reviews") or {}
                 notes = []
                 for idx, review in reviews.items():
@@ -142,7 +145,7 @@ async def _retry_work_notifications_locked(bot: Bot, *, data_store=None) -> None
                     chunk = "📝 <b>Замечания по файлам</b>\n\n" + "\n".join(notes)
                     while chunk:
                         part, chunk = chunk[:4000], chunk[4000:]
-                        await bot.send_message(row["executor_id"], part)
+                        await send_or_enqueue(bot, f"review-notes:{order.id}:{row.get('version')}:{len(chunk)}", row["executor_id"], part)
                 row["executor_review_notice_pending"] = False
                 st.save()
                 if st is store:
@@ -158,7 +161,7 @@ async def _send_submission_manager_notice(bot, st, order, row, settings, WebAppI
     url = (settings.webapp_public_url or "").strip()
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📱 Открыть панель", web_app=WebAppInfo(url=url))]]) if url.startswith("https://") else None
     try:
-        await bot.send_message(order.manager_telegram_id, text, reply_markup=kb)
+        await send_or_enqueue(bot, f"submission:{order.id}:{row.get('version')}", order.manager_telegram_id, text, reply_markup=kb)
         row["manager_notice_pending"] = False
         st.save()
     except Exception:
@@ -185,7 +188,7 @@ async def retry_revision_notifications(bot: Bot, *, data_store=None) -> None:
                         continue
                     keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📂 Открыть заказ", callback_data=f"exec:order:{order.id}")]]) if key == "executor_pending" else None
                     try:
-                        await bot.send_message(uid, text, reply_markup=keyboard)
+                        await send_or_enqueue(bot, f"revision:{order.id}:{event.get('id') or event.get('created_at')}:{key}", uid, text, reply_markup=keyboard)
                         event[key] = False
                         st.save()
                     except Exception:
@@ -205,14 +208,14 @@ async def retry_stage_notifications(bot: Bot, *, data_store=None) -> None:
                 f"из {len(app.payment_stages)} по заказу <code>{escape_html(order.id[:8])}</code>.\n\n"
                 f"{escape_html(stage['description'])}")
         try:
-            await bot.send_message(order.executor_telegram_id, text)
+            await send_or_enqueue(bot, f"stage-start:{app.id}:{app.current_stage}:{order.assignment_version}", order.executor_telegram_id, text)
             stage["executor_notice_pending"] = False
             st.save()
         except Exception:
             log.exception("Stage notification failed for order %s", order.id[:8])
 
 
-async def notification_retry_loop(bot: Bot) -> None:
+async def _notification_producer_loop(bot: Bot) -> None:
     import asyncio
     while True:
         try:
@@ -244,3 +247,16 @@ async def notification_retry_loop(bot: Bot) -> None:
         except Exception:
             log.exception("Notification retry loop failed")
         await asyncio.sleep(60)
+
+
+async def notification_retry_loop(bot: Bot) -> None:
+    import asyncio
+    from bot.crm_unit_of_work import PostgresStore
+    from bot.notification_queue import notification_delivery_loop
+
+    if not isinstance(store, PostgresStore):
+        await _notification_producer_loop(bot)
+        return
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(_notification_producer_loop(bot))
+        tasks.create_task(notification_delivery_loop(bot))

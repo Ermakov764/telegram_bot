@@ -1,7 +1,7 @@
 """Persistent CRM revisions, stage records, conversations and financial journal."""
 from datetime import datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Integer, JSON, String
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from bot.crm_db import Base
@@ -76,3 +76,18 @@ class FinancialSource(Base):
     id: Mapped[str] = mapped_column(String(160), primary_key=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
     body: Mapped[dict] = mapped_column(JSON)
+
+
+class NotificationJob(Base):
+    __tablename__ = "crm_notification_jobs"
+    __table_args__ = (Index("ix_notification_jobs_due", "status", "available_at"),)
+
+    id: Mapped[str] = mapped_column(String(160), primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    lease_token: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(1000), nullable=True)

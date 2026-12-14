@@ -1,4 +1,4 @@
-"""Офферы исполнителю (MVP, store.json)."""
+"""Предложения исполнителям и постановка уведомлений в очередь."""
 
 from __future__ import annotations
 
@@ -129,11 +129,56 @@ _offer_notify_lock = None
 
 
 async def notify_pending_offers(bot: Bot, offers: list[dict]) -> None:
+    from bot.crm_transactions import current_session
+
+    if current_session() is not None:
+        queue_pending_offers(offers)
+        return
     global _offer_notify_lock
     if _offer_notify_lock is None:
         _offer_notify_lock = asyncio.Lock()
     async with _offer_notify_lock:
         await _notify_pending_offers_locked(bot, offers)
+
+
+def queue_pending_offers(offers):
+    from bot.crm_transactions import current_session
+    from bot.notification_queue import NotificationJob, cancel_pending, enqueue
+    from bot.menu_kb import main_menu_for_user
+
+    db = current_session()
+    inactive_ids = ["executor-offer:" + row["id"] for row in store.executor_offers
+                    if row.get("status") != "pending"
+                    or not store.orders.get(row.get("order_id"))
+                    or store.orders[row["order_id"]].status != "awaiting_executor"]
+    cancel_pending(db, inactive_ids + [identifier + ":menu" for identifier in inactive_ids])
+    for offer in offers:
+        identifier = "executor-offer:" + offer["id"]
+        job = db.get(NotificationJob, identifier)
+        if job is not None:
+            if job.status == "delivered" and not offer.get("notified_at"):
+                offer["notified_at"] = job.delivered_at.isoformat()
+            continue
+        order = store.orders.get(offer.get("order_id"))
+        if not order or order.status != "awaiting_executor" or offer.get("status") != "pending":
+            continue
+        eid = int(offer["executor_telegram_id"])
+        if (eid in store.executor_paused or eid in order.previous_executor_ids
+                or not store.executor_has_capacity(eid)
+                or (not settings.allow_self_assignment and eid in {order.customer_telegram_id, order.manager_telegram_id})
+                or store.get_role(eid) not in {None, "executor"}):
+            continue
+        app = store.applications.get(order.application_id)
+        enqueue(db, identifier, chat_id=eid,
+                text=offer_format(order, app, offer) + "\n\n👇 Решение по предложению:",
+                reply_markup=offer_keyboard(offer["id"]))
+        from bot.executor_notify import active_executor_sessions
+        from bot.webapp_auth import is_executor
+
+        if is_executor(eid) and eid not in active_executor_sessions:
+            enqueue(db, identifier + ":menu", chat_id=eid, text="Меню исполнителя",
+                    reply_markup=main_menu_for_user(eid))
+    store.save()
 
 
 async def _notify_pending_offers_locked(bot: Bot, offers: list[dict]) -> None:
