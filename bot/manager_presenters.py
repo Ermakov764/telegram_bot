@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from bot.application_status import application_status_key, application_status_label
+from bot.domain_statuses import ApplicationStatus, OrderStatus, TERMINAL_STATUSES
 from bot.formatting import order_status_label, status_label
 from bot.payment_receipt_util import receipt_file_entries, receipt_summary_name
 from bot.payment_schedule import schedule_summary
@@ -20,101 +21,46 @@ from bot.webapp_order_inbox import (
     order_next_action,
 )
 
-TERMINAL_STATUSES = frozenset({"closed", "cancelled"})
-
-
-def application_item(
-    st,
-    application,
-    *,
-    manager_telegram_id: int,
-    attention_kind: str | None = None,
-    queue_by_app: dict[str, dict] | None = None,
-) -> dict[str, Any]:
-    """Build a manager application card without HTTP or Telegram concerns."""
+def _application_entry(
+    st, application_id: str, queue_by_app: dict[str, dict] | None
+) -> dict:
     if queue_by_app is not None:
-        entry = queue_by_app.get(application.id) or {}
-    else:
-        entry = st.application_queue_entry(application.id) or {}
-    messages = st.client_messages_for_app(application.id)
-    last_client_at = (messages[-1].get("at") or "") if messages else ""
+        return queue_by_app.get(application_id) or {}
+    return st.application_queue_entry(application_id) or {}
+
+
+def _last_preview(entry: dict, messages: list[dict]) -> str:
     preview = (entry.get("preview") or "").strip()
     if not preview and messages:
         preview = messages[-1]["text"][:80]
-    claimed = st.application_claimed_by(application.id)
-    can_act, act_tip = st.manager_may_act_on_application(
-        application.id, manager_telegram_id
-    )
-    open_tasks = st.open_tasks_for_entity(application.id)
-    receipt = (
-        application.payment_receipt
-        if isinstance(application.payment_receipt, dict)
-        else None
-    )
-    order = st.order_for_application(application.id)
-    order_allowed = bool(
-        order and st.manager_may_act_on_order(order.id, manager_telegram_id)[0]
-    )
-    receipt_entries = receipt_file_entries(receipt) if receipt else []
+    return preview
+
+
+def _application_payment_flags(st, application) -> dict[str, bool]:
+    open_verify = st.has_open_payment_verify(application.id)
+    awaiting_payment = application.status == ApplicationStatus.AWAITING_PAYMENT
+    has_requisites = bool((application.payment_requisites or "").strip())
     return {
-        "entity": "application",
-        "id": application.id,
-        "application_id": application.id,
-        "order_id": order.id if order_allowed else None,
-        "executor_telegram_id": order.executor_telegram_id if order_allowed else None,
-        "id_short": application.id[:8],
-        "display_id": application.customer_number or application.id[:8],
-        "customer_number": application.customer_number,
-        "order_number": getattr(order, "number", "") if order else "",
-        "work_type": application.work_type_name,
-        "work_type_code": application.work_type_code,
-        "topic": application.topic,
-        "description": (application.description or "")[:300],
-        "status": application.status,
-        "status_key": application_status_key(application),
-        "status_label": application_status_label(application),
-        "needs_awaiting_transfer": (
-            application.status == "awaiting_payment"
-            and not st.has_open_payment_verify(application.id)
-            and bool(application.price_rub)
-            and bool((application.payment_requisites or "").strip())
-        ),
-        "needs_payment_setup": application.status == "awaiting_price"
+        "needs_awaiting_transfer": awaiting_payment
+        and not open_verify
+        and bool(application.price_rub)
+        and has_requisites,
+        "needs_payment_setup": application.status == ApplicationStatus.AWAITING_PRICE
         or (
-            application.status == "awaiting_payment"
-            and not st.has_open_payment_verify(application.id)
-            and (
-                not application.price_rub
-                or not (application.payment_requisites or "").strip()
-            )
+            awaiting_payment
+            and not open_verify
+            and (not application.price_rub or not has_requisites)
         ),
-        "customer_label": (
-            f"Заказчик {application.customer_number or '#' + application.id[:8]}"
-        ),
-        "parts_count": application.parts_count,
-        "discipline": application.discipline,
-        "customer_deadline_at": application.customer_deadline_at,
-        "work_details": application.work_details,
-        "client_message_count": len(messages),
-        "last_preview": preview or "—",
-        "queue_badges": list(entry.get("badges") or []),
-        "needs_price": application.status == "awaiting_price",
-        "needs_payment_form": (
-            application.status == "awaiting_payment"
-            and not st.has_open_payment_verify(application.id)
-            and not application.payment_stages
-        ),
-        "needs_payment_verify": st.has_open_payment_verify(application.id),
-        "claimed_by": claimed,
-        "claimed_by_me": claimed == manager_telegram_id,
-        "claimed_by_other": claimed is not None
-        and claimed != manager_telegram_id,
-        "is_unclaimed": claimed is None,
-        "can_claim": claimed is None and bool(open_tasks),
-        "can_act": can_act,
-        "act_tip": act_tip,
-        "created_at": application.created_at or "",
-        "customer_telegram_id": application.customer_telegram_id,
+        "needs_price": application.status == ApplicationStatus.AWAITING_PRICE,
+        "needs_payment_form": awaiting_payment
+        and not open_verify
+        and not application.payment_stages,
+        "needs_payment_verify": open_verify,
+    }
+
+
+def _application_receipt_fields(application, receipt, receipt_entries: list[dict]) -> dict:
+    return {
         "payment_receipt_name": receipt_summary_name(receipt),
         "payment_receipt_version": application.payment_receipt_version,
         "payment_receipt_primary_name": (
@@ -135,6 +81,104 @@ def application_item(
             }
             for row in receipt_entries
         ],
+    }
+
+
+def _application_action_flags(st, application, *, can_act: bool, act_tip: str) -> dict:
+    may_refuse = application.status in st._MANAGER_MAY_REFUSE_STATUSES
+    may_complete = application.status in st._MANAGER_MAY_COMPLETE_STATUSES
+    return {
+        "can_refuse": can_act
+        and may_refuse
+        and application.status not in TERMINAL_STATUSES,
+        "can_complete": can_act
+        and may_complete
+        and application.status not in TERMINAL_STATUSES,
+        "refuse_tip": (
+            "Отказ — пока заявка ждёт цену или оплату (до начала работы)."
+            if not may_refuse
+            else (act_tip or "")
+        ),
+        "complete_tip": (
+            "Завершить можно только после подтверждения оплаты (в работе)."
+            if not may_complete
+            else (act_tip or "")
+        ),
+    }
+
+
+__all__ = [
+    "TERMINAL_STATUSES",
+    "application_item",
+    "application_item_from_queue",
+    "is_system_event_message",
+    "message_item",
+    "order_item",
+]
+
+
+def _application_identity_fields(application, order, order_allowed: bool) -> dict:
+    return {
+        "entity": "application",
+        "id": application.id,
+        "application_id": application.id,
+        "order_id": order.id if order_allowed else None,
+        "executor_telegram_id": order.executor_telegram_id if order_allowed else None,
+        "id_short": application.id[:8],
+        "display_id": application.customer_number or application.id[:8],
+        "customer_number": application.customer_number,
+        "order_number": getattr(order, "number", "") if order else "",
+        "work_type": application.work_type_name,
+        "work_type_code": application.work_type_code,
+        "topic": application.topic,
+        "description": (application.description or "")[:300],
+        "status": application.status,
+        "status_key": application_status_key(application),
+        "status_label": application_status_label(application),
+    }
+
+
+def _application_work_fields(application, messages: list[dict], entry: dict, preview: str) -> dict:
+    last_client_at = (messages[-1].get("at") or "") if messages else ""
+    return {
+        "customer_label": (
+            f"Заказчик {application.customer_number or '#' + application.id[:8]}"
+        ),
+        "parts_count": application.parts_count,
+        "discipline": application.discipline,
+        "customer_deadline_at": application.customer_deadline_at,
+        "work_details": application.work_details,
+        "client_message_count": len(messages),
+        "last_preview": preview or "—",
+        "queue_badges": list(entry.get("badges") or []),
+        "last_client_at": last_client_at,
+    }
+
+
+def _application_access_fields(
+    application,
+    *,
+    claimed,
+    manager_telegram_id: int,
+    open_tasks,
+    can_act: bool,
+    act_tip: str,
+) -> dict:
+    return {
+        "claimed_by": claimed,
+        "claimed_by_me": claimed == manager_telegram_id,
+        "claimed_by_other": claimed is not None and claimed != manager_telegram_id,
+        "is_unclaimed": claimed is None,
+        "can_claim": claimed is None and bool(open_tasks),
+        "can_act": can_act,
+        "act_tip": act_tip,
+        "created_at": application.created_at or "",
+        "customer_telegram_id": application.customer_telegram_id,
+    }
+
+
+def _application_payment_fields(application) -> dict:
+    return {
         "price_rub": application.amount_due(),
         "amount_due": application.amount_due(),
         "total_price_rub": application.price_rub,
@@ -150,29 +194,19 @@ def application_item(
         "current_stage": application.current_stage,
         "payment_requisites": (application.payment_requisites or "").strip() or None,
         "attachments_count": len(application.draft_attachments or []),
-        "last_client_at": last_client_at,
+    }
+
+
+def _application_meta_fields(
+    application, *, manager_telegram_id: int, attention_kind: str | None, can_act: bool
+) -> dict:
+    return {
         "action_hint": action_hint(
             application, manager_telegram_id=manager_telegram_id, can_act=can_act
         ),
         "attention_kind": attention_kind,
         "attention_label": (
             ATTENTION_LABEL.get(attention_kind or "", "") if attention_kind else ""
-        ),
-        "can_refuse": can_act
-        and application.status in st._MANAGER_MAY_REFUSE_STATUSES
-        and application.status not in TERMINAL_STATUSES,
-        "can_complete": can_act
-        and application.status in st._MANAGER_MAY_COMPLETE_STATUSES
-        and application.status not in TERMINAL_STATUSES,
-        "refuse_tip": (
-            "Отказ — пока заявка ждёт цену или оплату (до начала работы)."
-            if application.status not in st._MANAGER_MAY_REFUSE_STATUSES
-            else (act_tip or "")
-        ),
-        "complete_tip": (
-            "Завершить можно только после подтверждения оплаты (в работе)."
-            if application.status not in st._MANAGER_MAY_COMPLETE_STATUSES
-            else (act_tip or "")
         ),
         "payment_reject_history": [
             {
@@ -187,24 +221,66 @@ def application_item(
     }
 
 
-def order_item(
+
+
+
+def application_item(
     st,
-    order,
+    application,
     *,
     manager_telegram_id: int,
     attention_kind: str | None = None,
+    queue_by_app: dict[str, dict] | None = None,
 ) -> dict[str, Any]:
-    """Build a manager order card without HTTP or Telegram concerns."""
-    entry = st.order_queue_entry(order.id) or {}
-    application = st.applications.get(order.application_id)
-    messages = st.client_messages_for_app(order.application_id) if application else []
-    last_client_at = (messages[-1].get("at") or "") if messages else ""
-    preview = (entry.get("preview") or "").strip()
-    if not preview and messages:
-        preview = messages[-1]["text"][:80]
-    claimed = st.order_claimed_by(order.id)
-    can_act, act_tip = st.manager_may_act_on_order(order.id, manager_telegram_id)
-    next_action, next_label = order_next_action(order, can_act=can_act)
+    """Build a manager application card without HTTP or Telegram concerns."""
+    entry = _application_entry(st, application.id, queue_by_app)
+    messages = st.client_messages_for_app(application.id)
+    preview = _last_preview(entry, messages)
+    claimed = st.application_claimed_by(application.id)
+    can_act, act_tip = st.manager_may_act_on_application(
+        application.id, manager_telegram_id
+    )
+    open_tasks = st.open_tasks_for_entity(application.id)
+    receipt = (
+        application.payment_receipt
+        if isinstance(application.payment_receipt, dict)
+        else None
+    )
+    order = st.order_for_application(application.id)
+    order_allowed = bool(
+        order and st.manager_may_act_on_order(order.id, manager_telegram_id)[0]
+    )
+    receipt_entries = receipt_file_entries(receipt) if receipt else []
+    payment_flags = _application_payment_flags(st, application)
+    receipt_fields = _application_receipt_fields(application, receipt, receipt_entries)
+    action_flags = _application_action_flags(
+        st, application, can_act=can_act, act_tip=act_tip
+    )
+    return {
+        **_application_identity_fields(application, order, order_allowed),
+        **payment_flags,
+        **_application_work_fields(application, messages, entry, preview),
+        **_application_access_fields(
+            application,
+            claimed=claimed,
+            manager_telegram_id=manager_telegram_id,
+            open_tasks=open_tasks,
+            can_act=can_act,
+            act_tip=act_tip,
+        ),
+        **receipt_fields,
+        **_application_payment_fields(application),
+        **_application_meta_fields(
+            application,
+            manager_telegram_id=manager_telegram_id,
+            attention_kind=attention_kind,
+            can_act=can_act,
+        ),
+        **action_flags,
+    }
+
+
+def _order_work_delivery(st, order) -> dict[str, int | str | None]:
     submissions = st.submissions_for_order(order.id)
     latest = submissions[-1] if submissions else None
     work_file_count = len((latest or {}).get("files") or [])
@@ -216,12 +292,21 @@ def order_item(
         }
     )
     work_delivery_label = None
-    if order.status == "quality_accepted" and work_delivered_count:
+    if order.status == OrderStatus.QUALITY_ACCEPTED and work_delivered_count:
         work_delivery_label = (
             "Файлы переданы заказчику"
             if work_delivered_count == work_file_count
             else "Часть файлов передана заказчику"
         )
+    return {
+        "work_submissions_count": len(submissions),
+        "work_file_count": work_file_count,
+        "work_delivered_count": work_delivered_count,
+        "work_delivery_label": work_delivery_label,
+    }
+
+
+def _order_payout_payload(st, order, *, can_act: bool) -> dict | None:
     payout = (
         next(
             (
@@ -234,6 +319,56 @@ def order_item(
         if can_act
         else None
     )
+    if not payout:
+        return None
+    return {
+        "status": payout.get("status"),
+        "amount_kopecks": payout.get("amount_kopecks"),
+        "requisites": (
+            payout.get("requisites")
+            if payout.get("status") in ("requisites_confirmed", "paid")
+            else None
+        ),
+        "has_receipt": bool(payout.get("receipt")),
+        "receipt_pending": bool(payout.get("receipt_pending")),
+        "paid_at": payout.get("paid_at"),
+        "draft_version": (payout.get("receipt_draft") or {}).get("version"),
+        "has_draft": bool(payout.get("receipt_draft")),
+    }
+
+
+def _order_action_flags(st, order, *, can_act: bool, act_tip: str) -> dict:
+    may_refuse = order.status in st._ORDER_MAY_REFUSE_STATUSES
+    may_close = order.status in st._ORDER_MAY_CLOSE_STATUSES
+    return {
+        "can_refuse": can_act and may_refuse and order.status not in TERMINAL_STATUSES,
+        "can_complete": can_act and may_close and order.status not in TERMINAL_STATUSES,
+        "refuse_tip": (
+            "Отмена — только пока заказ ждёт исполнителя."
+            if not may_refuse
+            else (act_tip or "")
+        ),
+        "complete_tip": (
+            "Закрыть можно только после выдачи работы клиенту."
+            if not may_close
+            else (act_tip or "")
+        ),
+    }
+
+
+def _order_archive_fields(order) -> dict[str, str | bool | None]:
+    return {
+        "is_archived": order.status in TERMINAL_STATUSES,
+        "archive_outcome": (
+            "success"
+            if order.status == OrderStatus.CLOSED
+            else ("refused" if order.status == OrderStatus.CANCELLED else None)
+        ),
+    }
+
+
+
+def _order_identity_fields(order, work_delivery_label: str | None) -> dict:
     return {
         "entity": "order",
         "id": order.id,
@@ -244,6 +379,13 @@ def order_item(
         "description": (order.description or "")[:300],
         "status": order.status,
         "status_label": work_delivery_label or order_status_label(order.status),
+    }
+
+
+def _order_application_fields(
+    order, application, messages: list[dict], entry: dict, preview: str
+) -> dict:
+    return {
         "customer_label": f"Заказчик · заказ #{order.id[:8]}",
         "parts_count": order.parts_count,
         "payment_stages": application.payment_stages if application else [],
@@ -256,6 +398,19 @@ def order_item(
         "client_message_count": len(messages),
         "last_preview": preview or "—",
         "queue_badges": list(entry.get("badges") or []),
+        "last_client_at": (messages[-1].get("at") or "") if messages else "",
+    }
+
+
+def _order_access_fields(
+    order,
+    *,
+    claimed,
+    manager_telegram_id: int,
+    can_act: bool,
+    act_tip: str,
+) -> dict:
+    return {
         "needs_price": False,
         "needs_payment_verify": False,
         "claimed_by": claimed,
@@ -269,24 +424,19 @@ def order_item(
         "customer_telegram_id": order.customer_telegram_id,
         "manager_telegram_id": order.manager_telegram_id,
         "executor_telegram_id": order.executor_telegram_id,
-        "payout": (
-            {
-                "status": payout.get("status"),
-                "amount_kopecks": payout.get("amount_kopecks"),
-                "requisites": (
-                    payout.get("requisites")
-                    if payout.get("status") in ("requisites_confirmed", "paid")
-                    else None
-                ),
-                "has_receipt": bool(payout.get("receipt")),
-                "receipt_pending": bool(payout.get("receipt_pending")),
-                "paid_at": payout.get("paid_at"),
-                "draft_version": (payout.get("receipt_draft") or {}).get("version"),
-                "has_draft": bool(payout.get("receipt_draft")),
-            }
-            if payout
-            else None
-        ),
+    }
+
+
+def _order_executor_fields(
+    order,
+    *,
+    conversation: list[dict],
+    payout: dict | None,
+    delivery: dict,
+    can_act: bool,
+) -> dict:
+    return {
+        "payout": payout,
         "disputes": order.disputes if can_act else [],
         "reassignment_reason": order.reassignment_reason if can_act else "",
         "executor_accepted_at": order.executor_accepted_at,
@@ -295,25 +445,34 @@ def order_item(
         ),
         "executor_unread": sum(
             1
-            for message in st.executor_conversation(order.id)
+            for message in conversation
             if message.get("sender") == "executor" and not message.get("manager_read")
         ),
         "executor_last_message_at": (
-            st.executor_conversation(order.id)[-1].get("at")
-            if st.executor_conversation(order.id)
-            else None
+            conversation[-1].get("at") if conversation else None
         ),
         "deadline_at": order.deadline_at,
-        "work_submissions_count": len(submissions),
-        "work_file_count": work_file_count,
-        "work_delivered_count": work_delivered_count,
+        **delivery,
+    }
+
+
+def _order_meta_fields(
+    order,
+    *,
+    application,
+    manager_telegram_id: int,
+    attention_kind: str | None,
+    can_act: bool,
+    next_action: str,
+    next_label: str,
+) -> dict:
+    return {
         "payment_receipt_name": None,
         "payment_receipt_file_id": None,
         "payment_receipt_kind": None,
         "attachments_count": len(application.draft_attachments or [])
         if application
         else 0,
-        "last_client_at": last_client_at,
         "action_hint": order_action_hint(
             order, manager_telegram_id=manager_telegram_id, can_act=can_act
         ),
@@ -323,30 +482,63 @@ def order_item(
             if attention_kind
             else ""
         ),
-        "can_refuse": can_act
-        and order.status in st._ORDER_MAY_REFUSE_STATUSES
-        and order.status not in TERMINAL_STATUSES,
-        "can_complete": can_act
-        and order.status in st._ORDER_MAY_CLOSE_STATUSES
-        and order.status not in TERMINAL_STATUSES,
-        "refuse_tip": (
-            "Отмена — только пока заказ ждёт исполнителя."
-            if order.status not in st._ORDER_MAY_REFUSE_STATUSES
-            else (act_tip or "")
-        ),
-        "complete_tip": (
-            "Закрыть можно только после выдачи работы клиенту."
-            if order.status not in st._ORDER_MAY_CLOSE_STATUSES
-            else (act_tip or "")
-        ),
         "order_next_action": next_action,
         "order_next_label": next_label,
-        "is_archived": order.status in TERMINAL_STATUSES,
-        "archive_outcome": (
-            "success"
-            if order.status == "closed"
-            else ("refused" if order.status == "cancelled" else None)
+    }
+
+
+
+def order_item(
+    st,
+    order,
+    *,
+    manager_telegram_id: int,
+    attention_kind: str | None = None,
+) -> dict[str, Any]:
+    """Build a manager order card without HTTP or Telegram concerns."""
+    entry = st.order_queue_entry(order.id) or {}
+    application = st.applications.get(order.application_id)
+    messages = st.client_messages_for_app(order.application_id) if application else []
+    preview = _last_preview(entry, messages)
+    claimed = st.order_claimed_by(order.id)
+    can_act, act_tip = st.manager_may_act_on_order(order.id, manager_telegram_id)
+    next_action, next_label = order_next_action(order, can_act=can_act)
+    delivery = _order_work_delivery(st, order)
+    work_delivery_label = delivery.pop("work_delivery_label")
+    payout = _order_payout_payload(st, order, can_act=can_act)
+    action_flags = _order_action_flags(
+        st, order, can_act=can_act, act_tip=act_tip
+    )
+    archive_fields = _order_archive_fields(order)
+    conversation = st.executor_conversation(order.id)
+    return {
+        **_order_identity_fields(order, work_delivery_label),
+        **_order_application_fields(order, application, messages, entry, preview),
+        **_order_access_fields(
+            order,
+            claimed=claimed,
+            manager_telegram_id=manager_telegram_id,
+            can_act=can_act,
+            act_tip=act_tip,
         ),
+        **_order_executor_fields(
+            order,
+            conversation=conversation,
+            payout=payout,
+            delivery=delivery,
+            can_act=can_act,
+        ),
+        **_order_meta_fields(
+            order,
+            application=application,
+            manager_telegram_id=manager_telegram_id,
+            attention_kind=attention_kind,
+            can_act=can_act,
+            next_action=next_action,
+            next_label=next_label,
+        ),
+        **action_flags,
+        **archive_fields,
     }
 
 
