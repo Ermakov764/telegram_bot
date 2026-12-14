@@ -45,12 +45,13 @@ def test_csv_optional():
 
 def test_hardening_wave_ab():
     domain = (FS / "app/domain.py").read_text(encoding="utf-8")
+    upload = (FS / "app/upload_domain.py").read_text(encoding="utf-8")
     routes = (FS / "app/api/routes.py").read_text(encoding="utf-8")
     office = (FS / "app/processors/office.py").read_text(encoding="utf-8")
     s3mod = (FS / "app/storage/s3.py").read_text(encoding="utf-8")
-    assert "assert_upload_session_scope" in domain
+    assert "assert_upload_session_scope" in upload
     assert 'preview_status = "error"' in domain
-    assert "read_prefix" in s3mod and "read_prefix" in domain
+    assert "read_prefix" in s3mod and "read_prefix" in upload
     assert "assert_upload_session_scope" in routes
     assert "request.stream()" in routes
     assert "isolation_unavailable" in office

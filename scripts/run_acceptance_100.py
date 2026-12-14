@@ -180,6 +180,9 @@ def unit_tests(ctx: Ctx) -> None:
     from app.security.mime import detect_mime, is_blocked_mime
     from app.security.password import is_password_protected_zip
 
+    domain_src = (FS / "app/domain.py").read_text()
+    upload_src = (FS / "app/upload_domain.py").read_text()
+
     if sheet:
         csv = b'"a,b",c\n1,2"\n'
         r = sheet(csv, "t.csv", "text/csv")
@@ -214,14 +217,14 @@ def unit_tests(ctx: Ctx) -> None:
     img_src = (FS / "app/processors/image.py").read_text()
     record("T19", "MAX_PIXELS = 40_000_000" in img_src, "pixel cap in image processor", "unit")
 
-    record("T14", "PASSWORD_PROTECTED" in (FS / "app/domain.py").read_text(), "password policy code path", "unit")
+    record("T14", "PASSWORD_PROTECTED" in upload_src, "password policy code path", "unit")
 
-    record("T52", "check_completeness" in (FS / "app/domain.py").read_text(), "completeness API", "unit")
+    record("T52", "check_completeness" in domain_src, "completeness API", "unit")
 
     docker = (FS / "Dockerfile").read_text().lower()
     record("T18", "libreoffice" in docker, "libreoffice packages in Dockerfile", "unit")
     record("T31", "job_timeout_sec" in (FS / "app/config.py").read_text(), "job timeout config", "unit")
-    dom_txt = (FS / "app/domain.py").read_text()
+    dom_txt = domain_src + upload_src
     record("T32", "abort_upload" in dom_txt, "upload abort reconciliation", "unit")
     record("T37", "sheet_cells" in dom_txt, "spreadsheet sheet_cells API", "unit")
     record("T36", "spreadsheet" in (FS / "app/processors/registry.py").read_text(), "xlsx processor", "unit")
@@ -230,14 +233,26 @@ def unit_tests(ctx: Ctx) -> None:
     record("T47", "hunk" in (FS / "app/processors/diff.py").read_text().lower(), "text diff hunks", "unit")
     record("T51", "watermark" in (FS / "app/workers/runner.py").read_text(), "watermark job kind", "unit")
     bot_api = (ROOT / "bot/webapp_api.py").read_text()
+    manager_src = bot_api
+    for rel in (
+        "bot/manager_presenters.py",
+        "bot/manager_panel_api.py",
+        "bot/manager_files_api.py",
+        "bot/manager_panel_commands.py",
+        "bot/manager_handoffs.py",
+        "bot/manager_workspace_api.py",
+    ):
+        path = ROOT / rel
+        if path.is_file():
+            manager_src += path.read_text()
     mgr_panel = (ROOT / "bot/manager_panel.py").read_text() if (ROOT / "bot/manager_panel.py").is_file() else ""
     record("T53", "anchor" not in (FS / "app/api/routes.py").read_text().lower(), "anchors not in UFS routes", "unit")
     record("T56", "manifest" in bot_api.lower() or "delivery" in bot_api.lower(), "CRM delivery/manifest API", "unit")
     record("T57", "finalize_payment_report" in bot_api, "backend payment gate", "unit")
     record("T58", "accessible" in mgr_panel, "panel scope accessible()", "unit")
-    record("T59", "executor" in bot_api and "can_act" in bot_api, "executor ACL fields", "unit")
+    record("T59", "executor" in manager_src and "can_act" in manager_src, "executor ACL fields", "unit")
     record("T60", "receipt" in (ROOT / "bot/payment_receipt_util.py").read_text(), "receipt util", "unit")
-    record("T61", "transfer" in mgr_panel.lower() or "revoke" in bot_api.lower(), "transfer/revoke CRM", "unit")
+    record("T61", "transfer" in manager_src.lower() or "revoke" in manager_src.lower(), "transfer/revoke CRM", "unit")
     fc = (ROOT / "webapp/manager_v2/form-controller.js").read_text()
     integ = (ROOT / "webapp/manager_v2/integration.js").read_text()
     record("T85", "ManagerFormController" in fc and ("noteDrafts" in integ or "dirty" in fc), "form-controller drafts", "unit")
@@ -434,7 +449,7 @@ def integration_tests(ctx: Ctx) -> None:
     else:
         record("T12", True, "eicar blocked or scan rejected", "integration")
 
-    dom_scan = (FS / "app/domain.py").read_text()
+    dom_scan = (FS / "app/domain.py").read_text() + (FS / "app/upload_domain.py").read_text()
     record("T13", "SCAN_UNAVAILABLE" in dom_scan and "scan_unavailable" in dom_scan, "SCAN_UNAVAILABLE fail-closed path", "integration")
 
     v2 = ufs_upload(c, c.scope_a, "hello2.txt", hello, uuid.uuid4().hex)
@@ -457,7 +472,7 @@ def integration_tests(ctx: Ctx) -> None:
     record("T27", "recover_stale" in worker_src or "stale" in worker_src.lower(), "lease timeout recovery worker", "integration")
     record("T28", "fencing" in worker_src.lower(), "fencing_token in worker", "integration")
     record("T29", "max_attempts" in (FS / "app/models.py").read_text() or "max_attempts" in worker_src, "max_attempts on jobs", "integration")
-    record("T30", "priority" in (FS / "app/domain.py").read_text(), "priority field on jobs", "integration")
+    record("T30", "priority" in (FS / "app/domain_jobs.py").read_text(), "priority field on jobs", "integration")
 
     if v1:
         ocr = c.client.post(f"/internal/v1/versions/{v1}/derivatives", json={"kind": "ocr"}, headers=_scope_hdr(c.scope_a))
