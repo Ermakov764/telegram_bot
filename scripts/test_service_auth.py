@@ -24,7 +24,7 @@ from bot import crm_db, service_auth
 from bot.config import settings
 from bot.crm_service_models import ServiceAudit, ServiceSession
 from bot.crm_unit_of_work import transaction
-from bot.service_signing import HEADER_SESSION, signed_headers
+from bot.service_signing import signed_headers
 from bot.storage import store
 from bot.webapp_api import app
 
@@ -141,6 +141,26 @@ def main() -> None:
         expect(harness.call("POST", "/internal/v1/sessions", kid="tg-main", acting=customer, body={},
                             nonce=fixed_nonce), 401, "replay")
         print("OK: a replayed request is rejected")
+
+        # Nonce uniqueness is scoped to the service key: the same nonce string
+        # may be used independently by two services, but never twice by one.
+        shared_nonce = secrets.token_urlsafe(24)
+        assert service_auth._consume_nonce("tg-main", shared_nonce) is True
+        assert service_auth._consume_nonce("tg-readonly", shared_nonce) is True
+        assert service_auth._consume_nonce("tg-main", shared_nonce) is False
+        print("OK: nonce uniqueness is scoped to the service key")
+
+        # Parallel registration of the same (kid, nonce) accepts exactly one.
+        from concurrent.futures import ThreadPoolExecutor
+
+        parallel_nonce = secrets.token_urlsafe(24)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(
+                lambda _: service_auth._consume_nonce("tg-main", parallel_nonce), range(8)
+            ))
+        assert results.count(True) == 1, results
+        assert results.count(False) == 7, results
+        print("OK: parallel nonce registration accepts exactly one request")
 
         expect(harness.call("GET", "/internal/v1/identity/me", kid="tg-main", acting=customer, session=session,
                             timestamp=int(time.time()) - 300), 401, "stale_timestamp")

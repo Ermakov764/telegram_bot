@@ -10,8 +10,10 @@ from bot.crm_db import Base
 class ServiceNonce(Base):
     __tablename__ = "crm_service_nonces"
 
+    # Nonce uniqueness is scoped to the service key: two services may independently
+    # generate the same nonce string without one blocking the other.
+    kid: Mapped[str] = mapped_column(String(64), primary_key=True)
     nonce: Mapped[str] = mapped_column(String(64), primary_key=True)
-    kid: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 

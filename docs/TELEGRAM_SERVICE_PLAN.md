@@ -14,7 +14,7 @@
 | M0 Регрессионная база | Все скрипты CI и pytest проходят на реальном PostgreSQL 16 и Redis 6.2 | `scripts/store_harness.py`, презентеры менеджера с явным `store` |
 | M1 Процессы | CRM API отдельно от Telegram; compose с отдельными сервисами | `bot/crm_api_main.py`, `docker-compose.yml` |
 | M2 Внешние вызовы | Фоновые циклы пишут задания очереди в той же транзакции, сеть вызывается после commit в отдельном процессе | `bot/queued_bot.py`, `bot/order_reminders.py`, `bot/executor_notify.py` |
-| M3 Межсервисная аутентификация | HMAC-SHA-256 по методу, пути, хешу тела, `acting_user_id`, timestamp, nonce и `kid`; одноразовые nonce; ключи с отзывом и ротацией; области доступа; сессии с истечением; аудит всех решений | `bot/service_signing.py`, `bot/service_auth.py`, `bot/internal_api.py`, `bot/crm_client.py`, `bot/crm_service_models.py` |
+| M3 Межсервисная аутентификация | HMAC-SHA-256 по методу, пути, хешу тела, `acting_user_id`, timestamp, nonce и `kid`; одноразовые nonce в пределах ключа; ключи с отзывом и ротацией; области доступа; сессии с истечением; аудит всех решений | `bot/service_signing.py`, `bot/service_auth.py`, `bot/internal_api.py`, `bot/crm_client.py`, `bot/crm_service_models.py` |
 | M5 Redis | FSM в `RedisStorage` при `REDIS_URL`, в production без Redis старт запрещён | `bot/fsm_storage.py`, `bot/telegram_runtime.py` |
 | M8 Наблюдаемость | JSON-логи с `request_id` и `trace_id`, маскировка секретов, `/health`, `/ready` (PostgreSQL, Redis), `/metrics` | `bot/observability.py`, `bot/health_api.py` |
 | M9 Notification Service | Отдельный worker доставки; повторная доставка задания после падения worker | `bot/notification_worker.py` |
@@ -36,7 +36,7 @@
 | `scripts/test_notification_worker.py` | Задания ждут durably, пока worker недоступен; при зависшем вызове Telegram CRM-транзакция получает блокировку за 0,02 с; задание захваченное упавшим worker доставляется следующим | OK |
 | `scripts/test_fsm_redis.py` | Состояние диалога переживает перезапуск процесса (Redis); `FLUSHDB` сбрасывает шаг, но черновик в PostgreSQL остаётся | OK |
 | `scripts/test_process_split.py` | Остановка Telegram-процесса не останавливает CRM API | OK |
-| `scripts/test_service_auth.py` | 16 проверок: подпись, изменённое тело, путь, replay, окно времени, неизвестный ключ, область, принадлежность объекта, административный канал, блокировка сотрудника немедленно, сессия (истечение, отзыв, привязка к ключу), отзыв и ротация ключа, аудит | OK |
+| `scripts/test_service_auth.py` | 18 проверок: подпись, изменённое тело, путь, replay, окно времени, неизвестный ключ, область, принадлежность объекта, административный канал, блокировка сотрудника немедленно, сессия (истечение, отзыв, привязка к ключу), отзыв и ротация ключа, аудит, nonce в пределах ключа, параллельная регистрация nonce | OK |
 | `scripts/test_crm_client_http.py` | Клиент через настоящий HTTP: автоматическое обновление сессии без `/start`; блокировка действует на следующем вызове; GET повторяется с паузой и завершается типизированной ошибкой | OK |
 | `scripts/test_observability.py` | `/health`, `/ready` (PostgreSQL и Redis), `request_id` в ответе и логах, метрики; логи — JSON; токен и ключ сервиса не попадают в логи | OK |
 | `scripts/test_update_dedupe.py` | Повтор Update не создаёт вторую заявку; ошибка обработки откатывает маркер, и повторная доставка проходит | OK |
@@ -77,6 +77,7 @@
 - **Регистр заголовков.** `dict(response.headers)` сохраняет регистр сервера, тест сравнивал без учёта регистра. Исправлено в тесте.
 - **Логи uvicorn вне JSON.** Исправлено: `log_config=None`, логи идут через корневой JSON-обработчик.
 - **Ложное «0,0 с с повторами».** Первая версия теста проверяла недоступность на `POST` сессии, а не на повторе `GET`. Тест переписан.
+- **Nonce был уникален глобально.** Первая версия `crm_service_nonces` использовала `nonce` как единственный первичный ключ, поэтому одинаковый nonce, независимо сгенерированный двумя сервисами, блокировал один из вызовов. Исправлено: первичный ключ `(kid, nonce)` с миграцией существующей таблицы (`_ensure_service_nonce_composite_key`), проверкой уникальности в пределах ключа и параллельной регистрацией nonce.
 
 ---
 
