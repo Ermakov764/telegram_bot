@@ -32,6 +32,6 @@
 Optional PG:
 
 ```bash
-docker compose -f docker-compose.crm.yml up -d
+docker compose up -d crm-postgres redis
 # CRM_DATABASE_URL=postgresql+psycopg://crm:crm@127.0.0.1:5433/crm
 ```

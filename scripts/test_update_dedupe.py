@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""A redelivered Telegram update creates no duplicate business operation.
+
+Needs CRM_DATABASE_URL (initialized) and CRM_TEST_DATABASE=1.
+The middleware is the production TelegramCRMTransaction; the handler creates an application.
+"""
+import asyncio
+import os
+import random
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from bot import crm_db
+from bot.crm_service_models import ProcessedUpdate
+from bot.crm_unit_of_work import TelegramCRMTransaction, transaction
+from bot.storage import store
+
+
+def applications_for(customer: int) -> int:
+    async def count():
+        async with transaction():
+            return sum(1 for app in store.applications.values() if app.customer_telegram_id == customer)
+
+    return asyncio.run(count())
+
+
+async def deliver(update_id: int, customer: int, *, fail: bool, calls: list) -> None:
+    async def handler(event, data):
+        calls.append(event.update_id)
+        store.create_application(customer)
+        if fail:
+            raise RuntimeError("handler failed after creating a draft")
+
+    event = SimpleNamespace(update_id=update_id)
+    try:
+        await TelegramCRMTransaction()(handler, event, {})
+    except RuntimeError:
+        pass
+
+
+def main() -> None:
+    if not os.environ.get("CRM_DATABASE_URL"):
+        raise SystemExit("CRM_DATABASE_URL is required")
+    if os.environ.get("CRM_TEST_DATABASE") != "1":
+        raise SystemExit("Set CRM_TEST_DATABASE=1: the test writes drafts and processed update ids")
+    crm_db.init_crm_db()
+    base = random.randint(1_000_000_000, 2_000_000_000)
+    customer, failing_customer = base, base + 1
+    update_id, failing_update_id = base * 10, base * 10 + 1
+
+    calls: list[int] = []
+    asyncio.run(deliver(update_id, customer, fail=False, calls=calls))
+    asyncio.run(deliver(update_id, customer, fail=False, calls=calls))
+    assert calls == [update_id], calls
+    assert applications_for(customer) == 1, applications_for(customer)
+    with crm_db.session() as db:
+        assert db.get(ProcessedUpdate, update_id) is not None
+    print("OK: a redelivered update is skipped; the business operation happens once")
+
+    asyncio.run(deliver(failing_update_id, failing_customer, fail=True, calls=calls))
+    assert applications_for(failing_customer) == 0, "failed handler must roll back its draft"
+    with crm_db.session() as db:
+        assert db.get(ProcessedUpdate, failing_update_id) is None, "failed update must stay retryable"
+    asyncio.run(deliver(failing_update_id, failing_customer, fail=False, calls=calls))
+    assert applications_for(failing_customer) == 1
+    print("OK: a failed update rolls back together with its marker and is processed on redelivery")
+
+
+if __name__ == "__main__":
+    main()

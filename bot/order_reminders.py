@@ -56,12 +56,14 @@ async def send_due_reminders(bot: Bot, st: MemoryStore = store, now: datetime | 
             st.save()
 
 
-async def reminder_loop(bot: Bot) -> None:
+async def reminder_loop(telegram_bot: Bot) -> None:
     while True:
         try:
             from bot.crm_unit_of_work import transaction
+            from bot.queued_bot import QueuedBot
 
             async with transaction():
+                bot = QueuedBot(telegram_bot)
                 await send_due_reminders(bot)
                 from bot.lifecycle import run_lifecycle_tick
                 await run_lifecycle_tick(bot)

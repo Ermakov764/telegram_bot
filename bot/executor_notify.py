@@ -238,13 +238,15 @@ async def retry_stage_notifications(bot: Bot, *, data_store=None) -> None:
             log.exception("Stage notification failed for order %s", order.id[:8])
 
 
-async def _notification_producer_loop(bot: Bot) -> None:
+async def _notification_producer_loop(telegram_bot: Bot) -> None:
     import asyncio
     while True:
         try:
             from bot.crm_unit_of_work import transaction
+            from bot.queued_bot import QueuedBot
 
             async with transaction():
+                bot = QueuedBot(telegram_bot)
                 from bot.analytics_delivery import deliver_pending
 
                 deliver_pending()

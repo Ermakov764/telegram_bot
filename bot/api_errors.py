@@ -26,6 +26,23 @@ _API_CONTRACT_ERROR_CODES = {
 _DOMAIN_HTTP_STATUS = {code: status for status, code in _API_CONTRACT_ERROR_CODES.items()}
 
 async def api_contract_http_error(request: Request, exc: StarletteHTTPException):
+    if request.url.path.startswith("/internal/v1"):
+        from bot.observability import request_id
+
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        return JSONResponse(
+            {
+                "success": False,
+                "data": None,
+                "error": {
+                    "code": detail.get("code") or _API_CONTRACT_ERROR_CODES.get(exc.status_code, f"HTTP_{exc.status_code}"),
+                    "message": detail.get("message") or str(exc.detail),
+                    "request_id": request_id() or None,
+                },
+            },
+            status_code=exc.status_code,
+            headers=getattr(exc, "headers", None),
+        )
     if request.url.path.startswith("/api/v1"):
         return JSONResponse(
             {

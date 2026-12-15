@@ -1,0 +1,161 @@
+# Single compose configuration for the CRM platform.
+#
+#   crm-api               CRM internal API and Mini App (publishes 127.0.0.1:8787 only)
+#   telegram-service      Telegram polling and interactive dialogs. Exactly one replica:
+#                         polling allows one consumer per bot token.
+#   notification-worker   Durable notification delivery; may be scaled horizontally.
+#   crm-postgres, redis   Internal only: no published ports, attached to the internal network.
+#   Universal File Service stack is included from docker-compose.ufs.yml.
+#
+# Required variables (put them in .env, never in this file):
+#   CRM_POSTGRES_PASSWORD, REDIS_PASSWORD, BOT_TOKEN, CRM_SERVICE_KEYS_JSON
+name: telegram-crm
+
+x-app-env: &app-env
+  CRM_DATABASE_URL: postgresql+psycopg://crm:${CRM_POSTGRES_PASSWORD:?set CRM_POSTGRES_PASSWORD in .env}@crm-postgres:5432/crm
+  REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/0
+  WEBAPP_HOST: 0.0.0.0
+  WEBAPP_PORT: "8787"
+  UFS_BASE_URL: http://file-service:8090
+
+x-app: &app
+  build: .
+  image: telegram-crm:local
+  env_file: .env
+  restart: unless-stopped
+  stop_grace_period: 30s
+  read_only: true
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  volumes:
+    - app_data:/app/data
+
+services:
+  crm-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: crm
+      POSTGRES_PASSWORD: ${CRM_POSTGRES_PASSWORD:?set CRM_POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: crm
+    volumes:
+      - crm_pg:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crm -d crm"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes --save 60 1"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+    volumes:
+      - redis_data:/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  crm-api:
+    <<: *app
+    command: ["python", "-m", "bot.crm_api_main"]
+    environment:
+      <<: *app-env
+      WEBAPP_LISTEN: "1"
+    ports:
+      - "127.0.0.1:8787:8787"
+    networks:
+      - backend
+      - default
+    depends_on:
+      crm-postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8787/health', timeout=3).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  telegram-service:
+    <<: *app
+    command: ["python", "-m", "bot"]
+    environment:
+      <<: *app-env
+      WEBAPP_LISTEN: "0"
+    networks:
+      - backend
+      - default
+    depends_on:
+      crm-postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  notification-worker:
+    <<: *app
+    command: ["python", "-m", "bot.notification_worker"]
+    environment:
+      <<: *app-env
+    networks:
+      - backend
+      - default
+    depends_on:
+      crm-postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+
+  ufs-postgres:
+    extends:
+      file: docker-compose.ufs.yml
+      service: ufs-postgres
+    ports: !reset []
+
+  ufs-minio:
+    extends:
+      file: docker-compose.ufs.yml
+      service: ufs-minio
+    ports: !reset []
+
+  ufs-clamav:
+    extends:
+      file: docker-compose.ufs.yml
+      service: ufs-clamav
+    ports: !reset []
+
+  file-service:
+    extends:
+      file: docker-compose.ufs.yml
+      service: file-service
+    ports: !reset []
+
+  file-service-worker:
+    extends:
+      file: docker-compose.ufs.yml
+      service: file-service-worker
+
+networks:
+  backend:
+    internal: true
+
+volumes:
+  crm_pg:
+  redis_data:
+  app_data:
+  ufs_pg:
+  ufs_minio:

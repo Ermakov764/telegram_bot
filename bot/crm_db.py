@@ -357,6 +357,7 @@ def init_crm_db() -> None:
     engine = create_engine(url, pool_pre_ping=True, future=True)
     try:
         from bot import crm_core_models  # noqa: F401
+        from bot import crm_service_models  # noqa: F401
 
         Base.metadata.create_all(engine)
         _ensure_analytics_columns(engine)
@@ -378,6 +379,16 @@ def session() -> Session:
     active = current_session()
     if active is not None:
         return BorrowedSession(active)
+    if _Session is None:
+        raise RuntimeError("CRM database is not configured")
+    return _Session()
+
+
+def independent_session() -> Session:
+    """A session that never joins the current CRM transaction.
+
+    Used for records that must survive a rejected request: nonces, audit rows, sessions.
+    """
     if _Session is None:
         raise RuntimeError("CRM database is not configured")
     return _Session()

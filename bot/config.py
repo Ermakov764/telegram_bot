@@ -58,6 +58,12 @@ class Settings(BaseSettings):
     """Load manager/executor/admin IDs from CRM staff table when non-empty."""
     crm_staff_from_db: bool = False
     forbid_insecure_defaults: bool = False
+    redis_url: str = ""
+    """FSM, temporary state and rate limits. Required in production; business data never lives here."""
+    crm_service_keys_json: str = ""
+    """JSON list of {kid, service, secret, scopes} for service-to-service calls. Never logged."""
+    service_request_max_skew_seconds: int = Field(default=60, ge=5, le=600)
+    crm_session_ttl_seconds: int = Field(default=900, ge=60, le=3600)
 
     def developer_ids(self) -> set[int]:
         if self.webapp_production:

@@ -10,6 +10,7 @@ from sqlalchemy import text
 
 from bot import crm_db
 from bot.crm_repositories import CRMRepository
+from bot.observability import add_metric
 from bot.crm_transactions import bind_session
 
 # Shared across API, Telegram and workers, including separate backend processes.
@@ -36,11 +37,15 @@ def current_working_set():
 async def acquire_database_lock(db, *, timeout=30):
     if db.bind.dialect.name != "postgresql":
         return
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     while not db.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": CRM_LOCK_ID}):
         if time.monotonic() >= deadline:
+            add_metric("crm_lock_timeouts_total")
             raise TimeoutError("CRM transaction lock timed out")
         await asyncio.sleep(0.05)
+    add_metric("crm_lock_wait_seconds_total", time.monotonic() - started)
+    add_metric("crm_lock_acquisitions_total")
 
 
 class PostgresStore:
@@ -119,5 +124,28 @@ async def transaction():
 
 class TelegramCRMTransaction:
     async def __call__(self, handler, event, data):
-        async with transaction():
+        async with transaction() as work:
+            if work is not None and await _already_processed(event):
+                add_metric("telegram_updates_duplicate_total")
+                return None
             return await handler(event, data)
+
+
+async def _already_processed(event) -> bool:
+    """Record the Telegram update id inside the business transaction.
+
+    A redelivered update finds its row and is skipped. If the handler fails, the transaction
+    rolls back together with the row, so a later delivery of the same update is processed.
+    """
+    from bot.crm_service_models import ProcessedUpdate
+    from bot.crm_transactions import current_session
+
+    update_id = getattr(event, "update_id", None)
+    db = current_session()
+    if update_id is None or db is None:
+        return False
+    if db.get(ProcessedUpdate, int(update_id)) is not None:
+        return True
+    db.add(ProcessedUpdate(update_id=int(update_id)))
+    db.flush()
+    return False

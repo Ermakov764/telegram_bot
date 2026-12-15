@@ -26,7 +26,9 @@ async def _prepare_state() -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO)
+    from bot.observability import configure_logging
+
+    configure_logging()
     _apply_ngrok_public_url()
     asyncio.run(_prepare_state())
     log.info("CRM API: http://%s:%s", settings.webapp_host, settings.webapp_port)
@@ -34,6 +36,7 @@ def main() -> None:
         "bot.webapp_api:app",
         host=settings.webapp_host,
         port=settings.webapp_port,
+        log_config=None,
         log_level="info",
     )
 

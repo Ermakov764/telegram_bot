@@ -234,7 +234,7 @@ app.add_exception_handler(DomainError, domain_error_response)
 async def crm_request_transaction(request: Request, call_next):
     from bot.crm_unit_of_work import transaction
 
-    if not request.url.path.startswith(("/api/", "/materials/", "/r/")):
+    if not request.url.path.startswith(("/api/", "/internal/", "/materials/", "/r/")):
         return await call_next(request)
     async with transaction() as work:
         response = await call_next(request)
@@ -1348,6 +1348,31 @@ from bot.manager_workspace_api import router as manager_workspace_router
 app.include_router(manager_workspace_router)
 from bot.contract_api import router as contract_router
 app.include_router(contract_router)
+
+from bot.internal_api import router as internal_router
+app.include_router(internal_router)
+
+from bot.health_api import router as health_router
+app.include_router(health_router)
+
+
+@app.middleware("http")
+async def request_context_middleware(request: Request, call_next):
+    from bot.observability import REQUEST_ID, TRACE_ID, add_metric, clean_id
+
+    rid = clean_id(request.headers.get("X-Request-Id"))
+    tid = clean_id(request.headers.get("X-Trace-Id"))
+    rid_token = REQUEST_ID.set(rid)
+    tid_token = TRACE_ID.set(tid)
+    try:
+        response = await call_next(request)
+    finally:
+        REQUEST_ID.reset(rid_token)
+        TRACE_ID.reset(tid_token)
+    response.headers["X-Request-Id"] = rid
+    response.headers["X-Trace-Id"] = tid
+    add_metric("http_requests_total", status_class=f"{response.status_code // 100}xx")
+    return response
 
 
 from bot.executor_payments_webapp import router as executor_payments_router, WEB_DIR as EXECUTOR_PAYMENTS_DIR

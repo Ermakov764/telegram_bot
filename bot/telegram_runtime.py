@@ -3,7 +3,6 @@ import asyncio
 from collections.abc import Sequence
 
 from aiogram import Bot, Dispatcher, Router
-from aiogram.fsm.storage.memory import MemoryStorage
 
 
 async def run_polling(
@@ -17,7 +16,9 @@ async def run_polling(
 
     from bot.crm_unit_of_work import TelegramCRMTransaction
 
-    dispatcher = Dispatcher(storage=MemoryStorage())
+    from bot.fsm_storage import build_fsm_storage
+
+    dispatcher = Dispatcher(storage=build_fsm_storage())
     dispatcher.update.outer_middleware(TelegramCRMTransaction())
     tasks: list[asyncio.Task] = []
     try:
