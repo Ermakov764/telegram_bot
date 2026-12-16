@@ -1,27 +1,11 @@
-"""Persisted manager outbox contracts. Existing rows without a version are v1."""
-from typing import Literal, NotRequired
+"""Backward-compatible re-export of the manager outbox contracts."""
+from services.crm.infrastructure.messaging.outbox import (  # noqa: F401
+    ManagerEventKind,
+    CURRENT_EVENT_VERSION,
+    OutboxEvent,
+    QuoteEvent,
+    TextEvent,
+    ReceiptEvent,
+)
 
-from bot.event_contracts import EVENT_SCHEMA_VERSION, PersistedEvent
-
-
-ManagerEventKind = Literal["quote", "text", "receipt", "manager_materials", "payment_decision", "application_terminal"]
-CURRENT_EVENT_VERSION = EVENT_SCHEMA_VERSION
-
-
-class OutboxEvent(PersistedEvent):
-    pending: bool
-    kind: ManagerEventKind
-
-
-class QuoteEvent(OutboxEvent):
-    unread_recorded: NotRequired[bool]
-
-
-class TextEvent(OutboxEvent):
-    recipient: int
-    text: str
-
-
-class ReceiptEvent(TextEvent):
-    receipt: dict
 
