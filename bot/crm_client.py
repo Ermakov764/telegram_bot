@@ -171,6 +171,14 @@ class CRMClient:
         data = await self._call("GET", "/internal/v1/applications/drafts", telegram_id)
         return data.get("drafts") or []
 
+    async def list_applications(self, telegram_id: int) -> list[dict]:
+        data = await self._call("GET", "/internal/v1/applications", telegram_id)
+        return data.get("applications") or []
+
+    async def list_orders(self, telegram_id: int) -> list[dict]:
+        data = await self._call("GET", "/internal/v1/orders", telegram_id)
+        return data.get("orders") or []
+
     async def delete_draft(self, telegram_id: int, application_id: str,
                            idempotency_key: str | None = None) -> dict:
         return await self._call(

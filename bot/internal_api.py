@@ -5,6 +5,8 @@ here return only what the acting user may see; the Telegram Service does not dec
 """
 from __future__ import annotations
 
+from dataclasses import asdict
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
@@ -54,6 +56,19 @@ def _may_read_application(app, call: ServiceCall) -> bool:
         allowed, _tip = store.manager_may_act_on_application(app.id, call.acting_user_id)
         return bool(allowed)
     return False
+
+
+@router.get("/applications/drafts")
+async def list_drafts(call: ServiceCall = Depends(service_operation("application.draft.read"))) -> dict:
+    if call.role != "customer":
+        audit_route_denial(call, reason="role_denied", status_code=403)
+        raise HTTPException(403, detail={"code": "role_denied", "message": "Только заказчик просматривает черновики"})
+    rows = [
+        {"id": app.id, "status": app.status, "created_at": app.created_at}
+        for app in store.applications.values()
+        if app.customer_telegram_id == call.acting_user_id and app.status == "draft"
+    ]
+    return _envelope({"drafts": rows})
 
 
 @router.get("/applications/{application_id}")
@@ -223,19 +238,6 @@ async def submit_application(
 
 
 
-@router.get("/applications/drafts")
-async def list_drafts(call: ServiceCall = Depends(service_operation("application.draft.read"))) -> dict:
-    if call.role != "customer":
-        audit_route_denial(call, reason="role_denied", status_code=403)
-        raise HTTPException(403, detail={"code": "role_denied", "message": "Только заказчик просматривает черновики"})
-    rows = [
-        {"id": app.id, "status": app.status, "created_at": app.created_at}
-        for app in store.applications.values()
-        if app.customer_telegram_id == call.acting_user_id and app.status == "draft"
-    ]
-    return _envelope({"drafts": rows})
-
-
 @router.delete("/applications/{application_id}/draft")
 async def delete_draft(
     application_id: str, call: ServiceCall = Depends(service_operation("application.draft.delete")),
@@ -246,4 +248,22 @@ async def delete_draft(
     del store.applications[app.id]
     store.save()
     return _envelope({"id": app.id, "deleted": True})
+
+
+@router.get("/applications")
+async def list_applications(call: ServiceCall = Depends(service_operation("application.read"))) -> dict:
+    rows = [
+        asdict(app) for app in store.applications.values()
+        if app.customer_telegram_id == call.acting_user_id
+    ]
+    return _envelope({"applications": rows})
+
+
+@router.get("/orders")
+async def list_orders(call: ServiceCall = Depends(service_operation("order.read"))) -> dict:
+    rows = [
+        asdict(order) for order in store.orders.values()
+        if order.customer_telegram_id == call.acting_user_id
+    ]
+    return _envelope({"orders": rows})
 
