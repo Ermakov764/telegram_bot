@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     crm_service_keys_json: str = ""
     """JSON list of {kid, service, secret, scopes} for service-to-service calls. Never logged."""
     crm_api_base_url: str = ""
-    """Internal CRM API base URL the Telegram Service calls. Empty = legacy single-process mode."""
+    """Required internal CRM API URL for Telegram polling. CRM workers execute handlers locally."""
     service_request_max_skew_seconds: int = Field(default=60, ge=5, le=600)
     crm_session_ttl_seconds: int = Field(default=900, ge=60, le=3600)
 

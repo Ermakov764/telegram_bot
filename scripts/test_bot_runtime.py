@@ -3,7 +3,6 @@ import asyncio
 import os
 import sys
 import tempfile
-from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -16,40 +15,23 @@ from bot.config import settings
 
 
 async def test_polling(exit_mode):
-    stopped = []
-    polling_started = asyncio.Event()
-    bot = SimpleNamespace(session=SimpleNamespace(close=AsyncMock()))
+    bot = SimpleNamespace(id=123, session=SimpleNamespace(close=AsyncMock()))
+    started = asyncio.Event()
 
-    async def worker(name):
-        try:
-            await asyncio.Event().wait()
-        finally:
-            stopped.append(name)
-
-    async def poll(client, *, close_bot_session):
-        assert client is bot
-        assert close_bot_session is False
-        await asyncio.sleep(0)
-        polling_started.set()
+    async def get_updates(**kwargs):
+        started.set()
         if exit_mode == "error":
             raise RuntimeError("polling failed")
-        if exit_mode == "cancel":
-            await asyncio.Event().wait()
+        await asyncio.Event().wait()
 
-    dispatcher = SimpleNamespace(update=Mock(), include_router=Mock(), start_polling=poll)
-    router = object()
-    with ExitStack() as patches:
-        patches.enter_context(patch("bot.bot_client.make_bot", return_value=bot))
-        patches.enter_context(patch("bot.telegram_runtime.Dispatcher", return_value=dispatcher))
-        patches.enter_context(patch("bot.order_reminders.reminder_loop", new=lambda bot: worker("reminders")))
-        patches.enter_context(patch("bot.executor_notify.notification_retry_loop", new=lambda bot: worker("notifications")))
-
+    bot.get_updates = get_updates
+    with patch("bot.bot_client.make_bot", return_value=bot):
         async def run():
             async with bot_session("test") as client:
-                await run_polling(client, [router])
+                await run_polling(client, SimpleNamespace())
 
         task = asyncio.create_task(run())
-        await asyncio.wait_for(polling_started.wait(), timeout=5)
+        await asyncio.wait_for(started.wait(), timeout=5)
         if exit_mode == "cancel":
             task.cancel()
         try:
@@ -58,28 +40,6 @@ async def test_polling(exit_mode):
             assert exit_mode == "error"
         except asyncio.CancelledError:
             assert exit_mode == "cancel"
-        else:
-            assert exit_mode == "normal"
-    expected = ["notifications", "reminders"]
-    assert sorted(stopped) == sorted(expected)
-    dispatcher.include_router.assert_called_once_with(router)
-    bot.session.close.assert_awaited_once()
-
-
-async def test_initialization_failure():
-    bot = SimpleNamespace(session=SimpleNamespace(close=AsyncMock()))
-    dispatcher = SimpleNamespace(update=Mock(), include_router=Mock(side_effect=RuntimeError("invalid router")))
-    with (
-        patch("bot.bot_client.make_bot", return_value=bot),
-        patch("bot.telegram_runtime.Dispatcher", return_value=dispatcher),
-    ):
-        try:
-            async with bot_session("test") as client:
-                await run_polling(client, [object()])
-        except RuntimeError:
-            pass
-        else:
-            raise AssertionError("Startup error was suppressed")
     bot.session.close.assert_awaited_once()
 
 
@@ -182,9 +142,8 @@ def test_instance_lock():
 
 
 async def main():
-    for exit_mode in ("normal", "error", "cancel"):
+    for exit_mode in ("error", "cancel"):
         await test_polling(exit_mode)
-    await test_initialization_failure()
     await test_webapp_shutdown()
     test_instance_lock()
     await test_manager_message_transport()

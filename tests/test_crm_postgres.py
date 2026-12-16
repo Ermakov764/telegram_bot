@@ -114,6 +114,8 @@ def test_read_only_transactions_preserve_postgres_rows(postgres_database, monkey
     from bot.domain_models import ApplicationDraft
 
     _, factory = postgres_database
+    with factory() as db:
+        crm_db.Base.metadata.create_all(db.bind)
     monkeypatch.setattr(crm_db, "_Session", factory)
     monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
     monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
@@ -147,6 +149,8 @@ def test_notification_claim_skips_locked_job(postgres_database, monkeypatch):
     from bot.notification_queue import NotificationJob, claim_one, enqueue, finish
 
     _, factory = postgres_database
+    with factory() as db:
+        crm_db.Base.metadata.create_all(db.bind)
     monkeypatch.setattr(crm_db, "_Session", factory)
     monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
     with factory.begin() as db:
@@ -167,6 +171,8 @@ def test_slow_telegram_does_not_block_crm_write(postgres_database, monkeypatch):
     from bot.crm_unit_of_work import PostgresStore
 
     _, factory = postgres_database
+    with factory() as db:
+        crm_db.Base.metadata.create_all(db.bind)
     monkeypatch.setattr(crm_db, "_Session", factory)
     monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
     monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
@@ -206,6 +212,8 @@ def test_card_dependency_serializes_updates_on_postgres(postgres_database, monke
     from bot.notification_queue import claim_one, finish
 
     _, factory = postgres_database
+    with factory() as db:
+        crm_db.Base.metadata.create_all(db.bind)
     monkeypatch.setattr(crm_db, "_Session", factory)
     monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
     metadata = {}
@@ -219,3 +227,171 @@ def test_card_dependency_serializes_updates_on_postgres(postgres_database, monke
     claim = claim_one()
     assert claim[0] == second
     assert claim[2]["message_id"] == 42
+
+
+def test_telegram_ingress_and_transactional_dialog(postgres_database, monkeypatch):
+    """Signed HTTP acceptance, replays, rollback, FSM persistence and live aiogram routes."""
+    import asyncio
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from aiogram import Bot, Dispatcher
+    from aiogram.client.session.base import BaseSession
+    from aiogram.types import Message, User
+    from aiogram.fsm.storage.base import StorageKey
+    from fastapi.testclient import TestClient
+    from bot import storage
+    from bot.config import settings
+    from bot.crm_dialog_worker import process_next
+    from bot.crm_unit_of_work import PostgresStore
+    from bot.dialog_storage import DialogStorage
+    from bot.service_signing import signed_headers
+    from bot.telegram_ingress_api import persist_update
+    from bot.telegram_inbox_models import TelegramInbox, TelegramDialog
+    from bot.telegram_protocol import INGRESS_PATH
+    from bot.webapp_api import app
+
+    _, factory = postgres_database
+    with factory() as db:
+        crm_db.Base.metadata.create_all(db.bind)
+    monkeypatch.setattr(crm_db, "_Session", factory)
+    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
+    monkeypatch.setattr(settings, "bot_token", "123:test")
+    monkeypatch.setattr(settings, "crm_api_base_url", "")
+    monkeypatch.setattr(settings, "crm_staff_from_db", False)
+    monkeypatch.setattr(settings, "crm_service_keys_json", json.dumps([
+        {"kid": "ingress", "service": "telegram-service", "secret": "s" * 32,
+         "scopes": ["telegram.update.ingest"]},
+    ]))
+    st = PostgresStore()
+    monkeypatch.setattr(storage, "store", st)
+    with factory.begin() as db:
+        CRMRepository(db).import_payload(CRMState().payload())
+
+    def payload(identifier, text="/start", actor=7):
+        return {"update_id": identifier, "message": {
+            "message_id": identifier, "date": 1, "chat": {"id": actor, "type": "private"},
+            "from": {"id": actor, "is_bot": False, "first_name": "Test"}, "text": text,
+        }}
+
+    def submit(event, *, bot_id=123, actor=7):
+        raw = json.dumps({"bot_id": bot_id, "update": event}, separators=(",", ":")).encode()
+        headers = signed_headers(method="POST", path=INGRESS_PATH, body=raw, acting_user_id=actor,
+                                 kid="ingress", secret=b"s" * 32, request_id="ingress-test")
+        headers["Content-Type"] = "application/json"
+        with TestClient(app) as client:
+            return client.post(INGRESS_PATH, content=raw, headers=headers)
+
+    async def forbidden_lock(*args, **kwargs):
+        raise AssertionError("Ingress must not acquire the global CRM lock")
+    with monkeypatch.context() as patch:
+        patch.setattr("bot.crm_unit_of_work.acquire_database_lock", forbidden_lock)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda _: submit(payload(1)), range(2)))
+        assert [response.status_code for response in responses] == [202, 202]
+        assert sorted(response.json()["data"]["duplicate"] for response in responses) == [False, True]
+        assert submit(payload(1, "different")).status_code == 409
+        assert submit(payload(2), bot_id=999).status_code == 403
+        assert submit(payload(2), actor=8).status_code == 403
+    with factory() as db:
+        assert db.query(TelegramInbox).count() == 1
+
+    dialog = DialogStorage()
+    key = StorageKey(bot_id=123, chat_id=7, user_id=7)
+    async def fail(bot, update):
+        storage.store.create_application(7)
+        await dialog.set_state(key, "discard")
+        await dialog.set_data(key, {"discard": True})
+        raise RuntimeError("injected")
+    asyncio.run(process_next(SimpleNamespace(feed_update=fail), SimpleNamespace(id=123)))
+    with factory.begin() as db:
+        row = db.get(TelegramInbox, (123, 1))
+        assert row.status == "pending" and row.attempts == 1
+        row.available_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        assert db.query(TelegramDialog).count() == 0
+        assert CRMRepository(db).load()["applications"] == []
+
+    async def succeed(bot, update):
+        storage.store.create_application(7)
+        await dialog.set_state(key, "saved")
+        await dialog.set_data(key, {"saved": True})
+    asyncio.run(process_next(SimpleNamespace(feed_update=succeed), SimpleNamespace(id=123)))
+    assert not asyncio.run(process_next(SimpleNamespace(feed_update=fail), SimpleNamespace(id=123)))
+    with factory() as db:
+        assert db.get(TelegramInbox, (123, 1)).status == "done"
+        assert db.query(TelegramDialog).one().state == "saved"
+        assert len(CRMRepository(db).load()["applications"]) == 1
+
+    # Existing dedupe markers survive the deployment cutover.
+    from bot.crm_service_models import ProcessedUpdate
+    persist_update(123, payload(20), 7)
+    with factory.begin() as db:
+        db.add(ProcessedUpdate(update_id=20))
+    asyncio.run(process_next(SimpleNamespace(feed_update=fail), SimpleNamespace(id=123)))
+    with factory() as db:
+        assert db.get(TelegramInbox, (123, 20)).status == "done"
+        assert len(CRMRepository(db).load()["applications"]) == 1
+
+    # A deferred event blocks only later events from its own actor.
+    from bot.crm_dialog_worker import record_failure, next_update, worker_lock
+    for identifier, actor in [(100, 70), (101, 70), (102, 80)]:
+        persist_update(456, payload(identifier, actor=actor), actor)
+    record_failure(456, 100, RuntimeError("retry"))
+    with factory() as db:
+        assert next_update(db, 456).update_id == 102
+    for _ in range(7):
+        record_failure(456, 100, RuntimeError("retry"))
+    with factory() as db:
+        assert db.get(TelegramInbox, (456, 100)).status == "dead"
+        assert next_update(db, 456).update_id == 101
+    with worker_lock():
+        with pytest.raises(RuntimeError, match="already running"):
+            with worker_lock():
+                pass
+    with worker_lock():
+        pass
+
+    # The complete router set executes on the CRM side through the same inbox.
+    class TelegramSession(BaseSession):
+        def __init__(self):
+            super().__init__()
+            self.sent = []
+        async def close(self): pass
+        async def stream_content(self, *args, **kwargs):
+            yield b""
+        async def make_request(self, bot, method, timeout=None):
+            self.sent.append(method)
+            if method.__api_method__ == "getMe":
+                return User(id=123, is_bot=True, first_name="Bot", username="test_bot")
+            if method.__api_method__ in {"sendMessage", "editMessageText"}:
+                return Message(message_id=1000 + len(self.sent), date=datetime.now(timezone.utc),
+                               chat={"id": method.chat_id, "type": "private"}, text=method.text)
+            return True
+
+    async def real_dialog():
+        from bot.handlers import routers
+        dispatcher = Dispatcher(storage=DialogStorage())
+        for router in routers:
+            dispatcher.include_router(router)
+        session = TelegramSession()
+        bot = Bot("123:test", session=session)
+        for identifier, content in [(2, "/start"), (3, "Новая заявка")]:
+            persist_update(123, payload(identifier, content, actor=42), 42)
+        async with st.transaction():
+            st.set_role(42, "customer")
+        assert await process_next(dispatcher, bot)
+        assert await process_next(dispatcher, bot)
+        async with st.transaction():
+            drafts = st.customer_applications(42)
+            assert len(drafts) == 1 and drafts[0].status == "draft"
+        from bot.telegram_protocol import ALLOWED_UPDATES
+        assert set(dispatcher.resolve_used_update_types()) <= set(ALLOWED_UPDATES)
+        assert any("Нов" in (getattr(method, "text", "") or "") for method in session.sent)
+        for router in list(dispatcher.sub_routers):
+            router._parent_router = None
+        dispatcher.sub_routers.clear()
+        await dispatcher.storage.close()
+        await bot.session.close()
+    asyncio.run(real_dialog())

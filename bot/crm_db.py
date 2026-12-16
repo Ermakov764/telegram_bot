@@ -370,6 +370,7 @@ def init_crm_db() -> None:
     try:
         from bot import crm_core_models  # noqa: F401
         from bot import crm_service_models  # noqa: F401
+        from bot import telegram_inbox_models  # noqa: F401
 
         Base.metadata.create_all(engine)
         _ensure_analytics_columns(engine)

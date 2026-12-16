@@ -2,12 +2,27 @@ name: Manager panel tests
 
 on:
   push:
-    branches: [main, master, refactoring]
+    branches: [main, master, refactoring, telegram-service-stage0]
   pull_request:
 
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: crm_test
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: crm_process_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U crm_test -d crm_process_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CRM_DATABASE_URL: ""
+      CRM_TEST_ADMIN_URL: postgresql+psycopg://crm_test:local-test-only@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
 
@@ -27,6 +42,15 @@ jobs:
         run: |
           python -m ruff check bot services/file_service/app tests
           python -m pytest tests -q
+
+      - name: Isolated Telegram process and signed CRM ingress
+        env:
+          CRM_DATABASE_URL: postgresql+psycopg://crm_test:local-test-only@127.0.0.1:5432/crm_process_test
+          CRM_TEST_DATABASE: "1"
+        run: |
+          python scripts/migrate_crm_core.py --source empty --apply
+          python scripts/test_process_split.py
+          python scripts/test_bot_runtime.py
 
       - uses: actions/setup-node@v4
         with:

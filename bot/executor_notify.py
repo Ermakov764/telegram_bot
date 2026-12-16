@@ -238,7 +238,7 @@ async def retry_stage_notifications(bot: Bot, *, data_store=None) -> None:
             log.exception("Stage notification failed for order %s", order.id[:8])
 
 
-async def _notification_producer_loop(telegram_bot: Bot) -> None:
+async def notification_producer_loop(telegram_bot: Bot) -> None:
     import asyncio
     while True:
         try:
@@ -278,10 +278,10 @@ async def notification_retry_loop(bot: Bot) -> None:
     from bot.notification_queue import notification_delivery_loop
 
     if not isinstance(store, PostgresStore):
-        await _notification_producer_loop(bot)
+        await notification_producer_loop(bot)
         return
     async with asyncio.TaskGroup() as tasks:
-        tasks.create_task(_notification_producer_loop(bot))
+        tasks.create_task(notification_producer_loop(bot))
         tasks.create_task(notification_delivery_loop(bot))
 
 

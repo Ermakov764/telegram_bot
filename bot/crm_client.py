@@ -135,6 +135,12 @@ class CRMClient:
             return await self._send(method, path, acting_user_id=telegram_id, body=body,
                                     session_token=token, idempotency_key=idempotency_key)
 
+    async def ingest_update(self, telegram_id: int, bot_id: int, update: dict) -> dict:
+        from bot.telegram_protocol import INGRESS_PATH
+
+        return await self._send("POST", INGRESS_PATH, acting_user_id=telegram_id,
+                                body={"bot_id": bot_id, "update": update})
+
     async def identity(self, telegram_id: int) -> dict:
         return await self._call("GET", "/internal/v1/identity/me", telegram_id)
 
@@ -201,7 +207,7 @@ def get_client() -> CRMClient:
     return _client
 
 
-def build_crm_client() -> CRMClient:
+def build_crm_client(*, required_scope: str | None = None) -> CRMClient:
     """Build one CRMClient for the process lifetime from the telegram-service key."""
     from bot.config import settings
 
@@ -209,8 +215,9 @@ def build_crm_client() -> CRMClient:
     if not base_url:
         raise RuntimeError("CRM_API_BASE_URL is not configured")
     keys = json.loads(settings.crm_service_keys_json or "[]")
-    telegram = next((item for item in keys if item.get("service") == "telegram-service"), None)
+    telegram = next((item for item in keys if item.get("service") == "telegram-service"
+                     and (required_scope is None or required_scope in item.get("scopes", []))), None)
     if telegram is None:
-        raise RuntimeError("telegram-service key is missing from CRM_SERVICE_KEYS_JSON")
+        raise RuntimeError("A telegram-service key with the required scope is missing from CRM_SERVICE_KEYS_JSON")
     return CRMClient(base_url, kid=telegram["kid"], secret=telegram["secret"])
 

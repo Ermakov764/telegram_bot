@@ -1,7 +1,7 @@
 """CRM API and Mini App server as a process that does not run Telegram polling.
 
-State lives in PostgreSQL: every CRM transaction loads its working set under the shared
-CRM advisory lock, so this process and the Telegram process see the same data.
+State lives in PostgreSQL. The dialog worker shares CRM transactions with this API.
+Telegram polling submits events through the authenticated ingress.
 """
 import asyncio
 import logging

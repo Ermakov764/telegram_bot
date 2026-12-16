@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextvars import Context
+from contextvars import Context, ContextVar
+from contextlib import contextmanager
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 
@@ -15,6 +16,20 @@ log = logging.getLogger("media_group")
 # (chat_id, media_group_id) -> накопленные сообщения
 _buckets: dict[tuple[int, str], list[Message]] = defaultdict(list)
 _tasks: dict[tuple[int, str], asyncio.Task] = {}
+
+_durable_batches = ContextVar("durable_media_batches", default=None)
+
+
+@contextmanager
+def durable_media_batches():
+    """Keep inbox attachment processing inside the transaction that acknowledges it."""
+    batches = []
+    token = _durable_batches.set(batches)
+    try:
+        yield batches
+    finally:
+        _durable_batches.reset(token)
+
 
 DEBOUNCE_SEC = 0.85
 
@@ -53,6 +68,10 @@ def schedule_media_group(
     message: Message,
     on_batch: Callable[[list[Message]], Awaitable[None]],
 ) -> None:
+    batches = _durable_batches.get()
+    if batches is not None:
+        batches.append((on_batch, [message]))
+        return
     gid = message.media_group_id
     if not gid:
         return

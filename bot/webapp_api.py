@@ -305,6 +305,10 @@ async def internal_idempotency(request: Request, call_next):
 async def crm_request_transaction(request: Request, call_next):
     from bot.crm_unit_of_work import transaction
 
+    from bot.telegram_protocol import INGRESS_PATH
+
+    if request.url.path == INGRESS_PATH:
+        return await call_next(request)
     if not request.url.path.startswith(("/api/", "/internal/", "/materials/", "/r/")):
         return await call_next(request)
     async with transaction() as work:
@@ -1458,3 +1462,6 @@ def _application_file_response(app_id, file_id, data, mime, filename, request):
         "Cache-Control": "private, max-age=1800",
         "Content-Length": str(len(data)),
     })
+
+from bot.telegram_ingress_api import router as telegram_ingress_router
+app.include_router(telegram_ingress_router)

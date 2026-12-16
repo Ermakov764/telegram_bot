@@ -185,6 +185,15 @@ def _check(request: Request, body: bytes, operation: str, needs_session: bool) -
         _deny(401, "replay", "Запрос уже был принят")
     if operation not in key.scopes:
         _deny(403, "scope_denied", "Ключ не имеет права на эту операцию")
+    from bot.telegram_protocol import INGRESS_SCOPE
+
+    if operation == INGRESS_SCOPE:
+        if key.service != "telegram-service":
+            _deny(403, "service_denied", "Only Telegram transport can submit updates")
+        # Ingress accepts /start before a CRM role exists. It only stores an event.
+        # Business authorization is checked by the CRM workflow at processing time.
+        return ServiceCall(kid=kid, service=key.service, operation=operation,
+                           acting_user_id=acting, role="", request_id=request_id)
     role = _actor_role(acting)
     if not role and operation != "role.select":
         _deny(403, "actor_not_authorized", "Пользователь не имеет действующей роли в CRM")
