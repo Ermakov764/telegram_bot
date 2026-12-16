@@ -167,6 +167,17 @@ class CRMClient:
             body={}, idempotency_key=idempotency_key,
         )
 
+    async def list_drafts(self, telegram_id: int) -> list[dict]:
+        data = await self._call("GET", "/internal/v1/applications/drafts", telegram_id)
+        return data.get("drafts") or []
+
+    async def delete_draft(self, telegram_id: int, application_id: str,
+                           idempotency_key: str | None = None) -> dict:
+        return await self._call(
+            "DELETE", f"/internal/v1/applications/{application_id}/draft", telegram_id,
+            idempotency_key=idempotency_key,
+        )
+
 
 _client: CRMClient | None = None
 

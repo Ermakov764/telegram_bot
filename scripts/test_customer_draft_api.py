@@ -29,7 +29,7 @@ from bot.webapp_api import app  # noqa: E402
 SCOPES = [
     "identity.read", "session.issue", "application.read",
     "application.draft.create", "application.draft.read",
-    "application.draft.update", "application.submit", "role.select",
+    "application.draft.update", "application.draft.delete", "application.submit", "role.select",
 ]
 
 

@@ -219,3 +219,29 @@ async def submit_application(
         raise HTTPException(422, detail={"code": "incomplete", "message": "Заполните обязательные поля заявки"})
     return _envelope({"id": submitted.id, "status": submitted.status})
 
+
+
+@router.get("/applications/drafts")
+async def list_drafts(call: ServiceCall = Depends(service_operation("application.draft.read"))) -> dict:
+    if call.role != "customer":
+        audit_route_denial(call, reason="role_denied", status_code=403)
+        raise HTTPException(403, detail={"code": "role_denied", "message": "Только заказчик просматривает черновики"})
+    rows = [
+        {"id": app.id, "status": app.status, "created_at": app.created_at}
+        for app in store.applications.values()
+        if app.customer_telegram_id == call.acting_user_id and app.status == "draft"
+    ]
+    return _envelope({"drafts": rows})
+
+
+@router.delete("/applications/{application_id}/draft")
+async def delete_draft(
+    application_id: str, call: ServiceCall = Depends(service_operation("application.draft.delete")),
+) -> dict:
+    app = _draft_for_call(application_id, call)
+    if app.status != "draft":
+        return _envelope({"id": app.id, "deleted": False})
+    del store.applications[app.id]
+    store.save()
+    return _envelope({"id": app.id, "deleted": True})
+

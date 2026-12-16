@@ -89,6 +89,7 @@ from bot.states import (
     WriteManager,
 )
 from bot.storage import store, utc_now_iso
+from bot import draft_access
 from bot.work_types import WORK_TYPES
 
 router = Router(name="customer")
@@ -320,16 +321,15 @@ async def _abort_new_application_draft(
 ) -> None:
     data = await state.get_data()
     app_id = data.get("app_id")
-    if app_id and app_id in store.applications:
-        app = store.applications[app_id]
-        if app.status == "draft":
+    if app_id:
+        app = await draft_access.read_draft(callback.from_user.id, app_id)
+        if app and app.status == "draft":
             _track_product(
                 callback.from_user.id, "application_cancelled",
                 attempt_id=app.id, screen_id="new_application",
                 properties={"reason_code": "user_cancel"},
             )
-            del store.applications[app_id]
-            store.save()
+            await draft_access.delete_draft(callback.from_user.id, app_id)
     msg = callback.message
     if msg and msg.bot:
         if isinstance(msg, Message) and msg.message_id:
@@ -356,8 +356,8 @@ async def _discard_new_application_draft_on_menu(
     has_tracked = bool(data.get("draft_cleanup_ids"))
     app_id = data.get("app_id")
     has_draft_app = False
-    if app_id and app_id in store.applications:
-        has_draft_app = store.applications[app_id].status == "draft"
+    if app_id:
+        has_draft_app = (await draft_access.read_draft(message.from_user.id, app_id)) is not None  # type: ignore[union-attr]
     if not in_new and not has_tracked and not has_draft_app:
         return False
     if has_draft_app:
@@ -366,8 +366,7 @@ async def _discard_new_application_draft_on_menu(
             attempt_id=app_id, screen_id="new_application",
             properties={"reason_code": "navigate_away"},
         )
-        del store.applications[app_id]
-        store.save()
+        await draft_access.delete_draft(message.from_user.id, app_id)  # type: ignore[union-attr]
     if message.bot:
         await purge_draft_flow_messages(message.bot, message.chat.id, state)
     await state.clear()
@@ -380,16 +379,15 @@ async def _abort_new_application_draft_message(
     data = await state.get_data()
     app_id = data.get("app_id")
     uid = message.from_user.id  # type: ignore[union-attr]
-    if app_id and app_id in store.applications:
-        app = store.applications[app_id]
-        if app.status == "draft":
+    if app_id:
+        app = await draft_access.read_draft(uid, app_id)
+        if app and app.status == "draft":
             _track_product(
                 uid, "application_cancelled",
                 attempt_id=app.id, screen_id="new_application",
                 properties={"reason_code": "user_cancel"},
             )
-            del store.applications[app_id]
-            store.save()
+            await draft_access.delete_draft(uid, app_id)
     if message.bot:
         await purge_draft_flow_messages(message.bot, message.chat.id, state)
     await state.clear()
@@ -419,9 +417,7 @@ async def new_application(message: Message, state: FSMContext) -> None:
             message.bot, message.chat.id, uid, anchor=message
         )
     await consume_user_nav(message)
-    app = store.create_application(message.from_user.id)  # type: ignore[union-attr]
-    app.detailed_form = True
-    store.save()
+    app = await draft_access.create_draft(message.from_user.id)  # type: ignore[union-attr]
     _track_product(
         uid, "application_started",
         attempt_id=app.id, screen_id="new_application",
@@ -430,7 +426,7 @@ async def new_application(message: Message, state: FSMContext) -> None:
     _track_product(uid, "screen_opened", attempt_id=app.id, screen_id="new_application")
     _track_draft_step(app, "work_type", viewed=True)
     await state.set_state(NewApplication.work_type)
-    await state.update_data(app_id=app.id, draft_cleanup_ids=[])
+    await state.update_data(app_id=app.id, app_user_id=uid, draft_cleanup_ids=[])
     store.clear_customer_active_dialog(uid)
     await wizard.hide_main_menu(message, state, uid)
     await wizard.show_step(message, state, app, 'work_type')
@@ -438,8 +434,7 @@ async def new_application(message: Message, state: FSMContext) -> None:
 
 async def _draft_app(state: FSMContext):
     data = await state.get_data()
-    app = store.applications.get(data.get('app_id', ''))
-    return app if app and app.status == 'draft' else None
+    return await draft_access.read_draft(data.get('app_user_id'), data.get('app_id', ''))
 
 
 def _track_draft_step(app, step, *, viewed: bool = False) -> None:
@@ -505,7 +500,7 @@ async def on_work_type(callback: CallbackQuery, state: FSMContext) -> None:
         app.parts_count = 0
         app.work_details = {}
     app.work_type_code, app.work_type_name = wt[:2]
-    store.save()
+    await draft_access.save_draft(app)
     await state.update_data(requires_parts=wt[2])
     _track_product(
         callback.from_user.id,
@@ -527,17 +522,18 @@ async def recover_draft_callback(callback: CallbackQuery, state: FSMContext) -> 
     """Restore the persisted draft when an old keyboard survives a restart."""
     if not await _deny_unless_customer(callback):
         return
-    drafts = [
-        app for app in store.customer_applications(callback.from_user.id)
-        if app.status == "draft"
-    ]
+    drafts = await draft_access.list_drafts(callback.from_user.id)
     if not drafts:
         await callback.answer(
             "Эта форма уже закрыта. Откройте «Новая заявка» в меню.",
             show_alert=True,
         )
         return
-    app = max(drafts, key=lambda item: item.created_at)
+    latest = max(drafts, key=lambda item: item.get("created_at") or "")
+    app = await draft_access.read_draft(callback.from_user.id, latest["id"])
+    if not app:
+        await callback.answer("Черновик недоступен", show_alert=True)
+        return
     _track_product(
         app.customer_telegram_id, "application_resumed",
         attempt_id=app.id, screen_id="new_application",
@@ -545,6 +541,7 @@ async def recover_draft_callback(callback: CallbackQuery, state: FSMContext) -> 
     )
     await state.update_data(
         app_id=app.id,
+        app_user_id=callback.from_user.id,
         draft_cleanup_ids=[],
         draft_screen_mid=callback.message.message_id,
     )
@@ -677,7 +674,7 @@ async def draft_navigation(callback: CallbackQuery, state: FSMContext) -> None:
             app.description = "—"
         else:
             app.work_details["journal_target"] = ""
-        store.save()
+        await draft_access.save_draft(app)
         return await _draft_advance(target, state, app, current)
     if (
         action == "complexity"
@@ -685,7 +682,7 @@ async def draft_navigation(callback: CallbackQuery, state: FSMContext) -> None:
         and value in ("простая", "средняя", "сложная")
     ):
         app.work_details["complexity"] = value
-        store.save()
+        await draft_access.save_draft(app)
         return await _draft_advance(target, state, app, current)
     if action == "files" and current == "attachments":
         return await _draft_manage_files(target, state, app)
@@ -693,7 +690,7 @@ async def draft_navigation(callback: CallbackQuery, state: FSMContext) -> None:
         index = int(value)
         if index < len(app.draft_attachments):
             app.draft_attachments.pop(index)
-            store.save()
+            await draft_access.save_draft(app)
         return await _begin_attachments_step(target, state)
 
 
@@ -780,7 +777,7 @@ async def draft_text_input(message: Message, state: FSMContext) -> None:
             properties={"step_id": step, "field_id": step, "error_code": "step_validation"},
         )
         return await wizard.show_step(message, state, app, step, error=str(exc))
-    store.save()
+    await draft_access.save_draft(app)
     await _draft_advance(message, state, app, step)
 
 
@@ -796,7 +793,7 @@ async def on_parts(callback: CallbackQuery, state: FSMContext) -> None:
     ):
         return await callback.answer("Выберите от 2 до 10 частей.", show_alert=True)
     app.parts_count = int(value)
-    store.save()
+    await draft_access.save_draft(app)
     await callback.answer()
     await _draft_advance(callback.message, state, app, "parts_count")
 
@@ -894,7 +891,7 @@ async def on_attachments_done(callback: CallbackQuery, state: FSMContext) -> Non
     data = await state.get_data()
     if data.get('draft_pending_albums'):
         return await callback.answer('Добавляем файлы альбома. Подождите немного и нажмите ещё раз.')
-    app = store.applications.get(data.get("app_id", ""))
+    app = await draft_access.read_draft(callback.from_user.id, data.get("app_id", ""))
     if app and app.detailed_form:
         from bot.application_details import required_attachments
         need = required_attachments(app)
@@ -918,7 +915,7 @@ async def on_attachments_done(callback: CallbackQuery, state: FSMContext) -> Non
 async def on_attachments_back(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     data = await state.get_data()
-    app = store.applications.get(data.get("app_id", ""))
+    app = await draft_access.read_draft(callback.from_user.id, data.get("app_id", ""))
     if not app:
         await callback.message.edit_text("Черновик не найден.")  # type: ignore[union-attr]
         return
@@ -936,7 +933,7 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("Ошибка", show_alert=True)
         return
 
-    app = store.applications.get(app_id)
+    app = await draft_access.read_draft(callback.from_user.id, app_id)
     if not app or app.customer_telegram_id != callback.from_user.id:
         return await callback.answer("Заявка недоступна.", show_alert=True)
     if app.status != 'draft':
@@ -976,7 +973,7 @@ async def submit_app(callback: CallbackQuery, state: FSMContext) -> None:
         except TelegramBadRequest:
             pass
 
-    app = store.submit_application(app_id)
+    app = await draft_access.submit_draft(app)
     if not app:
         _track_product(
             callback.from_user.id, "action_failed",
@@ -2801,7 +2798,7 @@ def _parse_draft_positions(text):
 
 async def _draft_confirm_deadline(target, state, app, deadline):
     app.customer_deadline_at = deadline
-    store.save()
+    await draft_access.save_draft(app)
     return await _draft_advance(target, state, app, "deadline_time")
 
 
