@@ -88,6 +88,7 @@ async def save_draft(app: ApplicationDraft) -> str | None:
                 topic=app.topic, description=app.description, discipline=app.discipline,
                 customer_deadline_at=app.customer_deadline_at, parts_count=app.parts_count,
                 detailed_form=app.detailed_form, work_details=app.work_details,
+                draft_attachments=app.draft_attachments,
             )
         except CRMError as exc:
             return exc.message or "Не удалось сохранить черновик"

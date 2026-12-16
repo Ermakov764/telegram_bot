@@ -90,6 +90,7 @@ from bot.states import (
 )
 from bot.storage import store, utc_now_iso
 from bot import draft_access
+from bot.role_access import split_mode
 from bot.work_types import WORK_TYPES
 
 router = Router(name="customer")
@@ -2725,7 +2726,8 @@ async def _finish_application_submission(callback, state, app, msg):
 
 
 async def _notify_application_submitted(callback, app, chat_id):
-    await commit_and_forward_draft_files(callback.bot, app)
+    if not split_mode():
+        await commit_and_forward_draft_files(callback.bot, app)
     from bot.application_attachments import attachment_count_text
 
     att_line = f"Материалы — {attachment_count_text(app)}.\n\n"
@@ -2747,7 +2749,8 @@ async def _notify_application_submitted(callback, app, chat_id):
         success_text,
         reply_markup=submit_success_kb(app.id),
     )
-    await _notify_managers_new_application(callback.bot, app)
+    if not split_mode():
+        await _notify_managers_new_application(callback.bot, app)
 
 
 async def _customer_chat_delivery_notice(app_id, sent, skipped, last_ack, album_trim, last_fail, anchor, state):

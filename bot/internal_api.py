@@ -107,11 +107,13 @@ class DraftUpdateIn(BaseModel):
     parts_count: int | None = None
     detailed_form: bool | None = None
     work_details: dict | None = None
+    draft_attachments: list | None = None
 
 
 _DRAFT_FIELDS = frozenset({
     "work_type_code", "work_type_name", "topic", "description", "discipline",
     "customer_deadline_at", "parts_count", "detailed_form", "work_details",
+    "draft_attachments",
 })
 
 
