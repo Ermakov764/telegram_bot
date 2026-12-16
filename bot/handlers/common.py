@@ -15,6 +15,7 @@ from bot.reply_menu import (
     remember_menu_anchor,
     restore_customer_main_menu,
 )
+from bot.role_access import current_role, role_allowed, select_role, split_mode
 from bot.storage import store
 
 router = Router(name="common")
@@ -26,24 +27,6 @@ ROLE_NAMES = {
     "administrator": "администратор",
     "superuser": "суперпользователь",
 }
-
-
-def role_allowed(user_id: int, role: str) -> bool:
-    if role == "customer":
-        return True
-    if role == "executor":
-        return user_id in settings.executor_ids()
-    if role == "manager":
-        return user_id in settings.manager_ids()
-    if role in {"administrator", "superuser"}:
-        if role == "superuser":
-            from bot.staff_access import is_owner
-
-            return is_owner(user_id)
-        from bot.manager_workspace_api import administrator_ids
-
-        return user_id in administrator_ids()
-    return False
 
 
 @router.message(CommandStart())
@@ -75,8 +58,8 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
     from bot.executor_notify import active_executor_sessions
     active_executor_sessions.discard(message.from_user.id)
-    role = store.get_role(message.from_user.id)  # type: ignore[union-attr]
-    if role and not role_allowed(message.from_user.id, role):  # type: ignore[union-attr]
+    role = await current_role(message.from_user.id)  # type: ignore[arg-type]
+    if role and not split_mode() and not role_allowed(message.from_user.id, role):  # type: ignore[arg-type]
         await message.answer(
             "Рабочий доступ изменился. Выберите доступный режим:",
             reply_markup=role_choice_kb(),
@@ -154,23 +137,21 @@ async def claim_staff_invitation(callback: CallbackQuery) -> None:
 async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
     role = (callback.data or "").split(":", 1)[1]
     uid = callback.from_user.id
-    current = store.get_role(uid)
-    if not role_allowed(uid, role) or (
-        current and role_allowed(uid, current) and current != role
-        and "customer" in {current, role}
-        and uid not in settings.developer_ids()
-    ):
+    error = await select_role(uid, role)
+    if error:
         label = ROLE_NAMES.get(role, "неизвестный")
-        await callback.answer(
-            f"Режим «{label}» недоступен для вашего аккаунта. "
-            "Если вам выдали приглашение, откройте его в этом боте.",
-            show_alert=True,
-        )
+        if error.startswith("Переключение"):
+            await callback.answer(error, show_alert=True)
+        else:
+            await callback.answer(
+                f"Режим «{label}» недоступен для вашего аккаунта. "
+                "Если вам выдали приглашение, откройте его в этом боте.",
+                show_alert=True,
+            )
         return
     await state.clear()
     from bot.executor_notify import active_executor_sessions
     active_executor_sessions.discard(uid)
-    store.set_role(uid, role)
     if role != "customer":
         store.clear_customer_active_dialog(uid)
     store.clear_customer_apps_list_mid(uid)
