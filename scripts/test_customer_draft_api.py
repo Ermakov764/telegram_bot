@@ -53,12 +53,14 @@ class Harness:
         }])
 
     def call(self, method: str, path: str, *, acting: int, body: dict | None = None,
-             session: str | None = None):
+             session: str | None = None, idempotency_key: str | None = None):
         raw = b"" if body is None else json.dumps(body, separators=(",", ":")).encode("utf-8")
         headers = signed_headers(
             method=method, path=path, body=raw, acting_user_id=acting, kid=self.kid,
             secret=self.secret.encode("utf-8"), request_id=uuid.uuid4().hex, session_token=session,
         )
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
         if body is not None:
             headers["Content-Type"] = "application/json"
         return self.client.request(method, path, content=raw, headers=headers)
@@ -142,6 +144,24 @@ def main() -> None:
                                        acting=customer, session=session, body={}), 200)
         assert replayed["status"] == "awaiting_price"
         print("OK: submit is idempotent on replay")
+
+        # 6b. Idempotency-Key replays the same response without a second side effect.
+        create_key = "draft:create:durable"
+        first = harness.call("POST", "/internal/v1/applications/drafts", acting=customer,
+                             session=session, body={}, idempotency_key=create_key)
+        assert first.status_code == 201, first.text
+        replay = harness.call("POST", "/internal/v1/applications/drafts", acting=customer,
+                              session=session, body={}, idempotency_key=create_key)
+        assert replay.status_code == 201, replay.text
+        assert replay.headers.get("X-Idempotent-Replay") == "1"
+        assert replay.json() == first.json()
+        print("OK: Idempotency-Key replays the same draft")
+
+        # 6c. The same key with different data is a conflict.
+        conflict = harness.call("POST", "/internal/v1/applications/drafts", acting=customer,
+                                session=session, body={"topic": "другое"}, idempotency_key=create_key)
+        assert conflict.status_code == 409, conflict.text
+        print("OK: Idempotency-Key conflict on changed data")
 
         # 7. Another customer cannot read the draft.
         expect(harness.call("POST", "/internal/v1/role", acting=stranger, body={"role": "customer"}), 200)

@@ -128,9 +128,13 @@ def _check_session(token: str, *, kid: str, telegram_id: int) -> None:
         _deny(401, "session_expired", "Сессия истекла, требуется новая")
 
 
-def _check(request: Request, body: bytes, operation: str, needs_session: bool) -> ServiceCall:
+def _verify_envelope(request: Request, body: bytes) -> tuple[ServiceKey, int, str]:
+    """Verify headers, key, revocation, timestamp, body hash, signature and nonce format.
+
+    Does not consume the nonce, check scope, role or session, so a replayed
+    idempotent command can be authenticated without duplicating side effects.
+    """
     headers = request.headers
-    request_id = current_request_id() or secrets.token_hex(8)
     missing = [name for name in SIGNED_HEADERS if not headers.get(name)]
     if missing:
         _deny(401, "missing_service_auth", "Не переданы заголовки межсервисной аутентификации")
@@ -160,6 +164,23 @@ def _check(request: Request, body: bytes, operation: str, needs_session: bool) -
     nonce = headers[HEADER_NONCE]
     if not NONCE_PATTERN.match(nonce):
         _deny(401, "bad_nonce", "Некорректный nonce")
+    return key, acting, nonce
+
+
+def verify_replay_signature(request: Request, body: bytes) -> int | None:
+    """Authenticate an idempotent replay without consuming a nonce."""
+    try:
+        _key, acting, _nonce = _verify_envelope(request, body)
+    except HTTPException:
+        return None
+    return acting
+
+
+def _check(request: Request, body: bytes, operation: str, needs_session: bool) -> ServiceCall:
+    headers = request.headers
+    request_id = current_request_id() or secrets.token_hex(8)
+    key, acting, nonce = _verify_envelope(request, body)
+    kid = key.kid
     if not _consume_nonce(kid, nonce):
         _deny(401, "replay", "Запрос уже был принят")
     if operation not in key.scopes:

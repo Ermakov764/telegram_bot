@@ -230,6 +230,77 @@ app.add_exception_handler(RequestValidationError, api_contract_validation_error)
 app.add_exception_handler(DomainError, domain_error_response)
 
 
+_INTERNAL_IDEMPOTENCY: dict[str, tuple[int, bytes, str, dict[str, object]]] = {}
+
+
+@app.middleware("http")
+async def internal_idempotency(request: Request, call_next):
+    """Repeat safe POST/PATCH/DELETE for /internal/v1 by Idempotency-Key.
+
+    Unlike the /api/v1 handler, the actor is authenticated from the signed headers,
+    so a replay is served only after the signature is re-verified.
+    """
+    key = (request.headers.get("Idempotency-Key") or "").strip()
+    if (
+        not key
+        or not request.url.path.startswith("/internal/v1/")
+        or request.method not in {"POST", "PUT", "PATCH", "DELETE"}
+    ):
+        return await call_next(request)
+    body = await request.body()
+    from bot.service_signing import HEADER_ACTOR, HEADER_KEY_ID
+
+    acting_raw = (request.headers.get(HEADER_ACTOR) or "").strip()
+    kid = (request.headers.get(HEADER_KEY_ID) or "").strip()
+    identity = hashlib.sha256(f"{acting_raw}\n{kid}".encode()).hexdigest()
+    cache_key = f"{identity}:{request.method}:{request.url.path}:{key}"
+    fingerprint = hashlib.sha256(request.url.query.encode() + b"\0" + body).hexdigest()
+    from bot.crm_idempotency import load_response, save_response
+
+    try:
+        cached = load_response(cache_key, fingerprint, _INTERNAL_IDEMPOTENCY)
+    except DomainError as exc:
+        return await domain_error_response(request, exc)
+    if cached is not None:
+        from bot.service_auth import verify_replay_signature
+
+        acting = verify_replay_signature(request, body)
+        if acting is None:
+            return await api_contract_http_error(
+                request, HTTPException(401, detail={"code": "bad_signature", "message": "Подпись запроса не совпадает"}),
+            )
+        status, cached_body, media_type, actor_meta = cached
+        if int(actor_meta.get("actor_id") or 0) != int(acting):
+            return await api_contract_http_error(
+                request, HTTPException(403, detail={"code": "object_access_denied", "message": "Полномочия изменились"}),
+            )
+        return Response(
+            content=cached_body, status_code=status, media_type=media_type,
+            headers={"X-Idempotent-Replay": "1"},
+        )
+    response = await call_next(request)
+    media_type = response.headers.get("content-type", "")
+    if response.status_code >= 400 or not media_type.startswith("application/json"):
+        return response
+    response_body = b""
+    async for chunk in response.body_iterator:
+        response_body += chunk if isinstance(chunk, bytes) else str(chunk).encode()
+    save_response(
+        cache_key, fingerprint,
+        (response.status_code, response_body, media_type, {"actor_id": int(acting_raw or 0)}),
+        _INTERNAL_IDEMPOTENCY,
+    )
+    headers = {
+        name: value
+        for name, value in response.headers.items()
+        if name.lower() not in {"content-length", "content-type"}
+    }
+    return Response(
+        content=response_body, status_code=response.status_code,
+        media_type=media_type, headers=headers,
+    )
+
+
 @app.middleware("http")
 async def crm_request_transaction(request: Request, call_next):
     from bot.crm_unit_of_work import transaction

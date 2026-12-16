@@ -21,6 +21,15 @@ SESSION_RENEW_BEFORE = timedelta(seconds=120)
 RECOVERABLE_SESSION_CODES = frozenset({"session_invalid", "session_expired", "session_revoked", "session_required"})
 
 
+def idempotency_key(operation: str, *parts: object) -> str:
+    """Stable business-operation key: the operation name plus object/step identifiers.
+
+    The transport nonce of each HTTP attempt changes, but this key stays the same for
+    the same logical operation, so a retry after a lost response is replayed, not repeated.
+    """
+    return ":".join([operation, *[str(part) for part in parts]])
+
+
 class CRMError(Exception):
     def __init__(self, status: int, code: str, message: str, request_id: str | None):
         super().__init__(f"{status} {code}: {message}")
@@ -60,7 +69,7 @@ class CRMClient:
             self._http = None
 
     async def _send(self, method: str, path: str, *, acting_user_id: int, body: dict | None = None,
-                    session_token: str | None = None) -> dict:
+                    session_token: str | None = None, idempotency_key: str | None = None) -> dict:
         if self._http is None:
             raise RuntimeError("CRMClient must be used as an async context manager")
         raw = b"" if body is None else json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -72,6 +81,8 @@ class CRMClient:
                 method=method, path=path, body=raw, acting_user_id=acting_user_id, kid=self._kid,
                 secret=self._secret, request_id=request_id, session_token=session_token,
             )
+            if idempotency_key:
+                headers["Idempotency-Key"] = idempotency_key
             if body is not None:
                 headers["Content-Type"] = "application/json"
             try:
@@ -110,16 +121,19 @@ class CRMClient:
         self._sessions[telegram_id] = session
         return session.token
 
-    async def _call(self, method: str, path: str, telegram_id: int, body: dict | None = None) -> dict:
+    async def _call(self, method: str, path: str, telegram_id: int, body: dict | None = None,
+                    idempotency_key: str | None = None) -> dict:
         token = await self._session_token(telegram_id)
         try:
-            return await self._send(method, path, acting_user_id=telegram_id, body=body, session_token=token)
+            return await self._send(method, path, acting_user_id=telegram_id, body=body,
+                                    session_token=token, idempotency_key=idempotency_key)
         except CRMError as error:
             if error.code not in RECOVERABLE_SESSION_CODES:
                 raise
             self._sessions.pop(telegram_id, None)
             token = await self._session_token(telegram_id, force=True)
-            return await self._send(method, path, acting_user_id=telegram_id, body=body, session_token=token)
+            return await self._send(method, path, acting_user_id=telegram_id, body=body,
+                                    session_token=token, idempotency_key=idempotency_key)
 
     async def identity(self, telegram_id: int) -> dict:
         return await self._call("GET", "/internal/v1/identity/me", telegram_id)
@@ -127,23 +141,28 @@ class CRMClient:
     async def application(self, telegram_id: int, application_id: str) -> dict:
         return await self._call("GET", f"/internal/v1/applications/{application_id}", telegram_id)
 
-    async def select_role(self, telegram_id: int, role: str) -> dict:
+    async def select_role(self, telegram_id: int, role: str, idempotency_key: str | None = None) -> dict:
         """Choose a role before a session exists; the CRM decides whether it is allowed."""
-        return await self._send("POST", "/internal/v1/role", acting_user_id=telegram_id, body={"role": role})
+        return await self._send("POST", "/internal/v1/role", acting_user_id=telegram_id,
+                                body={"role": role}, idempotency_key=idempotency_key)
 
-    async def create_draft(self, telegram_id: int) -> dict:
-        return await self._call("POST", "/internal/v1/applications/drafts", telegram_id, body={})
+    async def create_draft(self, telegram_id: int, idempotency_key: str | None = None) -> dict:
+        return await self._call("POST", "/internal/v1/applications/drafts", telegram_id,
+                                body={}, idempotency_key=idempotency_key)
 
     async def read_draft(self, telegram_id: int, application_id: str) -> dict:
         return await self._call("GET", f"/internal/v1/applications/{application_id}/draft", telegram_id)
 
-    async def update_draft(self, telegram_id: int, application_id: str, *, version: int, **fields) -> dict:
+    async def update_draft(self, telegram_id: int, application_id: str, *, version: int,
+                           idempotency_key: str | None = None, **fields) -> dict:
         return await self._call(
             "PATCH", f"/internal/v1/applications/{application_id}/draft", telegram_id,
-            body={"version": version, **fields},
+            body={"version": version, **fields}, idempotency_key=idempotency_key,
         )
 
-    async def submit_application(self, telegram_id: int, application_id: str) -> dict:
+    async def submit_application(self, telegram_id: int, application_id: str,
+                                 idempotency_key: str | None = None) -> dict:
         return await self._call(
-            "POST", f"/internal/v1/applications/{application_id}/submit", telegram_id, body={},
+            "POST", f"/internal/v1/applications/{application_id}/submit", telegram_id,
+            body={}, idempotency_key=idempotency_key,
         )
