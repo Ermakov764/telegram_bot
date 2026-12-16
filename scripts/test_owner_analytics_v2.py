@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import bot.storage as storage
 from bot import crm_db, owner_analytics
+from services.crm.infrastructure.database import engine as crm_engine
 from bot.config import settings
 from bot.owner_events import (
     apply_retention,
@@ -241,7 +242,7 @@ def _product_checks(st) -> None:
 def _event_storage_checks(st, directory: Path) -> None:
     settings.crm_database_url = "sqlite:///" + str(directory / "analytics.sqlite")
     crm_db._engine = None
-    crm_db._Session = None
+    crm_engine._Session = None
     st.owner_settings = {
         "telemetry_retention_days": 3650,
         "analytics_aggregate_retention_days": 3650,

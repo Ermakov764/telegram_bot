@@ -7,6 +7,7 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
 from bot import crm_db, owner_events, storage
+from services.crm.infrastructure.database import engine as crm_engine
 
 
 @pytest.fixture
@@ -14,7 +15,7 @@ def analytics_database(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{tmp_path / 'analytics.db'}")
     crm_db.Base.metadata.create_all(engine)
     factory = sessionmaker(engine, expire_on_commit=False)
-    monkeypatch.setattr(crm_db, "session", factory)
+    monkeypatch.setattr(crm_engine, "session", factory)
     monkeypatch.setattr(owner_events, "_db_ready", lambda: True)
     yield factory
     engine.dispose()
@@ -62,8 +63,8 @@ def test_emergency_revocation_works_with_active_assignments(analytics_database, 
     from bot import staff_access, staff_registry
     from bot.config import settings
 
-    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
-    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_engine, "crm_pg_enabled", lambda: True)
+    monkeypatch.setattr(crm_engine, "init_crm_db", lambda: None)
     monkeypatch.setattr(staff_access, "is_owner", lambda uid: uid == 1)
     monkeypatch.setattr(staff_access, "_active_work", lambda uid, role: 5)
     monkeypatch.setattr(settings, "crm_staff_from_db", False)
@@ -89,8 +90,8 @@ def test_redistribution_queue_contains_revoked_manager_and_clears_after_transfer
     from bot.config import settings
     from bot.domain_models import ApplicationDraft, OrderDraft
 
-    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
-    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_engine, "crm_pg_enabled", lambda: True)
+    monkeypatch.setattr(crm_engine, "init_crm_db", lambda: None)
     monkeypatch.setattr(staff_access, "is_owner", lambda uid: uid == 1)
     monkeypatch.setattr(settings, "crm_staff_from_db", False)
     monkeypatch.setattr(settings, "manager_telegram_ids", "2,3")

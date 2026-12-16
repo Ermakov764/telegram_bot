@@ -10,6 +10,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from bot import crm_db
+from services.crm.infrastructure.database import engine as crm_engine
 from bot.crm_repositories import CRMRepository
 from bot.storage import CRMState
 
@@ -65,8 +66,8 @@ def test_postgres_import_readback_and_failure_rollback(postgres_database, monkey
     from bot.crm_migration import import_and_verify
 
     _, factory = postgres_database
-    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
-    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
+    monkeypatch.setattr(crm_engine, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_engine, "crm_pg_enabled", lambda: True)
     payload = CRMState().payload()
     payload["owner_events"] = [{"event_id": "legacy", "event_name": "application_submitted",
                                 "origin": "domain", "occurred_at": "2026-01-01T00:00:00+00:00"}]
@@ -116,9 +117,9 @@ def test_read_only_transactions_preserve_postgres_rows(postgres_database, monkey
     _, factory = postgres_database
     with factory() as db:
         crm_db.Base.metadata.create_all(db.bind)
-    monkeypatch.setattr(crm_db, "_Session", factory)
-    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
-    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
+    monkeypatch.setattr(crm_engine, "_Session", factory)
+    monkeypatch.setattr(crm_engine, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_engine, "crm_pg_enabled", lambda: True)
     payload = CRMState().payload()
     payload["applications"] = [asdict(ApplicationDraft(id="app", customer_telegram_id=7))]
     payload["roles"] = {"7": "customer"}
@@ -151,8 +152,8 @@ def test_notification_claim_skips_locked_job(postgres_database, monkeypatch):
     _, factory = postgres_database
     with factory() as db:
         crm_db.Base.metadata.create_all(db.bind)
-    monkeypatch.setattr(crm_db, "_Session", factory)
-    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_engine, "_Session", factory)
+    monkeypatch.setattr(crm_engine, "init_crm_db", lambda: None)
     with factory.begin() as db:
         enqueue(db, "first", chat_id=1, text="First")
         enqueue(db, "second", chat_id=2, text="Second")
@@ -173,9 +174,9 @@ def test_slow_telegram_does_not_block_crm_write(postgres_database, monkeypatch):
     _, factory = postgres_database
     with factory() as db:
         crm_db.Base.metadata.create_all(db.bind)
-    monkeypatch.setattr(crm_db, "_Session", factory)
-    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
-    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
+    monkeypatch.setattr(crm_engine, "_Session", factory)
+    monkeypatch.setattr(crm_engine, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_engine, "crm_pg_enabled", lambda: True)
     with factory.begin() as db:
         CRMRepository(db).import_payload(CRMState().payload())
         enqueue(db, "slow", chat_id=1, text="Ready")
@@ -214,8 +215,8 @@ def test_card_dependency_serializes_updates_on_postgres(postgres_database, monke
     _, factory = postgres_database
     with factory() as db:
         crm_db.Base.metadata.create_all(db.bind)
-    monkeypatch.setattr(crm_db, "_Session", factory)
-    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_engine, "_Session", factory)
+    monkeypatch.setattr(crm_engine, "init_crm_db", lambda: None)
     metadata = {}
     with factory.begin() as db:
         first = enqueue_card(db, metadata, key="payment", chat_id=7, text="First")
@@ -255,9 +256,9 @@ def test_telegram_ingress_and_transactional_dialog(postgres_database, monkeypatc
     _, factory = postgres_database
     with factory() as db:
         crm_db.Base.metadata.create_all(db.bind)
-    monkeypatch.setattr(crm_db, "_Session", factory)
-    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
-    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
+    monkeypatch.setattr(crm_engine, "_Session", factory)
+    monkeypatch.setattr(crm_engine, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_engine, "crm_pg_enabled", lambda: True)
     monkeypatch.setattr(settings, "bot_token", "123:test")
     monkeypatch.setattr(settings, "crm_api_base_url", "")
     monkeypatch.setattr(settings, "crm_staff_from_db", False)

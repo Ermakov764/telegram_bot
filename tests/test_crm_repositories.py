@@ -6,6 +6,7 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
 from bot import crm_db
+from services.crm.infrastructure.database import engine as crm_engine
 from bot.crm_core_models import FinancialOperation, FinancialPosting, StageRecord
 from bot.crm_repositories import CRMRepository, FinancialLedger
 from bot.crm_transactions import bind_session
@@ -50,8 +51,8 @@ def test_normalized_roundtrip_and_repeatable_import(database):
 
 
 def test_helper_commit_cannot_escape_outer_rollback(database, monkeypatch):
-    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
-    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_engine, "crm_pg_enabled", lambda: True)
+    monkeypatch.setattr(crm_engine, "init_crm_db", lambda: None)
     with pytest.raises(RuntimeError):
         with database.begin() as db, bind_session(db):
             CRMRepository(db).import_payload(sample())

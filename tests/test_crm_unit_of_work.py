@@ -7,6 +7,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from bot import crm_db, storage
+from services.crm.infrastructure.database import engine as crm_engine
 from bot.crm_core_models import CRMRevision
 from bot.crm_repositories import CRMRepository
 from bot.crm_unit_of_work import PostgresStore
@@ -18,9 +19,9 @@ def runtime(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{tmp_path / 'runtime.db'}")
     crm_db.Base.metadata.create_all(engine)
     factory = sessionmaker(engine, expire_on_commit=False)
-    monkeypatch.setattr(crm_db, "_Session", factory)
-    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
-    monkeypatch.setattr(crm_db, "crm_pg_enabled", lambda: True)
+    monkeypatch.setattr(crm_engine, "_Session", factory)
+    monkeypatch.setattr(crm_engine, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_engine, "crm_pg_enabled", lambda: True)
     st = PostgresStore()
     monkeypatch.setattr(storage, "store", st)
     payload = storage.CRMState().payload()

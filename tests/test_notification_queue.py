@@ -9,6 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from bot import crm_db
+from services.crm.infrastructure.database import engine as crm_engine
 from bot.crm_core_models import NotificationJob
 from bot.crm_transactions import bind_session, current_session
 from bot.notification_queue import claim_one, deliver_notifications, enqueue, finish
@@ -19,8 +20,8 @@ def queue(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{tmp_path / 'queue.db'}")
     crm_db.Base.metadata.create_all(engine)
     factory = sessionmaker(engine, expire_on_commit=False)
-    monkeypatch.setattr(crm_db, "_Session", factory)
-    monkeypatch.setattr(crm_db, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_engine, "_Session", factory)
+    monkeypatch.setattr(crm_engine, "init_crm_db", lambda: None)
     with factory.begin() as db:
         enqueue(db, "notice", chat_id=7, text="Ready")
     yield factory
