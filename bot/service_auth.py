@@ -165,7 +165,7 @@ def _check(request: Request, body: bytes, operation: str, needs_session: bool) -
     if operation not in key.scopes:
         _deny(403, "scope_denied", "Ключ не имеет права на эту операцию")
     role = _actor_role(acting)
-    if not role:
+    if not role and operation != "role.select":
         _deny(403, "actor_not_authorized", "Пользователь не имеет действующей роли в CRM")
     if role in ADMIN_ROLES:
         _deny(403, "admin_channel_forbidden", "Сервисный канал не действует от имени администрирования")

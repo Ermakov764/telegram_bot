@@ -126,3 +126,24 @@ class CRMClient:
 
     async def application(self, telegram_id: int, application_id: str) -> dict:
         return await self._call("GET", f"/internal/v1/applications/{application_id}", telegram_id)
+
+    async def select_role(self, telegram_id: int, role: str) -> dict:
+        """Choose a role before a session exists; the CRM decides whether it is allowed."""
+        return await self._send("POST", "/internal/v1/role", acting_user_id=telegram_id, body={"role": role})
+
+    async def create_draft(self, telegram_id: int) -> dict:
+        return await self._call("POST", "/internal/v1/applications/drafts", telegram_id, body={})
+
+    async def read_draft(self, telegram_id: int, application_id: str) -> dict:
+        return await self._call("GET", f"/internal/v1/applications/{application_id}/draft", telegram_id)
+
+    async def update_draft(self, telegram_id: int, application_id: str, *, version: int, **fields) -> dict:
+        return await self._call(
+            "PATCH", f"/internal/v1/applications/{application_id}/draft", telegram_id,
+            body={"version": version, **fields},
+        )
+
+    async def submit_application(self, telegram_id: int, application_id: str) -> dict:
+        return await self._call(
+            "POST", f"/internal/v1/applications/{application_id}/submit", telegram_id, body={},
+        )

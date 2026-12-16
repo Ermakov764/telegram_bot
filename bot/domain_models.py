@@ -31,6 +31,7 @@ class ApplicationDraft:
     detailed_form: bool = False
     parts_count: int = 0
     status: str = ApplicationStatus.DRAFT.value
+    draft_version: int = 0
     customer_number: str = ""
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     customer_unread_manager: int = 0
