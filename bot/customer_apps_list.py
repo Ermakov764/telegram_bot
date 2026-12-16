@@ -8,6 +8,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from bot import customer_list_access
 from bot.customer_screen_kind import message_is_customer_apps_list  # noqa: F401
 from bot.keyboards import customer_app_list_label
 from bot.storage import store
@@ -17,22 +18,26 @@ log = logging.getLogger("apps_list")
 APPS_PER_PAGE = 10
 
 
-def _apps_for_mode(uid: int, mode: str) -> list:
+async def _apps_for_mode(uid: int, mode: str) -> list:
     if mode == "unread":
-        return store.customer_apps_with_unread(uid)
-    return store.customer_apps_active(uid)
+        return await customer_list_access.list_unread_apps(uid)
+    return await customer_list_access.list_active_apps(uid)
 
 
-def _sorted_apps(apps: list) -> list:
+async def _orders_by_app(uid: int) -> dict:
+    return {o.application_id: o for o in await customer_list_access.list_orders(uid)}
+
+
+def _sorted_apps(apps: list, orders_by_app: dict) -> list:
     return sorted(
         apps,
-        key=lambda x: (bool((order := store.order_for_application(x.id)) and order.status == "delivered" and not any(d.get("status") == "open" for d in order.disputes)), x.customer_unread_manager, x.created_at),
+        key=lambda x: (bool((order := orders_by_app.get(x.id)) and order.status == "delivered" and not any(d.get("status") == "open" for d in order.disputes)), x.customer_unread_manager, x.created_at),
         reverse=True,
     )
 
 
-def customer_apps_list_text(uid: int, mode: str, page: int) -> tuple[str, int, int, int]:
-    apps = _sorted_apps(_apps_for_mode(uid, mode))
+async def customer_apps_list_text(uid: int, mode: str, page: int, apps: list, orders_by_app: dict) -> tuple[str, int, int, int]:
+    apps = _sorted_apps(apps, orders_by_app)
     total = len(apps)
     if not total and mode == "unread":
         return "<b>Сообщения</b>\nВсе сообщения прочитаны.", 0, 1, 0
@@ -46,9 +51,9 @@ def customer_apps_list_text(uid: int, mode: str, page: int) -> tuple[str, int, i
         "<i>Завершённые работы — в «Мои заказы» → Закрытые.</i>",
     ]
     if mode == "active":
-        total_unread = store.customer_unread_total(uid)
+        total_unread = await customer_list_access.unread_total(uid)
         if total_unread:
-            n_apps = len(store.customer_apps_with_unread(uid))
+            n_apps = len(await customer_list_access.list_unread_apps(uid))
             lines.append(
                 f"Непрочитанных: <b>{total_unread}</b> "
                 f"(в {n_apps} заявк{'ах' if n_apps > 1 else 'е'})"
@@ -66,8 +71,9 @@ def customer_apps_list_kb(
     *,
     page: int,
     pages: int,
+    orders_by_app: dict,
 ) -> InlineKeyboardMarkup:
-    sorted_apps = _sorted_apps(apps)
+    sorted_apps = _sorted_apps(apps, orders_by_app)
     start = page * APPS_PER_PAGE
     chunk = sorted_apps[start : start + APPS_PER_PAGE]
     rows: list[list[InlineKeyboardButton]] = [
@@ -151,12 +157,13 @@ async def purge_other_list_plaques(
         store.clear_customer_apps_list_mid(uid)
 
 
-def _list_payload(
+async def _list_payload(
     uid: int, mode: str, page: int
 ) -> tuple[str, int, int, int, list, InlineKeyboardMarkup]:
-    apps = _apps_for_mode(uid, mode)
-    text, page, pages, total = customer_apps_list_text(uid, mode, page)
-    kb = customer_apps_list_kb(mode, apps, page=page, pages=pages)
+    apps = await _apps_for_mode(uid, mode)
+    orders_by_app = await _orders_by_app(uid)
+    text, page, pages, total = await customer_apps_list_text(uid, mode, page, apps, orders_by_app)
+    kb = customer_apps_list_kb(mode, apps, page=page, pages=pages, orders_by_app=orders_by_app)
     return text, page, pages, total, apps, kb
 
 
@@ -169,7 +176,7 @@ async def edit_customer_apps_list(
     page: int = 0,
 ) -> bool:
     """Обновить список на месте. False — сообщение уже нельзя редактировать."""
-    text, _, _, _, _, kb = _list_payload(uid, mode, page)
+    text, _, _, _, _, kb = await _list_payload(uid, mode, page)
     mid = int(message_id)
     try:
         await bot.edit_message_text(
@@ -228,7 +235,7 @@ async def send_customer_apps_list(
 ) -> None:
     """Новая плашка списка внизу чата (после меню / смены роли)."""
     await purge_other_list_plaques(bot, chat_id, uid, keep=None)
-    text, _, _, _, _, kb = _list_payload(uid, mode, page)
+    text, _, _, _, _, kb = await _list_payload(uid, mode, page)
     sent = await bot.send_message(chat_id, text, reply_markup=kb)
     store.set_customer_apps_list_mid(uid, sent.message_id)
 
@@ -243,7 +250,7 @@ async def navigate_customer_apps_list(
     clicked_message_id: int,
 ) -> None:
     """Одна плашка списка: правим якорь; чужая (старая) плашка с кнопки — удаляем."""
-    text, _, _, _, _, kb = _list_payload(uid, mode, page)
+    text, _, _, _, _, kb = await _list_payload(uid, mode, page)
     clicked = int(clicked_message_id)
     anchor = store.get_customer_apps_list_mid(uid)
     edit_mid = clicked
@@ -299,7 +306,7 @@ async def show_customer_apps_list(
         await _delete_list_message(bot, chat_id, anchor)
         store.clear_customer_apps_list_mid(uid)
 
-    text, _, _, _, _, kb = _list_payload(uid, mode, page)
+    text, _, _, _, _, kb = await _list_payload(uid, mode, page)
     sent = await target.answer(text, reply_markup=kb)
     store.set_customer_apps_list_mid(uid, sent.message_id)
 

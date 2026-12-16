@@ -5,6 +5,7 @@ from __future__ import annotations
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from bot import customer_list_access
 from bot.customer_apps_list import (
     purge_other_list_plaques,
     _delete_list_message,
@@ -16,18 +17,18 @@ from bot.storage import store
 ORDERS_PER_PAGE = 10
 
 
-def _orders_for_mode(uid: int, mode: str) -> list:
+async def _orders_for_mode(uid: int, mode: str) -> list:
     if mode in ("archive", "closed"):
-        return store.customer_orders_archive(uid)
-    return store.customer_orders_active(uid)
+        return await customer_list_access.list_archive_orders(uid)
+    return await customer_list_access.list_active_orders(uid)
 
 
 def _sorted_orders(orders: list) -> list:
     return sorted(orders, key=lambda x: x.created_at, reverse=True)
 
 
-def customer_orders_list_text(uid: int, mode: str, page: int) -> tuple[str, int, int, int]:
-    orders = _sorted_orders(_orders_for_mode(uid, mode))
+async def customer_orders_list_text(uid: int, mode: str, page: int, orders: list) -> tuple[str, int, int, int]:
+    orders = _sorted_orders(orders)
     total = len(orders)
     if not total:
         title = (
@@ -119,11 +120,11 @@ def customer_orders_list_kb(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _list_payload(
+async def _list_payload(
     uid: int, mode: str, page: int
 ) -> tuple[str, int, int, int, list, InlineKeyboardMarkup]:
-    orders = _orders_for_mode(uid, mode)
-    text, page, pages, total = customer_orders_list_text(uid, mode, page)
+    orders = await _orders_for_mode(uid, mode)
+    text, page, pages, total = await customer_orders_list_text(uid, mode, page, orders)
     kb = customer_orders_list_kb(mode, orders, page=page, pages=pages)
     return text, page, pages, total, orders, kb
 
@@ -137,7 +138,7 @@ async def navigate_customer_orders_list(
     *,
     clicked_message_id: int,
 ) -> None:
-    text, _, _, _, _, kb = _list_payload(uid, mode, page)
+    text, _, _, _, _, kb = await _list_payload(uid, mode, page)
     clicked = int(clicked_message_id)
     anchor = store.get_customer_apps_list_mid(uid)
     edit_mid = clicked
@@ -180,7 +181,7 @@ async def send_customer_orders_list(
     page: int = 0,
 ) -> None:
     await purge_other_list_plaques(bot, chat_id, uid, keep=None)
-    text, _, _, _, _, kb = _list_payload(uid, mode, page)
+    text, _, _, _, _, kb = await _list_payload(uid, mode, page)
     sent = await bot.send_message(chat_id, text, reply_markup=kb)
     store.set_customer_apps_list_mid(uid, sent.message_id)
 
@@ -210,7 +211,7 @@ async def show_customer_orders_list(
         )
         return
 
-    text, _, _, _, _, kb = _list_payload(uid, mode, page)
+    text, _, _, _, _, kb = await _list_payload(uid, mode, page)
     sent = await target.answer(text, reply_markup=kb)
     store.set_customer_apps_list_mid(uid, sent.message_id)
 

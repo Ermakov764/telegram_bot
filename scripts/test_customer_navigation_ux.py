@@ -31,7 +31,7 @@ async def main():
             st.set_customer_active_dialog(10, first.id)
             labels = [button.text for row in main_menu_kb("customer", customer_unread=2).keyboard for button in row]
             assert "Мои заказы" in labels and "Сообщения (2)" in labels
-            assert customer_apps_list._apps_for_mode(10, "unread") == [second]
+            assert await customer_apps_list._apps_for_mode(10, "unread") == [second]
             assert customer_apps_list.parse_list_callback("cust:list:unread:1") == ("unread", 1)
             body = customer_notify._notify_body(second, kind="message", n=2, hint=None)
             assert "Практика" in body
