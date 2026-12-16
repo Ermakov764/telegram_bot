@@ -66,8 +66,8 @@ function checkDownload() {
 }
 
 (async () => {
-  await checkClient('admin_v1', 'AdminAPI');
-  await checkClient('superuser_v1', 'OwnerAPI');
+  await checkClient('admin', 'AdminAPI');
+  await checkClient('superuser', 'OwnerAPI');
   checkDownload();
   console.log('PASS shared API errors, auth isolation, JSON, multipart, binary and download cleanup');
 })().catch(error => { console.error(error); process.exit(1); });

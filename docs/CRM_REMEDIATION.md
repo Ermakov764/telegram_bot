@@ -6,7 +6,7 @@
 - **CRM-04/05:** idempotency lease, `GET /api/manager/requests/{id}/commands/{key}`, optional `CRM_DATABASE_URL` outbox/journal (`bot/crm_db.py`, `bot/crm_outbox.py`).
 - **CRM-02/07:** `row_lite`, `GET …/conversation`, hydrate detail on demand.
 
-## Frontend (`webapp/manager_v2`)
+## Frontend (`webapp/manager`)
 
 - **CRM-01:** incremental `appendChatMessages` when overlays/focus active (`integration.js`).
 - **CRM-02:** cursor sync, `chatNewJump`, lite bootstrap does not wipe `logs`.

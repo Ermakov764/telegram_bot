@@ -74,7 +74,7 @@ WEBAPP_LISTEN=1
 
 ## Mini App менеджера (V2)
 
-API и статика: `http://127.0.0.1:8787` (при `WEBAPP_LISTEN=1`). Точка входа Mini App — корень `/` (разметка `webapp/manager_v2`).
+API и статика: `http://127.0.0.1:8787` (при `WEBAPP_LISTEN=1`). Точка входа Mini App — корень `/` (разметка `webapp/manager`).
 
 На ширине до 1280px включён адаптивный слой **Responsive UX V2.29** (`responsive.css`, `viewport.js`, `responsive.js`); спецификация — `docs/TZ_Responsive_UX.md`. В чате макросы хранятся на сервере (`/api/manager/message-templates` и `executor-message-templates`), на телефоне доступны через «ϟ Макросы» / «Изменить».
 
@@ -230,10 +230,10 @@ telegram_bot/
   bot/                    # CRM API, Telegram и общая бизнес-логика
   services/file_service/  # Исполняемый файловый сервис UFS
   webapp/
-    manager_v2/           # Основная панель менеджера
+    manager/           # Основная панель менеджера
     manager_chat/         # Экран переписки /manager/chat
-    admin_v1/             # Панель администратора
-    superuser_v1/         # Панель владельца
+    admin/             # Панель администратора
+    superuser/         # Панель владельца
     customer/             # Экраны заказчика
     executor/             # Экраны исполнителя
     shared/               # Общие frontend-компоненты
@@ -247,7 +247,7 @@ telegram_bot/
 ```
 
 Основная панель менеджера открывается по `/`, экран переписки — по `/manager/chat`.
-Название `manager_v2` сохранено для действующей панели и её тестов. Каталог
+Название `manager` сохранено для действующей панели и её тестов. Каталог
 `docs/ufs_reference` содержит исходные материалы проектирования и приёмки.
 Код UFS, его зависимости и контейнер находятся в `services/file_service`.
 

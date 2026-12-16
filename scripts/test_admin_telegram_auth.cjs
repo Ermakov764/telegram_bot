@@ -16,7 +16,7 @@ async function check(folder, apiName, source) {
     },
   };
   vm.createContext(context);
-  for (const file of ['webapp/manager_v2/telegram-auth.js', 'webapp/shared/api-client.js', `webapp/${folder}/api.js`]) {
+  for (const file of ['webapp/manager/telegram-auth.js', 'webapp/shared/api-client.js', `webapp/${folder}/api.js`]) {
     vm.runInContext(fs.readFileSync(file, 'utf8'), context);
   }
   if (source === 'delayed') {
@@ -32,7 +32,7 @@ async function check(folder, apiName, source) {
   assert.equal(external.href, 'https://other.test/owner');
 }
 (async () => {
-  for (const [folder, name] of [['admin_v1', 'AdminAPI'], ['superuser_v1', 'OwnerAPI']]) {
+  for (const [folder, name] of [['admin', 'AdminAPI'], ['superuser', 'OwnerAPI']]) {
     for (const source of ['hash', 'delayed']) await check(folder, name, source);
   }
   console.log('PASS administrative launch hash, delayed SDK, internal navigation and external-link isolation');

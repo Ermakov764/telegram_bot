@@ -36,7 +36,7 @@ def _ufs_get(path: str) -> dict:
 
 @router.get("/page", response_class=HTMLResponse)
 async def admin_page(user: WebAppUser = Depends(file_admin)):
-    path = Path(__file__).resolve().parent.parent / "webapp" / "manager_v2" / "ufs_admin.html"
+    path = Path(__file__).resolve().parent.parent / "webapp" / "manager" / "ufs_admin.html"
     return HTMLResponse(path.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
 
 

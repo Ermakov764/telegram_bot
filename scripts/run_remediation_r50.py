@@ -91,17 +91,17 @@ def static_checks() -> None:
         (ROOT / "bot/manager_panel_api.py").read_text()
         + (ROOT / "bot/manager_files_api.py").read_text()
     )
-    resp = (ROOT / "webapp/manager_v2/responsive.js").read_text()
+    resp = (ROOT / "webapp/manager/responsive.js").read_text()
     admin = (ROOT / "bot/ufs_admin_api.py").read_text()
-    html = (ROOT / "webapp/manager_v2/ufs_admin.html").read_text()
+    html = (ROOT / "webapp/manager/ufs_admin.html").read_text()
     worker = (FS / "app/workers/runner.py").read_text()
     routes = (FS / "app/api/routes.py").read_text()
     models = (FS / "app/models.py").read_text()
     registry = (FS / "app/processors/registry.py").read_text()
     archive = (FS / "app/processors/archive.py").read_text()
-    integ = (ROOT / "webapp/manager_v2/integration.js").read_text()
-    app_js = (ROOT / "webapp/manager_v2/app.js").read_text()
-    vp = (ROOT / "webapp/manager_v2/viewport.js").read_text()
+    integ = (ROOT / "webapp/manager/integration.js").read_text()
+    app_js = (ROOT / "webapp/manager/app.js").read_text()
+    vp = (ROOT / "webapp/manager/viewport.js").read_text()
 
     live = ufs_live()
     if not live:
@@ -144,9 +144,9 @@ def static_checks() -> None:
     record("R38", "passed" if "quoteSaveTimer" in integ else "failed", "quote draft debounce", "static")
     record("R39", "passed" if "incomingSeq" in integ else "failed", "stale snapshot guard", "static")
     record("R40", "passed" if "payment.reject" in integ else "failed", "reject payment path", "static")
-    record("R41", "passed" if "ManagerFormController" in (ROOT / "webapp/manager_v2/form-controller.js").read_text() else "failed", "quote wizard", "static")
+    record("R41", "passed" if "ManagerFormController" in (ROOT / "webapp/manager/form-controller.js").read_text() else "failed", "quote wizard", "static")
     record("R43", "passed" if "previewBlobBudget" in integ else "failed", "preview blob LRU", "static")
-    record("R45", "passed" if "Idempotency-Key" in (ROOT / "webapp/manager_v2/api.js").read_text() else "failed", "command idempotency", "static")
+    record("R45", "passed" if "Idempotency-Key" in (ROOT / "webapp/manager/api.js").read_text() else "failed", "command idempotency", "static")
     record("R50", "passed" if "kanban" in app_js.lower() or "board" in app_js.lower() else "failed", "desktop board preserved", "static")
     record("R08", "passed" if "office" in registry else "failed", "office processor registered", "static")
     record("R09", "passed" if "version_no" in models else "failed", "version model", "static")
@@ -238,7 +238,7 @@ def ui_viewport_checks() -> None:
             record(rid, "skipped" if not STRICT else "blocked", "playwright not installed", "ui")
         return
 
-    admin_html = ROOT / "webapp/manager_v2/ufs_admin.html"
+    admin_html = ROOT / "webapp/manager/ufs_admin.html"
     viewports = [(320, 568), (390, 844), (1024, 768), (844, 390), (1920, 1080)]
     overflow_any = False
     with sync_playwright() as p:

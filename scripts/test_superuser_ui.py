@@ -8,7 +8,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-OWNER = ROOT / "webapp" / "superuser_v1"
+OWNER = ROOT / "webapp" / "superuser"
 
 
 def mock_api() -> str:

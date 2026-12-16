@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 
-const source = fs.readFileSync("webapp/manager_v2/api.js", "utf8");
+const source = fs.readFileSync("webapp/manager/api.js", "utf8");
 const classes = { add() {}, toggle() {}, contains() { return false; } };
 const style = () => ({ setProperty() {} });
 const button = { hidden: true, addEventListener(event, callback) { this[event] = callback; } };

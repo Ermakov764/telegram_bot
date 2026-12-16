@@ -6,7 +6,7 @@ exclude = [
     ".venv",
     "__pycache__",
     "webapp/manager_chat/vendor",
-    "webapp/manager_v2/vendor",
+    "webapp/manager/vendor",
 ]
 
 [tool.ruff.lint]

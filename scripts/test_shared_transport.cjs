@@ -54,7 +54,7 @@ async function main() {
   }}), /body aborted/);
   const blob = await api.readResponse(new Response('%PDF-test'), {blob: true});
   assert.equal(await blob.text(), '%PDF-test');
-  for (const folder of ['manager_chat', 'manager_v2', 'customer/payment', 'executor/payments']) {
+  for (const folder of ['manager_chat', 'manager', 'customer/payment', 'executor/payments']) {
     const html = fs.readFileSync(`webapp/${folder}/index.html`, 'utf8');
     assert.ok(html.includes('/shared-static/api-client.js'), folder);
   }

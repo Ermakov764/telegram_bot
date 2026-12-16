@@ -56,14 +56,14 @@ def main() -> int:
         if miss:
             failed.append(f"{screen.get('id')}: markers {miss}")
 
-    integ = (ROOT / "webapp/manager_v2/integration.js").read_text(encoding="utf-8")
+    integ = (ROOT / "webapp/manager/integration.js").read_text(encoding="utf-8")
     for sid, hooks in UI_HOOKS.items():
         miss = [h for h in hooks if h not in integ]
         if miss:
             failed.append(f"{sid}: ui {miss}")
 
-    tools = (ROOT / "webapp/manager_v2/ufs_tools.js").read_text(encoding="utf-8")
-    api_js = (ROOT / "webapp/manager_v2/api.js").read_text(encoding="utf-8")
+    tools = (ROOT / "webapp/manager/ufs_tools.js").read_text(encoding="utf-8")
+    api_js = (ROOT / "webapp/manager/api.js").read_text(encoding="utf-8")
     for sid, hooks in TOOLS_HOOKS.items():
         miss = [h for h in hooks if h not in tools and h not in integ and h not in api_js]
         if miss:

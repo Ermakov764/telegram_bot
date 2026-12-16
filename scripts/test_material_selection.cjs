@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
-const source = fs.readFileSync('webapp/manager_v2/integration.js', 'utf8');
+const source = fs.readFileSync('webapp/manager/integration.js', 'utf8');
 const start = source.indexOf('const pendingMaterialSelections = new Map();');
 const end = source.indexOf('\n$("reloadSnapshot")', start);
 let listener;

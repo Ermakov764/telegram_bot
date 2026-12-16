@@ -1,6 +1,6 @@
 from pathlib import Path
 from playwright.sync_api import sync_playwright
-js=Path('webapp/admin_v1/admin_preview.js').read_text()
+js=Path('webapp/admin/admin_preview.js').read_text()
 with sync_playwright() as p:
  browser=p.chromium.launch(headless=True,args=['--no-sandbox'])
  page=browser.new_page(viewport={'width':390,'height':844})

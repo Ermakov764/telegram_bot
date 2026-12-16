@@ -120,7 +120,7 @@ async def main() -> None:
     out = (
         Path(__file__).resolve().parent.parent
         / "docs"
-        / "responsive_ux_v29"
+        / "responsive_ux"
         / "tests"
         / "production_results.json"
     )

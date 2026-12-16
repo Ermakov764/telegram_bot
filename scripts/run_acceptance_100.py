@@ -256,22 +256,22 @@ def unit_tests(ctx: Ctx) -> None:
     record("T59", "executor" in manager_src and "can_act" in manager_src, "executor ACL fields", "unit")
     record("T60", "receipt" in (ROOT / "bot/payment_receipt_util.py").read_text(), "receipt util", "unit")
     record("T61", "transfer" in manager_src.lower() or "revoke" in manager_src.lower(), "transfer/revoke CRM", "unit")
-    fc = (ROOT / "webapp/manager_v2/form-controller.js").read_text()
-    integ = (ROOT / "webapp/manager_v2/integration.js").read_text()
+    fc = (ROOT / "webapp/manager/form-controller.js").read_text()
+    integ = (ROOT / "webapp/manager/integration.js").read_text()
     record("T85", "ManagerFormController" in fc and ("noteDrafts" in integ or "dirty" in fc), "form-controller drafts", "unit")
     record("T86", "addEventListener" in integ and "chat" in integ.lower(), "integration chat events", "unit")
     record("T87", "ensureManagerRowHydrated" in integ or "_lite" in integ, "lite bootstrap API", "unit")
-    api_js = (ROOT / "webapp/manager_v2/api.js").read_text()
+    api_js = (ROOT / "webapp/manager/api.js").read_text()
     record("T88", "Idempotency-Key" in api_js, "idempotency-key on commands", "unit")
     record("T89", "409" in integ, "409 on command conflict UI", "unit")
-    app_js = (ROOT / "webapp/manager_v2/app.js").read_text()
+    app_js = (ROOT / "webapp/manager/app.js").read_text()
     record("T90", "Idempotency-Key" in api_js and "manifest" in app_js.lower(), "delivery manifest idempotency", "unit")
     record("T91", "connectionBanner" in integ, "connection banner offline", "unit")
-    vp = (ROOT / "webapp/manager_v2/viewport.js").read_text() if (ROOT / "webapp/manager_v2/viewport.js").is_file() else ""
+    vp = (ROOT / "webapp/manager/viewport.js").read_text() if (ROOT / "webapp/manager/viewport.js").is_file() else ""
     record("T92", "visualViewport" in vp or "resize" in vp, "viewport listeners", "unit")
-    record("T93", "aria-label" in (ROOT / "webapp/manager_v2/responsive.js").read_text(), "aria on UI", "unit")
+    record("T93", "aria-label" in (ROOT / "webapp/manager/responsive.js").read_text(), "aria on UI", "unit")
     record("T94", "tg-theme" in api_js, "tg-theme CSS hook", "unit")
-    admin_html = (ROOT / "webapp/manager_v2/ufs_admin.html").read_text()
+    admin_html = (ROOT / "webapp/manager/ufs_admin.html").read_text()
     record("T96", "health" in admin_html.lower(), "admin health UI", "unit")
     compose = (ROOT / "docker-compose.ufs.yml").read_text()
     record("T97", "ufs-worker" in compose or "worker" in compose, "UFS worker service in compose", "unit")
@@ -299,19 +299,19 @@ def gateway_tests(ctx: Ctx) -> None:
 
 
 def ui_static_tests(ctx: Ctx) -> None:
-    js = (ROOT / "webapp/manager_v2/integration.js").read_text()
+    js = (ROOT / "webapp/manager/integration.js").read_text()
     record("T74", "next_cursor" in (FS / "app/domain.py").read_text() or "cursor" in js, "pagination", "ui")
     record("T75", "fileRegistry" in js, "selection registry", "ui")
     record("T76", "uxPreviewGeneration" in js and "stale()" in js, "preview generation token", "ui")
     record("T77", "previewBlobBudget" in js, "blob budget LRU", "ui")
-    record("T78", (ROOT / "webapp/manager_v2/responsive.css").exists(), "responsive css", "ui")
-    record("T79", (ROOT / "webapp/manager_v2/responsive.js").exists(), "responsive js", "ui")
-    app_js = (ROOT / "webapp/manager_v2/app.js").read_text().lower()
+    record("T78", (ROOT / "webapp/manager/responsive.css").exists(), "responsive css", "ui")
+    record("T79", (ROOT / "webapp/manager/responsive.js").exists(), "responsive js", "ui")
+    app_js = (ROOT / "webapp/manager/app.js").read_text().lower()
     record("T80", "kanban" in app_js or "board" in app_js, "desktop kanban", "ui")
-    record("T81", (ROOT / "webapp/manager_v2/viewport.js").is_file(), "viewport module", "ui")
-    record("T82", "visualViewport" in (ROOT / "webapp/manager_v2/viewport.js").read_text(), "safe area", "ui")
-    record("T83", "tg-theme-dark" in (ROOT / "webapp/manager_v2/api.js").read_text(), "theme", "ui")
-    record("T84", "dialog-manager" in str(list((ROOT / "webapp/manager_v2").glob("*.js"))), "dialogs", "ui")
+    record("T81", (ROOT / "webapp/manager/viewport.js").is_file(), "viewport module", "ui")
+    record("T82", "visualViewport" in (ROOT / "webapp/manager/viewport.js").read_text(), "safe area", "ui")
+    record("T83", "tg-theme-dark" in (ROOT / "webapp/manager/api.js").read_text(), "theme", "ui")
+    record("T84", "dialog-manager" in str(list((ROOT / "webapp/manager").glob("*.js"))), "dialogs", "ui")
 
 
 def playwright_smoke(ctx: Ctx) -> None:
@@ -325,7 +325,7 @@ def playwright_smoke(ctx: Ctx) -> None:
         for tid in ("T33", "T34", "T35", "T38", "T42"):
             record(tid, not STRICT, "SKIP_PLAYWRIGHT=1", "ui")
         return
-    admin_html = ROOT / "webapp/manager_v2/ufs_admin.html"
+    admin_html = ROOT / "webapp/manager/ufs_admin.html"
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(viewport={"width": 390, "height": 844})

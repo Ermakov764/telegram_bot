@@ -157,9 +157,9 @@ OCR: Tesseract rus+eng, page coordinates, confidence, признаки нечи�
 | bot/manager_panel_commands.py, manager_panel_work.py | решения и manifests по immutable version IDs, единый бизнес-слой |
 | bot/customer_acceptance.py, handlers/customer.py, executor_notify.py, executor_offers.py | выдача/повторное получение/приёмка по одному манифесту, полный список замечаний, approved stage packages |
 | bot/storage.py | миграция mapping к PostgreSQL, не запускать несколько процессов на одном JSON |
-| webapp/manager_v2/viewer.js | renderer registry, PDF.js, spreadsheet, images, archive, media, diff/OCR, lifecycle |
-| webapp/manager_v2/integration.js, api.js | capabilities/job events, cancellation, progress, cache cleanup, API compatibility, scoped state |
-| webapp/manager_v2/responsive.js, navigation.js, viewport.js, dialog-manager.js, form-controller.js | вложенная навигация, focus, keyboard, selection/drafts, не закрывать при фоновых обновлениях |
+| webapp/manager/viewer.js | renderer registry, PDF.js, spreadsheet, images, archive, media, diff/OCR, lifecycle |
+| webapp/manager/integration.js, api.js | capabilities/job events, cancellation, progress, cache cleanup, API compatibility, scoped state |
+| webapp/manager/responsive.js, navigation.js, viewport.js, dialog-manager.js, form-controller.js | вложенная навигация, focus, keyboard, selection/drafts, не закрывать при фоновых обновлениях |
 | scripts/test_manager_file_preview.py, test_manager_panel_v2.py | расширить regression + fixtures и integration с S3/DB/AV |
 
 Миграция: (1) inventory текущих JSON файлов и Telegram file_id, backup/restore rehearsal; (2) новая схема и mapping legacy_id→UUID/version, idempotent import с checksum и журналом ошибок; (3) новые загрузки через File Service за feature flag, legacy read fallback только после ACL; (4) backfill оригиналов из Telegram в пределах API, явно отметить недоступные, сверить количество и хеши где возможно; (5) shadow compare metadata/manifests, не выполнять двойные финансовые команды; (6) cutover на чтение новой схемы с проверкой целостности; (7) старые записи read-only до утверждения, rollback сохраняет новые загрузки через adapter, не теряет файлы. Не удалять legacy до проверенного восстановления. Старые API и Telegram обработчики обязаны использовать те же инварианты. Не включать demo режим в production.

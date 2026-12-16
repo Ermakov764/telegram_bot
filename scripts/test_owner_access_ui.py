@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright
 
 
 def main() -> None:
-    script = Path("webapp/admin_v1/admin.js").read_text(encoding="utf-8")
+    script = Path("webapp/admin/admin.js").read_text(encoding="utf-8")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
         page = browser.new_page(viewport={"width": 390, "height": 844})
@@ -14,7 +14,7 @@ def main() -> None:
             '<div id="boot"></div><section id="adRoot" hidden></section>'
             '<dialog id="adDialog"></dialog><div id="adToast" hidden></div>'
         )
-        page.add_style_tag(content=Path("webapp/admin_v1/admin.css").read_text())
+        page.add_style_tag(content=Path("webapp/admin/admin.css").read_text())
         page.evaluate("""() => {
             window.invites = [];
             window.calls = [];

@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync('webapp/manager_v2/integration.js', 'utf8');
+const source = fs.readFileSync('webapp/manager/integration.js', 'utf8');
 const start = source.indexOf('async function sendIntegratedChat(row) {');
 const end = source.indexOf('\nconst originalPreviewFile', start);
 assert(start >= 0 && end > start);

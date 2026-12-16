@@ -15,9 +15,9 @@ WEBAPP_DIR = Path(__file__).resolve().parent.parent / "webapp" / "manager_chat"
 CUSTOMER_PAYMENT_DIR = (
     Path(__file__).resolve().parent.parent / "webapp" / "customer" / "payment"
 )
-MANAGER_V2_DIR = WEBAPP_DIR.parent / "manager_v2"
-ADMIN_DIR = WEBAPP_DIR.parent / "admin_v1"
-OWNER_DIR = WEBAPP_DIR.parent / "superuser_v1"
+MANAGER_DIR = WEBAPP_DIR.parent / "manager"
+ADMIN_DIR = WEBAPP_DIR.parent / "admin"
+OWNER_DIR = WEBAPP_DIR.parent / "superuser"
 
 router = APIRouter()
 
@@ -78,14 +78,14 @@ async def manager_chat_index() -> HTMLResponse:
     )
 
 
-def _manager_v2_bundle_names(kind: str) -> tuple[str, ...]:
+def _manager_bundle_names(kind: str) -> tuple[str, ...]:
     """Return the panel-v2 assets in the exact order used by index.html."""
-    html = (MANAGER_V2_DIR / "index.html").read_text(encoding="utf-8")
+    html = (MANAGER_DIR / "index.html").read_text(encoding="utf-8")
     pattern = _MANAGER_V2_CSS_TAG_RE if kind == "css" else _MANAGER_V2_JS_TAG_RE
     return tuple(pattern.findall(html))
 
 
-def _manager_v2_bundle(kind: str) -> tuple[bytes, str]:
+def _manager_bundle(kind: str) -> tuple[bytes, str]:
     """Concatenate panel scripts/styles so a slow tunnel needs few requests.
 
     The Mini App is often opened through a free SSH tunnel.  Eighteen separate
@@ -94,9 +94,9 @@ def _manager_v2_bundle(kind: str) -> tuple[bytes, str]:
     GZipMiddleware compress a single response.
     """
     chunks: list[str] = []
-    for name in _manager_v2_bundle_names(kind):
-        path = (MANAGER_V2_DIR / name).resolve()
-        if path.parent != MANAGER_V2_DIR.resolve() or not path.is_file():
+    for name in _manager_bundle_names(kind):
+        path = (MANAGER_DIR / name).resolve()
+        if path.parent != MANAGER_DIR.resolve() or not path.is_file():
             continue
         body = path.read_text(encoding="utf-8")
         # A top-level semicolon is harmless in JS but starts an invalid CSS
@@ -109,9 +109,9 @@ def _manager_v2_bundle(kind: str) -> tuple[bytes, str]:
 
 @router.get("/manager-static/__bundle.css", include_in_schema=False)
 @router.get("/manager-static/__bundle.js", include_in_schema=False)
-async def manager_v2_bundle(request: Request) -> Response:
+async def manager_bundle(request: Request) -> Response:
     kind = "css" if request.url.path.endswith(".css") else "js"
-    body, media_type = _manager_v2_bundle(kind)
+    body, media_type = _manager_bundle(kind)
     return Response(
         content=body,
         media_type=media_type,
@@ -122,10 +122,10 @@ async def manager_v2_bundle(request: Request) -> Response:
 @router.get("/")
 @router.get("/manager-v2")
 async def manager_index() -> HTMLResponse:
-    html = (MANAGER_V2_DIR / "index.html").read_text(encoding="utf-8")
-    build = max(int(path.stat().st_mtime) for path in MANAGER_V2_DIR.iterdir() if path.is_file())
-    css_names = _manager_v2_bundle_names("css")
-    js_names = _manager_v2_bundle_names("js")
+    html = (MANAGER_DIR / "index.html").read_text(encoding="utf-8")
+    build = max(int(path.stat().st_mtime) for path in MANAGER_DIR.iterdir() if path.is_file())
+    css_names = _manager_bundle_names("css")
+    js_names = _manager_bundle_names("js")
     if css_names:
         html = _MANAGER_V2_CSS_TAG_RE.sub("", html)
         html = html.replace(
@@ -204,8 +204,8 @@ async def superuser_panel_index() -> HTMLResponse:
 
 @router.get("/manager/staff-inbox")
 async def staff_inbox_index() -> HTMLResponse:
-    html = (MANAGER_V2_DIR / "staff-inbox.html").read_text(encoding="utf-8")
-    build = max(int(path.stat().st_mtime) for path in MANAGER_V2_DIR.iterdir() if path.is_file())
+    html = (MANAGER_DIR / "staff-inbox.html").read_text(encoding="utf-8")
+    build = max(int(path.stat().st_mtime) for path in MANAGER_DIR.iterdir() if path.is_file())
     html = html.replace("__BUILD__", str(build))
     prod = "1" if settings.webapp_production else "0"
     html = html.replace("</head>", f'<meta name="webapp-production" content="{prod}"></head>')

@@ -9,8 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> None:
-    script = (ROOT / "webapp/admin_v1/admin.js").read_text(encoding="utf-8")
-    css = (ROOT / "webapp/admin_v1/admin.css").read_text(encoding="utf-8")
+    script = (ROOT / "webapp/admin/admin.js").read_text(encoding="utf-8")
+    css = (ROOT / "webapp/admin/admin.css").read_text(encoding="utf-8")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
         page = browser.new_page(viewport={"width": 1280, "height": 900})

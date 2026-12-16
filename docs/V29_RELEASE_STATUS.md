@@ -4,7 +4,7 @@
 
 | Область | Статус | Где в коде / проверка |
 |--------|--------|------------------------|
-| **Модули** (`navigation.js`, `dialog-manager.js`, `form-controller.js`, `viewer.js`…) | **Готово** | `webapp/manager_v2/index.html` — порядок скриптов; логика не дублируется в `app.js` |
+| **Модули** (`navigation.js`, `dialog-manager.js`, `form-controller.js`, `viewer.js`…) | **Готово** | `webapp/manager/index.html` — порядок скриптов; логика не дублируется в `app.js` |
 | **Серверный черновик quote** (revision / conflict) | **Готово** | `PUT /api/manager/requests/{id}/quote-draft` + `If-Match`; UI: `integration.js` (`saveQuoteDraft`, 409 → обновление снимка); команда `quote.save_draft` |
 | **Office / PDF / ZIP / медиа** | **Готово** | `file_preview` v2: визуальный PDF (iframe+blob), текст PDF, xls/xlsx, doc/docx (LO), pptx, csv/txt, листинг zip/rar/7z, audio/video; download с `Range`; см. `FILE_PREVIEW_API.md` |
 | **UX-03 — 250+ карточек, серверный поиск/пагинация** | **Готово** | `GET /api/manager/requests` (`manager_panel_list.py`); lite bootstrap + `GET /requests/{id}`; мобильная доска + **десктоп** список/канбан через `navigation.js`; тест `scripts/test_manager_list_api.py` |

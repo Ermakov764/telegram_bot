@@ -1393,12 +1393,12 @@ app.include_router(manager_files_router)
 app.include_router(ufs_admin_router)
 from bot.manager_material_links import router as material_links_router
 app.include_router(material_links_router)
-app.mount("/manager-static", StaticFiles(directory=WEBAPP_DIR.parent / "manager_v2"), name="manager_panel_static")
+app.mount("/manager-static", StaticFiles(directory=WEBAPP_DIR.parent / "manager"), name="manager_panel_static")
 app.mount("/shared-static", StaticFiles(directory=WEBAPP_DIR.parent / "shared"), name="shared_static")
-ADMIN_DIR = WEBAPP_DIR.parent / "admin_v1"
+ADMIN_DIR = WEBAPP_DIR.parent / "admin"
 if ADMIN_DIR.is_dir():
     app.mount("/admin-static", StaticFiles(directory=ADMIN_DIR), name="admin_panel_static")
-OWNER_DIR = WEBAPP_DIR.parent / "superuser_v1"
+OWNER_DIR = WEBAPP_DIR.parent / "superuser"
 if OWNER_DIR.is_dir():
     app.mount("/owner-static", StaticFiles(directory=OWNER_DIR), name="owner_panel_static")
 

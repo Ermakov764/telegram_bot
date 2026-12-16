@@ -31,7 +31,7 @@ def linked_application(token):
 async def materials_page(token: str):
     from pathlib import Path
     linked_application(token)
-    path = Path(__file__).resolve().parent.parent / "webapp" / "manager_v2" / "materials.html"
+    path = Path(__file__).resolve().parent.parent / "webapp" / "manager" / "materials.html"
     return HTMLResponse(path.read_text(), headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"})
 
 

@@ -35,7 +35,7 @@ def main() -> int:
         print("SKIP playwright not installed")
         return 0
 
-    html = ROOT / "webapp/manager_v2/index.html"
+    html = ROOT / "webapp/manager/index.html"
     overflow = []
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
