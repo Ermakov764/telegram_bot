@@ -13,6 +13,7 @@ docs
 tools
 services/*
 !services/telegram_service
+!services/crm
 docs/ufs_reference
 tests
 node_modules

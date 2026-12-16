@@ -13,6 +13,7 @@ RUN pip install -r requirements.txt
 
 COPY bot ./bot
 COPY services/telegram_service ./services/telegram_service
+COPY services/crm ./services/crm
 COPY webapp ./webapp
 COPY scripts ./scripts
 
