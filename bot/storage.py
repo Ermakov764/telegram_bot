@@ -514,7 +514,7 @@ class CRMState:
         work = current_working_set()
         if work.state is not self:
             raise RuntimeError("Cannot save a working set from another transaction")
-        work.repository.save(self.payload(include_deferred=False))
+        work.repository.save(self.payload(include_deferred=False), scope=work.scope)
 
     def get_role(self, user_id: int) -> str | None:
         return self.roles.get(user_id)

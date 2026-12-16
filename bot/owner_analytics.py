@@ -130,9 +130,12 @@ def _direct_accruals_for_period(st, start, end) -> int:
     return total
 
 
-def _receipt_rows(st) -> list[dict[str, Any]]:
+def _receipt_rows(st, *, scope=None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    for app in st.applications.values():
+    apps = st.applications.values()
+    if scope is not None:
+        apps = [app for app in apps if app.id in scope]
+    for app in apps:
         order = _order(st, app)
         from bot.payment_facts import receipt_facts
 

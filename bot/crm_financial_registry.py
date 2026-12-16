@@ -17,10 +17,18 @@ ACCOUNTS = {
 }
 
 
-def financial_facts(state):
-    from bot.owner_analytics import _payment_operations
+def financial_facts(state, *, scope=None):
+    from bot.owner_analytics import _receipt_rows
 
-    facts = _payment_operations(state)
+    if scope is None:
+        from bot.owner_analytics import _payment_operations
+
+        facts = _payment_operations(state)
+    else:
+        # Scoped view: only receipts/refunds of the affected applications. Global
+        # facts (payouts, accruals, expenses, advertising) are owned by the full
+        # transaction and must be left untouched by a scoped reconciliation.
+        facts = _receipt_rows(state, scope=scope)
     payouts = {str(row.get("id")): row for row in state.executor_payouts}
     managers = {str(row.get("id")): row for row in state.owner_manager_payouts}
     for fact in facts:
@@ -30,16 +38,17 @@ def financial_facts(state):
         elif fact["type"] == "manager_payout":
             payout = managers.get(fact["id"].removeprefix("manager_payout:"), {})
             fact["party_id"] = payout.get("manager_id")
-    for kind, collection, party_key in (("manager_accrual", state.owner_accruals, "manager_id"),
-                                         ("executor_accrual", state.executor_payouts, "executor_telegram_id")):
-        for row in collection:
-            amount = int(row.get("amount_kopecks") or 0)
-            if row.get("state", row.get("status")) in {"reversed", "cancelled"}:
-                amount = 0
-            facts.append({"id": f"{kind}:{row['id']}", "type": kind, "amount_kopecks": amount,
-                          "actual_at": row.get("created_at"), "actor_id": row.get("created_by"),
-                          "party_id": row.get(party_key) or row.get("executor_id"),
-                          "order_id": row.get("order_id"), "app_id": None})
+    if scope is None:
+        for kind, collection, party_key in (("manager_accrual", state.owner_accruals, "manager_id"),
+                                             ("executor_accrual", state.executor_payouts, "executor_telegram_id")):
+            for row in collection:
+                amount = int(row.get("amount_kopecks") or 0)
+                if row.get("state", row.get("status")) in {"reversed", "cancelled"}:
+                    amount = 0
+                facts.append({"id": f"{kind}:{row['id']}", "type": kind, "amount_kopecks": amount,
+                              "actual_at": row.get("created_at"), "actor_id": row.get("created_by"),
+                              "party_id": row.get(party_key) or row.get("executor_id"),
+                              "order_id": row.get("order_id"), "app_id": None})
     return facts
 
 
@@ -56,12 +65,20 @@ def _journal_values(fact):
                         "source_id": fact["id"], "currency": "RUB"}}
 
 
-def synchronize(db, state):
+def synchronize(db, state, *, scope=None):
     """Record explicit reversals on corrections; never rewrite posted operations."""
     ledger = FinancialLedger(db)
     prior = {row.id: row for row in db.scalars(select(FinancialSource))}
-    current = {row["id"]: _journal_values(row) for row in financial_facts(state)}
-    missing = set(prior) - set(current)
+    current = {row["id"]: _journal_values(row) for row in financial_facts(state, scope=scope)}
+    if scope is None:
+        missing = set(prior) - set(current)
+    else:
+        scoped = set(scope)
+        in_scope_prior = {
+            identifier for identifier, source in prior.items()
+            if str(source.body.get("application_id") or "") in scoped
+        }
+        missing = in_scope_prior - set(current)
     if missing:
         raise DomainError(ErrorCode.CONFLICT, "Нельзя удалить проведённую финансовую операцию. Оформите корректировку.")
     for identifier, values in current.items():

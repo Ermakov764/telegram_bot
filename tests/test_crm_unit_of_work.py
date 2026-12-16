@@ -496,3 +496,55 @@ def test_deferred_conversation_mutations_and_full_export(runtime):
     asyncio.run(scenario())
     with factory() as db:
         assert CRMRepository(db).load()["manager_inbox"] == []
+
+
+def _seed_two_paid_applications(runtime):
+    from bot.domain_models import ApplicationDraft
+
+    st, _ = runtime
+
+    async def seed():
+        async with st.transaction():
+            st.applications["app2"] = ApplicationDraft(id="app2", customer_telegram_id=2)
+            st.applications["app"].payment_schedule = [
+                {"amount_rub": 100, "confirmed_amount_rub": 100, "status": "paid"}]
+            st.applications["app2"].payment_schedule = [
+                {"amount_rub": 50, "confirmed_amount_rub": 50, "status": "paid"}]
+            st.save()
+    asyncio.run(seed())
+    return st
+
+
+def test_scoped_transaction_reconciles_only_scoped_financial_facts(runtime):
+    from bot.crm_core_models import FinancialSource
+
+    st, factory = runtime
+    _seed_two_paid_applications(runtime)
+    with factory() as db:
+        assert len(db.scalars(select(FinancialSource)).all()) == 2
+
+    async def scoped():
+        async with st.transaction(scope={"app"}):
+            st.applications["app"].topic = "scoped change"
+            st.save()
+    asyncio.run(scoped())
+
+    with factory() as db:
+        # The out-of-scope application and its financial source survive.
+        assert db.get(crm_db.ApplicationEntity, "app2") is not None
+        assert len(db.scalars(select(FinancialSource)).all()) == 2
+        assert db.get(crm_db.ApplicationEntity, "app").body["topic"] == "scoped change"
+
+
+def test_scoped_transaction_still_guards_scoped_financial_immutability(runtime):
+    from bot.domain_errors import DomainError
+
+    st, _ = runtime
+    _seed_two_paid_applications(runtime)
+
+    async def scoped():
+        with pytest.raises(DomainError, match="Нельзя удалить проведённую"):
+            async with st.transaction(scope={"app"}):
+                st.applications["app"].payment_schedule = []
+                st.save()
+    asyncio.run(scoped())

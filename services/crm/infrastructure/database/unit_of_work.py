@@ -23,6 +23,7 @@ _current = ContextVar("crm_working_set", default=None)
 class WorkingSet:
     state: object
     repository: CRMRepository
+    scope: set[str] | None = None
     rollback_only: bool = False
     active: bool = True
 
@@ -59,10 +60,10 @@ class PostgresStore:
 
     def save(self):
         work = current_working_set()
-        work.repository.save(work.state.payload(include_deferred=False))
+        work.repository.save(work.state.payload(include_deferred=False), scope=work.scope)
 
     @asynccontextmanager
-    async def transaction(self):
+    async def transaction(self, *, scope=None):
         from bot.storage import CRMState
 
         active = _current.get()
@@ -83,7 +84,7 @@ class PostgresStore:
                 await acquire_database_lock(db)
                 repository = CRMRepository(db)
                 state = CRMState()
-                raw = repository.load(include_conversations=False)
+                raw = repository.load(include_conversations=False, scope=scope)
                 state._load_core(raw)
                 state._load_admin(raw)
                 state._load_executor_owner(raw)
@@ -92,7 +93,7 @@ class PostgresStore:
 
                 defer_conversations(state, repository)
                 state._migrate_payment_schedules()
-                work = WorkingSet(state, repository)
+                work = WorkingSet(state, repository, scope=scope)
                 token = _current.set(work)
                 try:
                     yield work
@@ -101,8 +102,8 @@ class PostgresStore:
                     else:
                         from bot.crm_financial_registry import synchronize
 
-                        synchronize(db, state)
-                        repository.save(state.payload(include_deferred=False))
+                        synchronize(db, state, scope=scope)
+                        repository.save(state.payload(include_deferred=False), scope=scope)
                         if repository.changed:
                             repository.revision().version += 1
                 finally:
@@ -111,12 +112,12 @@ class PostgresStore:
 
 
 @asynccontextmanager
-async def transaction():
+async def transaction(*, scope=None):
     """Runtime transaction boundary, with a no-op adapter for isolated local tests."""
     from bot.storage import store
 
     if isinstance(store, PostgresStore):
-        async with store.transaction() as work:
+        async with store.transaction(scope=scope) as work:
             yield work
     else:
         yield None
