@@ -228,7 +228,11 @@ def manager_ids(st) -> list[int]:
     from bot.config import settings
     from bot.staff_registry import staff_ids_for_role
 
-    ids = set(settings.manager_ids())
+    ids: set[int] = set()
+    try:
+        ids |= set(settings.manager_ids())
+    except Exception:
+        pass
     try:
         ids |= set(staff_ids_for_role("manager"))
     except Exception:
