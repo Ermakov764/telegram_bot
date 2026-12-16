@@ -32,6 +32,8 @@ with TestClient(webapp_api.app) as client:
     for path in (
         "/",
         "/manager/chat",
+        "/static/app.js",
+        "/static/styles.css",
         "/manager-static/__bundle.css",
         "/manager-static/__bundle.js",
         "/customer/payment",

@@ -2,8 +2,8 @@
 
 Отдельный микросервис обработки файлов для CRM `telegram_bot`.
 
-- Спецификация: `../../Universal_File_Service_V1/docs/TECHNICAL_SPEC.md`
-- Контракт API: `../../Universal_File_Service_V1/docs/API_CONTRACT.md`
+- Спецификация: `../../docs/ufs_reference/docs/TECHNICAL_SPEC.md`
+- Контракт API: `../../docs/ufs_reference/docs/API_CONTRACT.md`
 - Интеграция с ботом: `../../docs/UFS_INTEGRATION.md`
 
 ## Запуск

@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WEBAPP = ROOT / "webapp" / "manager_v2"
-OUT = ROOT / "Universal_File_Service_V1" / "tests" / "crm_r40.json"
+OUT = ROOT / "docs/ufs_reference" / "tests" / "crm_r40.json"
 
 
 def record(checks: list, rid: str, ok: bool, note: str, layer: str = "static") -> None:

@@ -19,7 +19,7 @@
 
 **«Биржа интеллектуального труда»** строится как **модульный монолит**: Telegram-бот (Aiogram) и Helpdesk (Telegram Mini App или тот же фронт в браузере) — **тонкие клиенты**; все решения по статусам, деньгам, назначению исполнителя и правам доступа принимает **backend**. Переписка хранится **по заявке/заказу** и по **каналу** (`customer_manager` | `executor_manager`), а не «один чат на контакт». Заказчик и исполнитель **никогда** не общаются друг с другом; менеджер видит **два изолированных треда** на заказ, участники — только свой.
 
-Учебный прототип `telegram_bot_test` повторяет эту логику на `MemoryStore` (`data/store.json`) и уже содержит зачаток Mini App (`webapp/manager/`, `bot/webapp_api.py`). В продакшене те же контракты реализуются через PostgreSQL, outbox и RBAC (§06).
+Учебный прототип `telegram_bot_test` повторяет эту логику на `MemoryStore` (`data/store.json`) и уже содержит зачаток Mini App (`webapp/manager_chat/`, `bot/webapp_api.py`). В продакшене те же контракты реализуются через PostgreSQL, outbox и RBAC (§06).
 
 ---
 
@@ -104,7 +104,7 @@ flowchart TB
 
 **Ответственность:** inbox менеджера — список заявок/заказов, **две вкладки** переписки (клиент | исполнитель), котировка, позже — quality, assign.
 
-- **Mini App** — `webapp/manager/` (HTML/CSS/JS), кнопка в боте **«📱 Панель»** (`WebAppInfo` → `WEBAPP_PUBLIC_URL`).
+- **Mini App** — `webapp/manager_chat/` (HTML/CSS/JS), кнопка в боте **«📱 Панель»** (`WebAppInfo` → `WEBAPP_PUBLIC_URL`).
 - **Веб в браузере** — опционально позже: тот же API, другая оболочка авторизации (см. §13).
 
 Обезличивание: в списке — «Заказчик» + short id заявки/заказа, без `@username` и телефона; раскрытие логина — отдельное действие с audit (§06).
@@ -188,7 +188,7 @@ flowchart TB
 | Conversations | `manager_inbox`, `conversation_for_application` |
 | WorkTasks | `work_tasks`, `payment_verify`, claim |
 | BOT | handlers customer/manager/executor |
-| MINI | `webapp/manager/`, `bot/webapp_api.py` (заявки, чат клиент, цена) |
+| MINI | `webapp/manager_chat/`, `bot/webapp_api.py` (заявки, чат клиент, цена) |
 | Уведомления | `bot/manager_delivery.py` — личные сообщения ответственному менеджеру |
 | Celery / Redis / S3 | не подключены; файлы и уведомления упрощены |
 
@@ -492,7 +492,7 @@ flowchart LR
 | Вход | `initData` из Telegram | Login Widget / сессия |
 | Push «клиент написал» | Рядом с кнопкой «Панель» | Нужно не забыть открыть вкладку |
 | Деплой | HTTPS + URL в BotFather menu | Отдельный origin |
-| Код UI | `webapp/manager/*` | Тот же SPA, другой bootstrap |
+| Код UI | `webapp/manager_chat/*` | Тот же SPA, другой bootstrap |
 
 На этапе MVP **реализуем только Mini App**; веб — тот же API без приоритета.
 

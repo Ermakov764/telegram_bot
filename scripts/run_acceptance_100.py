@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Universal File Service — full acceptance matrix T01–T100.
-Writes Universal_File_Service_V1/tests/results.json
+Writes docs/ufs_reference/tests/results.json
 
 Requires for full green:
   docker compose -f docker-compose.ufs.yml up -d
@@ -28,8 +28,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FS = ROOT / "services" / "file_service"
-FIX = ROOT / "Universal_File_Service_V1" / "tests" / "fixtures"
-RESULT_PATH = ROOT / "Universal_File_Service_V1" / "tests" / "results.json"
+FIX = ROOT / "docs/ufs_reference" / "tests" / "fixtures"
+RESULT_PATH = ROOT / "docs/ufs_reference" / "tests" / "results.json"
 
 sys.path.insert(0, str(FS))
 sys.path.insert(0, str(ROOT))

@@ -12,6 +12,6 @@ data
 docs
 tools
 services
-Universal_File_Service_V1
+docs/ufs_reference
 tests
 node_modules

@@ -60,4 +60,4 @@ jobs:
         if: always()
         with:
           name: ufs-acceptance-results
-          path: Universal_File_Service_V1/tests/results.json
+          path: docs/ufs_reference/tests/results.json

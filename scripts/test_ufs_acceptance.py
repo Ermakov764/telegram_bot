@@ -146,7 +146,7 @@ def main() -> int:
 
 
 def _write_results() -> None:
-    path = os.path.join(os.path.dirname(__file__), "..", "Universal_File_Service_V1", "tests", "results_automated.json")
+    path = os.path.join(os.path.dirname(__file__), "..", "docs/ufs_reference", "tests", "results_automated.json")
     path = os.path.abspath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:

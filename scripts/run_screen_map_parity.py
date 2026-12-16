@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MAP_PATH = ROOT / "Universal_File_Service_V1" / "tests" / "screen_map_production.json"
+MAP_PATH = ROOT / "docs/ufs_reference" / "tests" / "screen_map_production.json"
 
 TOOLS_HOOKS = {
     "S12": ["ufsDiffDialog", "dataset.ufsDiff", "ufs-compare-split"],

@@ -19,9 +19,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FS = ROOT / "services" / "file_service"
-FIX = ROOT / "Universal_File_Service_V1" / "tests" / "fixtures"
-SCREEN_MAP = ROOT / "Universal_File_Service_V1" / "tests" / "screen_map_production.json"
-OUT = ROOT / "Universal_File_Service_V1" / "tests" / "remediation_r50.json"
+FIX = ROOT / "docs/ufs_reference" / "tests" / "fixtures"
+SCREEN_MAP = ROOT / "docs/ufs_reference" / "tests" / "screen_map_production.json"
+OUT = ROOT / "docs/ufs_reference" / "tests" / "remediation_r50.json"
 
 BASE = os.environ.get("UFS_BASE_URL", "http://127.0.0.1:8090").rstrip("/")
 TOKEN = os.environ.get("UFS_INTERNAL_AUTH_KEY", "dev-internal-key")

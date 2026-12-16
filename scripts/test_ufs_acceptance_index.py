@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ACCEPTANCE = ROOT / "Universal_File_Service_V1" / "tests" / "ACCEPTANCE.md"
+ACCEPTANCE = ROOT / "docs/ufs_reference" / "tests" / "ACCEPTANCE.md"
 
 AUTOMATED_PREFIXES = {
     "T04": "scripts/test_ufs_smoke.py (idempotency partial)",

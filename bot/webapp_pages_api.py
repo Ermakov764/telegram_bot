@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, Response
 from bot.config import settings
 from bot.storage import store
 
-WEBAPP_DIR = Path(__file__).resolve().parent.parent / "webapp" / "manager"
+WEBAPP_DIR = Path(__file__).resolve().parent.parent / "webapp" / "manager_chat"
 CUSTOMER_PAYMENT_DIR = (
     Path(__file__).resolve().parent.parent / "webapp" / "customer" / "payment"
 )

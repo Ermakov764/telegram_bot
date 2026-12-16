@@ -34,12 +34,12 @@ python3 scripts/test_ufs_unit.py
 UFS_INTERNAL_AUTH_KEY=dev-internal-key python3 scripts/test_ufs_smoke.py
 ```
 
-Матрица приёмки: `Universal_File_Service_V1/tests/ACCEPTANCE.md` (T01–T100).
+Матрица приёмки: `docs/ufs_reference/tests/ACCEPTANCE.md` (T01–T100).
 
 ```bash
 export UFS_INTERNAL_AUTH_KEY=dev-internal-key
 docker compose -f docker-compose.ufs.yml up -d --build
-# Полная матрица T01–T100 → Universal_File_Service_V1/tests/results.json
+# Полная матрица T01–T100 → docs/ufs_reference/tests/results.json
 ACCEPTANCE_STRICT=1 python3 scripts/run_acceptance_100.py
 ACCEPTANCE_STRICT=1 python3 scripts/run_remediation_r50.py
 ```

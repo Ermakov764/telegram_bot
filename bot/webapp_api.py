@@ -80,7 +80,7 @@ from bot.webapp_manager_actions import (
 
 from bot.webapp_order_inbox import manager_attention_orders
 
-WEBAPP_DIR = Path(__file__).resolve().parent.parent / "webapp" / "manager"
+WEBAPP_DIR = Path(__file__).resolve().parent.parent / "webapp" / "manager_chat"
 CUSTOMER_PAYMENT_DIR = (
     Path(__file__).resolve().parent.parent / "webapp" / "customer" / "payment"
 )

@@ -227,14 +227,30 @@ WEBAPP_DEV_BYPASS=1
 
 ```text
 telegram_bot/
-  bot/                 # Aiogram 3: handlers, storage, API Mini App
-  webapp/manager/      # Панель менеджера (HTML/JS/CSS)
-  docs/                # Техническая документация MVP (Markdown)
-  data/                # store.json (в git не коммитится)
-  scripts/             # Туннели ngrok / cloudflared
-  requirements.txt
-  .env.example
+  bot/                    # CRM API, Telegram и общая бизнес-логика
+  services/file_service/  # Исполняемый файловый сервис UFS
+  webapp/
+    manager_v2/           # Основная панель менеджера
+    manager_chat/         # Экран переписки /manager/chat
+    admin_v1/             # Панель администратора
+    superuser_v1/         # Панель владельца
+    customer/             # Экраны заказчика
+    executor/             # Экраны исполнителя
+    shared/               # Общие frontend-компоненты
+  docs/
+    ufs_reference/        # ТЗ, прототип, скриншоты и приёмочные материалы UFS
+  deploy/                 # Конфигурация развёртывания
+  data/                   # Локальные данные исполнения
+  scripts/                # Проверки, миграции и служебные команды
+  tests/                  # Автоматические тесты
+  docker-compose.yml      # Совместный запуск сервисов
 ```
+
+Основная панель менеджера открывается по `/`, экран переписки — по `/manager/chat`.
+Название `manager_v2` сохранено для действующей панели и её тестов. Каталог
+`docs/ufs_reference` содержит исходные материалы проектирования и приёмки.
+Код UFS, его зависимости и контейнер находятся в `services/file_service`.
+
 
 ---
 

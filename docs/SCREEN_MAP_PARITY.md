@@ -1,9 +1,9 @@
 # SCREEN_MAP — parity production vs эталон
 
-Эталон: `Universal_File_Service_V1/docs/SCREEN_MAP.md`, прототип `Universal_File_Service_V1/prototype/`.  
+Эталон: `docs/ufs_reference/docs/SCREEN_MAP.md`, прототип `docs/ufs_reference/prototype/`.
 Production: `webapp/manager_v2/*` + gateway UFS (`bot/file_service_client.py`, `manager_panel_api.py`).
 
-Машинная карта: `Universal_File_Service_V1/tests/screen_map_production.json` (R48).  
+Машинная карта: `docs/ufs_reference/tests/screen_map_production.json` (R48).
 Проверка маркеров + UI parity hooks: `python3 scripts/run_screen_map_parity.py`.
 
 ## Viewer (`data-screen-map` на `#filePreview`)

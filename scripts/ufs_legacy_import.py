@@ -44,7 +44,7 @@ def main() -> int:
             report["imported"].append({"legacy_id": row["legacy_id"], "version_id": version_id, "sha256": digest})
         except Exception as exc:
             report["errors"].append({"legacy_id": row["legacy_id"], "error": str(exc)})
-    out = ROOT / "Universal_File_Service_V1" / "tests" / "legacy_import_report.json"
+    out = ROOT / "docs/ufs_reference" / "tests" / "legacy_import_report.json"
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print("Wrote", out)
     return 0 if not report["errors"] else 1
