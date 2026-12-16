@@ -288,7 +288,7 @@ def test_telegram_ingress_and_transactional_dialog(postgres_database, monkeypatc
     async def forbidden_lock(*args, **kwargs):
         raise AssertionError("Ingress must not acquire the global CRM lock")
     with monkeypatch.context() as patch:
-        patch.setattr("bot.crm_unit_of_work.acquire_database_lock", forbidden_lock)
+        patch.setattr("services.crm.infrastructure.database.unit_of_work.acquire_database_lock", forbidden_lock)
         with ThreadPoolExecutor(max_workers=2) as pool:
             responses = list(pool.map(lambda _: submit(payload(1)), range(2)))
         assert [response.status_code for response in responses] == [202, 202]
