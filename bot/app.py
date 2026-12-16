@@ -54,6 +54,13 @@ async def main() -> None:
         init_crm_db()
         async with transaction():
             hydrate_outbox_from_pg(store)
+        from bot.crm_client import build_crm_client, set_client
+
+        crm_client = None
+        if (settings.crm_api_base_url or "").strip():
+            crm_client = build_crm_client()
+            set_client(crm_client)
+            log.info("CRM API client: %s", settings.crm_api_base_url)
         if not settings.bot_token.strip():
             raise SystemExit(
                 "Задайте BOT_TOKEN в .env (скопируйте из .env.example). Токен: @BotFather"
@@ -68,7 +75,11 @@ async def main() -> None:
                     "Панель менеджера: задайте WEBAPP_PUBLIC_URL — Mini App будет доступен из Telegram"
                 )
             async with mini_app_server():
-                await run_polling(bot, routers, manager_shifts_enabled=settings.manager_shifts_enabled)
+                if crm_client is not None:
+                    async with crm_client:
+                        await run_polling(bot, routers, manager_shifts_enabled=settings.manager_shifts_enabled)
+                else:
+                    await run_polling(bot, routers, manager_shifts_enabled=settings.manager_shifts_enabled)
 
 
 if __name__ == "__main__":

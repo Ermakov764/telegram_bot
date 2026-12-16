@@ -166,3 +166,32 @@ class CRMClient:
             "POST", f"/internal/v1/applications/{application_id}/submit", telegram_id,
             body={}, idempotency_key=idempotency_key,
         )
+
+
+_client: CRMClient | None = None
+
+
+def set_client(client: CRMClient | None) -> None:
+    global _client
+    _client = client
+
+
+def get_client() -> CRMClient:
+    if _client is None:
+        raise RuntimeError("CRMClient is not configured; set CRM_API_BASE_URL and CRM_SERVICE_KEYS_JSON")
+    return _client
+
+
+def build_crm_client() -> CRMClient:
+    """Build one CRMClient for the process lifetime from the telegram-service key."""
+    from bot.config import settings
+
+    base_url = (settings.crm_api_base_url or "").strip()
+    if not base_url:
+        raise RuntimeError("CRM_API_BASE_URL is not configured")
+    keys = json.loads(settings.crm_service_keys_json or "[]")
+    telegram = next((item for item in keys if item.get("service") == "telegram-service"), None)
+    if telegram is None:
+        raise RuntimeError("telegram-service key is missing from CRM_SERVICE_KEYS_JSON")
+    return CRMClient(base_url, kid=telegram["kid"], secret=telegram["secret"])
+
