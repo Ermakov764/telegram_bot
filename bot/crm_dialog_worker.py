@@ -65,6 +65,16 @@ def sibling_album_updates(db, bot_id: int, actor_id: int, after_update_id: int,
     return [row for row in rows if _media_group_id(row.payload or {}) == media_group_id]
 
 
+def inbox_has_work(bot_id: int) -> bool:
+    """Cheap poll: is any inbox event due? Avoids loading the whole CRM state."""
+    with crm_db.independent_session() as db:
+        return db.scalar(select(TelegramInbox.update_id).where(
+            TelegramInbox.bot_id == bot_id,
+            TelegramInbox.status == "pending",
+            TelegramInbox.available_at <= datetime.now(timezone.utc),
+        ).limit(1)) is not None
+
+
 def record_failure(bot_id: int, update_id: int, error: Exception) -> None:
     with crm_db.independent_session() as db, db.begin():
         row = db.get(TelegramInbox, (bot_id, update_id), with_for_update=True)
@@ -79,6 +89,8 @@ def record_failure(bot_id: int, update_id: int, error: Exception) -> None:
 
 
 async def process_next(dispatcher: Dispatcher, bot) -> bool:
+    if not inbox_has_work(bot.id):
+        return False
     update_ids: list[int] = []
     try:
         async with transaction() as work:

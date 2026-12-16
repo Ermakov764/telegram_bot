@@ -457,3 +457,34 @@ def test_process_next_groups_media_album(postgres_database, monkeypatch):
     with factory() as db:
         assert db.get(TelegramInbox, (123, 12)).status == "done"
 
+
+def test_empty_inbox_poll_does_not_load_crm_state(postgres_database, monkeypatch):
+    """Idle polling must not load the whole CRM state (the O(N) hot path)."""
+    import asyncio
+    from types import SimpleNamespace
+    from bot import storage
+    from bot.config import settings
+    from bot.crm_dialog_worker import process_next
+    from bot.crm_repositories import CRMRepository
+    from bot.crm_unit_of_work import PostgresStore
+
+    _, factory = postgres_database
+    with factory() as db:
+        crm_db.Base.metadata.create_all(db.bind)
+    monkeypatch.setattr(crm_engine, "_Session", factory)
+    monkeypatch.setattr(crm_engine, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_engine, "crm_pg_enabled", lambda: True)
+    monkeypatch.setattr(settings, "bot_token", "123:test")
+    monkeypatch.setattr(settings, "crm_api_base_url", "")
+    monkeypatch.setattr(settings, "crm_staff_from_db", False)
+    st = PostgresStore()
+    monkeypatch.setattr(storage, "store", st)
+    with factory.begin() as db:
+        CRMRepository(db).import_payload(CRMState().payload())
+
+    def forbid_load(*args, **kwargs):
+        raise AssertionError("empty inbox poll must not load CRM state")
+
+    monkeypatch.setattr(CRMRepository, "load", forbid_load)
+    assert asyncio.run(process_next(SimpleNamespace(), SimpleNamespace(id=123))) is False
+

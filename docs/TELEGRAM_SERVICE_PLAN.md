@@ -215,3 +215,9 @@ CRM-worker сохраняет существующие aiogram-обработч�
    версия `CRMRevision.version` вместо одного глобального ключа;
 3. вынос сетевых вызовов из транзакции (см. §7.1);
 4. нагрузочный прогон на 10–50 тыс. заявок и пилот с реальными менеджерами.
+
+Выполнен первый шаг: `crm_dialog_worker.process_next` теперь делает дешёвый опрос
+`inbox_has_work` (indexed `LIMIT 1` по `crm_telegram_inbox`) и не входит в CRM-транзакцию,
+пока нет событий. Пустой проход очереди больше не грузит состояние и не берёт глобальный
+advisory lock. Регрессионные тесты: `tests/test_dialog_worker_fast_path.py` (локально) и
+`test_empty_inbox_poll_does_not_load_crm_state` (на PostgreSQL в CI).
