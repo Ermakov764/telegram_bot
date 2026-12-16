@@ -1,6 +1,6 @@
 # Telegram-бот «Биржа интеллектуального труда» (MVP / прототип)
 
-Бот заказчика, исполнителя и менеджера с Mini App панелями, очередью `work_tasks`, заявками, заказами и выплатами. Рабочее хранилище CRM — PostgreSQL через `CRM_DATABASE_URL`. API, Telegram и фоновые обработчики работают в транзакциях. Порядок переноса существующих данных описан в [руководстве миграции](docs/CRM_POSTGRES_MIGRATION.md).
+Бот заказчика, исполнителя и менеджера с Mini App панелями, очередью `work_tasks`, заявками, заказами и выплатами. Рабочее хранилище CRM — PostgreSQL через `CRM_DATABASE_URL`. CRM API и CRM-worker работают в транзакциях. Telegram-процесс передаёт события через внутренний API и работает без доступа к PostgreSQL. Порядок переноса существующих данных описан в [руководстве миграции](docs/CRM_POSTGRES_MIGRATION.md).
 
 Реализованная структура модулей, границы ответственности и контракт событий описаны в начале архитектурного документа. [Архитектура](docs/03_АРХИТЕКТУРА.md). Текущий статус рефакторинга и критерии завершения — в [статусе качества](docs/CODE_QUALITY_STATUS.md).
 
@@ -19,7 +19,7 @@
 
 ---
 
-## Быстрый старт (5 минут)
+## Запуск
 
 ```bash
 git clone https://github.com/Ermakov764/telegram_bot.git
@@ -30,11 +30,15 @@ source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
 cp .env.example .env
-# Настройте BOT_TOKEN, MANAGER_TELEGRAM_IDS и CRM_DATABASE_URL в .env
+# Настройте BOT_TOKEN, MANAGER_TELEGRAM_IDS, CRM_DATABASE_URL и межсервисный ключ в .env
 # Только для новой пустой установки
 python scripts/migrate_crm_core.py --source empty --apply
 
-python -m bot
+# В четырёх отдельных терминалах с активированной .venv
+python -m bot.crm_api_main
+python -m bot.crm_dialog_worker
+python -m bot.notification_worker
+CRM_DATABASE_URL='' python -m bot
 ```
 
 1. В Telegram: `/start` → выберите роль **Заказчик** или **Менеджер**.
@@ -45,14 +49,48 @@ python -m bot
 
 ---
 
+## Разделение Telegram и CRM
+
+`telegram-service` получает обновления Telegram и передаёт их в `/internal/v1/telegram/updates`.
+API сохраняет событие в PostgreSQL. После подтверждения сохранения бот продвигает offset Telegram.
+`crm-dialog-worker` выполняет сценарии и фоновые задачи CRM. `notification-worker` доставляет очередь уведомлений.
+
+В Compose у Telegram-контейнера отдельная сеть с CRM API. Пароль PostgreSQL, Redis и ключи UFS в него не передаются.
+Состояние диалога, бизнес-изменения и завершение события фиксируются одной CRM-транзакцией.
+Текущие обработчики диалогов используют aiogram на стороне CRM-worker.
+
+Для `CRM_SERVICE_KEYS_JSON` создайте ключ с полями `kid`, `service`, `secret`, `scopes`.
+Значение `service` — `telegram-service`, область — `telegram.update.ingest`.
+Случайный секрет длиной от 32 байт можно получить командой `python -c 'import secrets; print(secrets.token_urlsafe(32))'`.
+При запуске Compose поместите этот же ключ в `TELEGRAM_SERVICE_KEYS_JSON`.
+Пример структуры есть в `.env.example`. Секреты хранятся в локальном `.env`.
+
+Для новой пустой установки через Compose сначала соберите образ и инициализируйте CRM.
+
+```bash
+docker compose build
+docker compose up -d crm-postgres redis
+docker compose run --rm --no-deps crm-api python scripts/migrate_crm_core.py --source empty --apply
+docker compose up -d
+```
+
+При обновлении существующей установки используйте `docker compose up -d --build`.
+Для существующей установки обновление нужно выполнять после остановки прежнего polling-процесса.
+Поднимите CRM API, CRM dialog worker и worker уведомлений, затем новый Telegram-процесс.
+
+Подробности очереди, повторов и оставшихся ограничений приведены в плане разделения сервисов. [План](docs/TELEGRAM_SERVICE_PLAN.md)
+
 ## Переменные `.env` (минимум)
 
 | Переменная | Обязательно | Описание |
 |------------|-------------|----------|
 | `BOT_TOKEN` | да | Токен бота |
-| `CRM_DATABASE_URL` | да | PostgreSQL, например `postgresql+psycopg://crm:password@localhost:5434/crm` |
+| `CRM_DATABASE_URL` | для CRM | PostgreSQL, например `postgresql+psycopg://crm:password@localhost:5434/crm` |
 | `MANAGER_TELEGRAM_IDS` | да* | Telegram user id менеджеров через запятую |
-| `WEBAPP_LISTEN` | нет | `1` — API Mini App вместе с ботом (по умолчанию **1**) |
+| `CRM_API_BASE_URL` | для бота | Внутренний адрес CRM API, локально `http://127.0.0.1:8787` |
+| `CRM_SERVICE_KEYS_JSON` | да | Межсервисный ключ с областью `telegram.update.ingest` |
+| `TELEGRAM_SERVICE_KEYS_JSON` | для Compose | Тот же ключ приёма событий, передаваемый Telegram-контейнеру |
+| `WEBAPP_LISTEN` | нет | Настройка HTTP-сервера CRM |
 | `WEBAPP_PORT` | нет | Порт API, по умолчанию **8787** |
 | `WEBAPP_PUBLIC_URL` | для Web App | Публичный HTTPS **без** слэша в конце |
 | `WEBAPP_DEV_BYPASS` | отладка | `1` — панель в браузере с `X-Dev-Manager-Id` |
@@ -74,7 +112,7 @@ WEBAPP_LISTEN=1
 
 ## Mini App менеджера (V2)
 
-API и статика: `http://127.0.0.1:8787` (при `WEBAPP_LISTEN=1`). Точка входа Mini App — корень `/` (разметка `webapp/manager`).
+API и статику обслуживает процесс `python -m bot.crm_api_main` на `http://127.0.0.1:8787`. Точка входа Mini App — корень `/` (разметка `webapp/manager`).
 
 На ширине до 1280px включён адаптивный слой **Responsive UX V2.29** (`responsive.css`, `viewport.js`, `responsive.js`); спецификация — `docs/TZ_Responsive_UX.md`. В чате макросы хранятся на сервере (`/api/manager/message-templates` и `executor-message-templates`), на телефоне доступны через «ϟ Макросы» / «Изменить».
 
@@ -109,11 +147,11 @@ python scripts/test_manager_responsive_e2e.py   # нужен playwright + chromi
 
 ### Вариант B — Web App + туннель
 
-**Терминал 1** — бот:
+**Терминал 1** — CRM API. Бот и оба worker запускаются отдельными процессами по инструкции выше.
 
 ```bash
 source .venv/bin/activate
-python -m bot
+python -m bot.crm_api_main
 ```
 
 **Терминал 2** — туннель (один из способов):

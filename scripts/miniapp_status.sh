@@ -15,7 +15,7 @@ echo "=== Локальный API :$PORT ==="
 if curl -sS -m 3 "http://127.0.0.1:${PORT}/api/health" 2>/dev/null; then
   echo ""
 else
-  echo "  не отвечает — запустите: python -m bot"
+  echo "  не отвечает — запустите: python -m bot.crm_api_main"
 fi
 
 echo ""

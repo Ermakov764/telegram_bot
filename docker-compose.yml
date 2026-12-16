@@ -129,6 +129,8 @@ services:
       - backend
       - default
     depends_on:
+      crm-api:
+        condition: service_healthy
       crm-postgres:
         condition: service_healthy
       redis:
@@ -143,6 +145,8 @@ services:
       - backend
       - default
     depends_on:
+      crm-api:
+        condition: service_healthy
       crm-postgres:
         condition: service_healthy
       redis:

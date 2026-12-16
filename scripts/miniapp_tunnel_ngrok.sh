@@ -3,7 +3,7 @@
 # 1) Токен: https://dashboard.ngrok.com/get-started/your-authtoken
 # 2) В .env: NGROK_AUTHTOKEN=...
 # 3) sh scripts/miniapp_tunnel_ngrok.sh  (окно не закрывать)
-# 4) python -m bot (при WEBAPP_NGROK_AUTO=1 в .env URL подхватится сам)
+# 4) python -m bot.crm_api_main (при WEBAPP_NGROK_AUTO=1 в .env URL подхватится сам)
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"

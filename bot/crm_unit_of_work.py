@@ -120,32 +120,3 @@ async def transaction():
             yield work
     else:
         yield None
-
-
-class TelegramCRMTransaction:
-    async def __call__(self, handler, event, data):
-        async with transaction() as work:
-            if work is not None and await _already_processed(event):
-                add_metric("telegram_updates_duplicate_total")
-                return None
-            return await handler(event, data)
-
-
-async def _already_processed(event) -> bool:
-    """Record the Telegram update id inside the business transaction.
-
-    A redelivered update finds its row and is skipped. If the handler fails, the transaction
-    rolls back together with the row, so a later delivery of the same update is processed.
-    """
-    from bot.crm_service_models import ProcessedUpdate
-    from bot.crm_transactions import current_session
-
-    update_id = getattr(event, "update_id", None)
-    db = current_session()
-    if update_id is None or db is None:
-        return False
-    if db.get(ProcessedUpdate, int(update_id)) is not None:
-        return True
-    db.add(ProcessedUpdate(update_id=int(update_id)))
-    db.flush()
-    return False

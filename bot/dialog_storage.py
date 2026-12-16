@@ -1,5 +1,6 @@
 """CRM-worker FSM writes commit with the handled event and its business changes."""
 import json
+from copy import deepcopy
 from dataclasses import asdict
 
 from aiogram.fsm.storage.base import BaseStorage, StateType, StorageKey
@@ -35,10 +36,10 @@ class DialogStorage(BaseStorage):
         return (await self._row(key)).state
 
     async def set_data(self, key: StorageKey, data: dict) -> None:
-        (await self._row(key)).data = dict(data)
+        (await self._row(key)).data = deepcopy(data)
 
     async def get_data(self, key: StorageKey) -> dict:
-        return dict((await self._row(key)).data)
+        return deepcopy((await self._row(key)).data)
 
     async def close(self) -> None:
         if self.previous:
