@@ -5,7 +5,7 @@ transaction and rendered by the notification adapter after the command commits.
 """
 from bot.crm_outbox import append_manager_outbox
 from bot.domain_errors import DomainError, ErrorCode
-from bot.payment_verify_contract import (
+from services.crm.modules.finance.payment_verify import (
     validate_manager_payment_confirm,
     validate_manager_payment_reject,
 )
