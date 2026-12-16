@@ -8,6 +8,7 @@ from bot.storage import store
 from bot.webapp_auth import is_executor
 from bot.formatting import escape_html
 from bot.menu_kb import main_menu_for_user
+from bot.queued_bot import access_context
 
 router = Router(name='executor_difficulty')
 log = logging.getLogger(__name__)
@@ -58,16 +59,32 @@ async def notify_difficulties(bot):
             if not update.get('pending') or not update.get('recipient'): continue
             text = (f'По заказу <code>{order.id[:8]}</code> менеджер начал подбор другого исполнителя.' if update.get('kind') == 'customer' else f'Менеджер снял вас с заказа <code>{order.id[:8]}</code> и начал подбор другого исполнителя.')
             try:
-                await bot.send_message(update['recipient'], text)
+                role = None if update.get('kind') == 'customer' else 'executor'
+                await bot.send_message(
+                    update['recipient'], text,
+                    **access_context(bot, application_id=order.application_id, order_id=order.id,
+                                     required_role=role,
+                                     assignment_version=order.assignment_version if role == 'executor' else None),
+                )
                 update['pending'] = False; store.save()
             except Exception: log.exception('Reassignment update failed')
         if order.resume_notice_pending and order.executor_telegram_id:
             try:
-                await bot.send_message(order.executor_telegram_id, f'✅ Менеджер возобновил работу по заказу <code>{order.id[:8]}</code>. Уточните детали в переписке.')
+                await bot.send_message(
+                    order.executor_telegram_id,
+                    f'✅ Менеджер возобновил работу по заказу <code>{order.id[:8]}</code>. Уточните детали в переписке.',
+                    **access_context(bot, application_id=order.application_id, order_id=order.id,
+                                     required_role="executor", assignment_version=order.assignment_version),
+                )
                 order.resume_notice_pending = False; store.save()
             except Exception: log.exception('Resume notice failed')
         if not order.reassignment_notice_pending or not order.manager_telegram_id: continue
         try:
-            await bot.send_message(order.manager_telegram_id, f'⚠️ Исполнитель не может выполнить заказ <code>{order.id[:8]}</code>.\nПричина: {escape_html(order.reassignment_reason[:800])}\nОткройте заказ в панели и решите вопрос о переназначении.')
+            await bot.send_message(
+                order.manager_telegram_id,
+                f'⚠️ Исполнитель не может выполнить заказ <code>{order.id[:8]}</code>.\nПричина: {escape_html(order.reassignment_reason[:800])}\nОткройте заказ в панели и решите вопрос о переназначении.',
+                **access_context(bot, application_id=order.application_id, order_id=order.id,
+                                 required_role="manager"),
+            )
             order.reassignment_notice_pending=False; store.save()
         except Exception: log.exception('Reassignment request notice failed')

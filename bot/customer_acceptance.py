@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from bot.queued_bot import access_context
 from bot.storage import store
 from uuid import uuid4
 
@@ -66,7 +67,10 @@ async def send_acceptance_notice(bot, order, st=store):
             'После этого можно принять работу или отправить на доработку.\n\n'
             f'{review_hint}')
     try:
-        await bot.send_message(order.customer_telegram_id, text, reply_markup=acceptance_keyboard(order, st))
+        await bot.send_message(
+            order.customer_telegram_id, text, reply_markup=acceptance_keyboard(order, st),
+            **access_context(bot, application_id=order.application_id, order_id=order.id),
+        )
     except Exception:
         log.exception('Acceptance notice failed for order %s', order.id)
         return
@@ -89,7 +93,10 @@ async def notify_close(bot, order):
         await notify_payout_started(bot, order)
     else:
         try:
-            await bot.send_message(order.customer_telegram_id, f'✅ Заказ {order.id[:8]} завершён.')
+            await bot.send_message(
+                order.customer_telegram_id, f'✅ Заказ {order.id[:8]} завершён.',
+                **access_context(bot, application_id=order.application_id, order_id=order.id),
+            )
         except Exception:
             log.exception('Order close notice failed')
 

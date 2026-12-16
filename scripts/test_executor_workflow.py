@@ -65,9 +65,9 @@ async def main():
         assert len(due) == 1 and due[0][1:3] == (3, "deadline_soon")
         class Bot:
             def __init__(self): self.sent = []; self.fail = True
-            async def send_message(self, user_id, text):
+            async def send_message(self, user_id, text, **kwargs):
                 if self.fail: raise RuntimeError("network")
-                self.sent.append((user_id, text))
+                self.sent.append((user_id, text, kwargs))
         bot = Bot()
         await send_due_reminders(bot, st, now)
         assert due_order_reminders(st, now), "failed delivery must be retried"

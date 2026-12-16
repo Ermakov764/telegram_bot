@@ -78,6 +78,7 @@
 - **Логи uvicorn вне JSON.** Исправлено: `log_config=None`, логи идут через корневой JSON-обработчик.
 - **Ложное «0,0 с с повторами».** Первая версия теста проверяла недоступность на `POST` сессии, а не на повторе `GET`. Тест переписан.
 - **Nonce был уникален глобально.** Первая версия `crm_service_nonces` использовала `nonce` как единственный первичный ключ, поэтому одинаковый nonce, независимо сгенерированный двумя сервисами, блокировал один из вызовов. Исправлено: первичный ключ `(kid, nonce)` с миграцией существующей таблицы (`_ensure_service_nonce_composite_key`), проверкой уникальности в пределах ключа и параллельной регистрацией nonce.
+- **Фоновые уведомления без контекста доступа.** `QueuedBot` ставил задания без `application_id`/`order_id`/`required_role`, поэтому `needs_check = False` и уведомление могло уйти устаревшему получателю. Исправлено: `QueuedBot.send_message/send_document/send_photo/edit_message_text` принимают и пробрасывают контекст доступа. Все producer-циклы (`order_reminders`, `lifecycle`, `customer_acceptance`, `customer_disputes`, `executor_difficulty`, `executor_payout`) передают `application_id`, `order_id`, `required_role` и `assignment_version`, чтобы каждое долговечное уведомление повторно проверяло полномочия получателя перед отправкой.
 
 ---
 

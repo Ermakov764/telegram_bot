@@ -9,6 +9,7 @@ from bot.storage import store
 from bot.webapp_auth import is_executor, is_manager
 from bot.formatting import escape_html
 from bot.executor_compensation import format_compensation
+from bot.queued_bot import access_context
 
 router = Router(name='executor_payout')
 log = logging.getLogger(__name__)
@@ -66,14 +67,26 @@ async def notify_payout_started(bot, order, payout=None):
 
     if not payout.get('executor_request_notified') and payout_role_available(order, 'executor', payout):
         try:
-            await bot.send_message(payout.get('executor_id', order.executor_telegram_id), f'Работа по заказу <code>{order_display(order)}</code>{stage_label} принята. Начислено: {label}. Укажите реквизиты для перевода.', reply_markup=keyboard)
+            await bot.send_message(
+                payout.get('executor_id', order.executor_telegram_id),
+                f'Работа по заказу <code>{order_display(order)}</code>{stage_label} принята. Начислено: {label}. Укажите реквизиты для перевода.',
+                reply_markup=keyboard,
+                **access_context(bot, application_id=order.application_id, order_id=order.id,
+                                 required_role="executor", assignment_version=order.assignment_version),
+            )
             payout['executor_request_notified'] = True
             store.save()
         except Exception:
             log.exception('Payout request to executor failed')
     if not payout.get('manager_request_notified') and payout_role_available(order, 'manager'):
         try:
-            await bot.send_message(order.manager_telegram_id, f'💳 Заказ <code>{order.id[:8]}</code>: необходимо оплатить исполнителю {label}. Ожидаем подтверждённые реквизиты.', reply_markup=button('💳 Статус выплаты', f'payexec:status:{payout_target(order, payout)}'))
+            await bot.send_message(
+                order.manager_telegram_id,
+                f'💳 Заказ <code>{order.id[:8]}</code>: необходимо оплатить исполнителю {label}. Ожидаем подтверждённые реквизиты.',
+                reply_markup=button('💳 Статус выплаты', f'payexec:status:{payout_target(order, payout)}'),
+                **access_context(bot, application_id=order.application_id, order_id=order.id,
+                                 required_role="manager"),
+            )
             payout['manager_request_notified'] = True
             store.save()
         except Exception:
@@ -85,7 +98,12 @@ async def notify_requisites_change(bot, order, payout):
     if not payout.get('manager_change_notice_pending') or not payout_role_available(order, 'manager'):
         return
     try:
-        await bot.send_message(order.manager_telegram_id, f'⚠️ Исполнитель изменил реквизиты по заказу <code>{order.id[:8]}</code>. Не переводите по прежним реквизитам. Если перевод уже сделан, свяжитесь с исполнителем.')
+        await bot.send_message(
+            order.manager_telegram_id,
+            f'⚠️ Исполнитель изменил реквизиты по заказу <code>{order.id[:8]}</code>. Не переводите по прежним реквизитам. Если перевод уже сделан, свяжитесь с исполнителем.',
+            **access_context(bot, application_id=order.application_id, order_id=order.id,
+                             required_role="manager"),
+        )
         payout['manager_change_notice_pending'] = False
         store.save()
     except Exception:
@@ -96,7 +114,13 @@ async def notify_requisites_confirmed(bot, order, payout):
     if payout.get('status') != 'requisites_confirmed' or payout.get('manager_confirmed_notified') or not payout_role_available(order, 'manager'):
         return
     try:
-        await bot.send_message(order.manager_telegram_id, f'✅ Исполнитель подтвердил реквизиты по заказу <code>{order.id[:8]}</code>:\n\n{escape_html(payout["requisites"])}\n\nПосле перевода приложите чек.', reply_markup=button('📎 Приложить чек', f'payexec:receipt:{payout_target(order, payout)}'))
+        await bot.send_message(
+            order.manager_telegram_id,
+            f'✅ Исполнитель подтвердил реквизиты по заказу <code>{order.id[:8]}</code>:\n\n{escape_html(payout["requisites"])}\n\nПосле перевода приложите чек.',
+            reply_markup=button('📎 Приложить чек', f'payexec:receipt:{payout_target(order, payout)}'),
+            **access_context(bot, application_id=order.application_id, order_id=order.id,
+                             required_role="manager"),
+        )
         payout['manager_confirmed_notified'] = True
         store.save()
     except Exception:
@@ -188,12 +212,15 @@ async def send_receipt(bot, order, payout):
     keyboard = payments_keyboard(payout.get('id', ''))
     stage_label = f' · Этап {payout["stage"] + 1}' if 'stage' in payout else ''
     caption = f'Менеджер отметил перевод по заказу {order_display(order)}{stage_label}. Сумма {format_compensation(payout.get("amount_kopecks") or 0)}. Подтвердите получение в разделе «Мои выплаты».'
+    ctx = access_context(bot, application_id=order.application_id, order_id=order.id,
+                         required_role="executor", assignment_version=order.assignment_version,
+                         sensitive=True)
     try:
         kwargs = {'chat_id': payout.get('executor_id', order.executor_telegram_id), 'caption': caption, 'reply_markup': keyboard}
         if str(receipt.get('file_id', '')).startswith('ufs:'):
-            await bot.send_message(kwargs['chat_id'], caption, reply_markup=keyboard)
-        elif receipt.get('kind') == 'photo': await bot.send_photo(photo=receipt['file_id'], **kwargs)
-        else: await bot.send_document(document=receipt['file_id'], **kwargs)
+            await bot.send_message(kwargs['chat_id'], caption, reply_markup=keyboard, **ctx)
+        elif receipt.get('kind') == 'photo': await bot.send_photo(photo=receipt['file_id'], **kwargs, **ctx)
+        else: await bot.send_document(document=receipt['file_id'], **kwargs, **ctx)
     except Exception:
         log.exception('Payout receipt delivery failed')
         return

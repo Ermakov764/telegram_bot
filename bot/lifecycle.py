@@ -13,6 +13,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot.config import settings
 from bot.formatting import escape_html
+from bot.queued_bot import access_context
 from bot.storage import ApplicationDraft, MemoryStore, OrderDraft, store, utc_now_iso
 
 log = logging.getLogger(__name__)
@@ -67,19 +68,28 @@ def _managers_for_app(st: MemoryStore, app: ApplicationDraft) -> list[int]:
     return sorted(settings.manager_ids())
 
 
-async def _send(bot, user_id: int, text: str, kb: InlineKeyboardMarkup | None = None) -> bool:
+async def _send(bot, user_id: int, text: str, kb: InlineKeyboardMarkup | None = None, *,
+                application_id=None, order_id=None, required_role=None,
+                assignment_version=None) -> bool:
     try:
-        await bot.send_message(user_id, text, reply_markup=kb)
+        await bot.send_message(
+            user_id, text, reply_markup=kb,
+            **access_context(bot, application_id=application_id, order_id=order_id,
+                             required_role=required_role, assignment_version=assignment_version),
+        )
         return True
     except Exception:
         log.exception("lifecycle: не доставлено %s", user_id)
         return False
 
 
-async def _send_any(bot, user_ids: list[int], text: str, kb=None) -> bool:
+async def _send_any(bot, user_ids: list[int], text: str, kb=None, *,
+                    application_id=None, order_id=None, required_role=None,
+                    assignment_version=None) -> bool:
     ok = False
     for uid in user_ids:
-        ok = await _send(bot, uid, text, kb) or ok
+        ok = await _send(bot, uid, text, kb, application_id=application_id, order_id=order_id,
+                         required_role=required_role, assignment_version=assignment_version) or ok
     return ok
 
 
@@ -170,6 +180,7 @@ async def cancel_inactive_applications(bot, st: MemoryStore, now: datetime) -> N
             app.customer_telegram_id,
             f"Заявка <code>{app.customer_number or app.id[:8]}</code> отменена: "
             "по ней не было действий больше 7 дней. Если работа ещё нужна, создайте новую заявку.",
+            application_id=app.id,
         )
 
 
@@ -188,7 +199,7 @@ async def remind_unpaid_applications(bot, st: MemoryStore, now: datetime) -> Non
             + (". Следующая часть начнётся после подтверждения оплаты." if app.payment_stages and app.current_stage > 0 else f". Без оплаты она будет отменена примерно через {left} дн.")
             + " Нажмите «Оплатить» в карточке заявки или напишите менеджеру."
         )
-        if await _send(bot, app.customer_telegram_id, text):
+        if await _send(bot, app.customer_telegram_id, text, application_id=app.id):
             now_iso = utc_now_iso()
             for key in passed:  # более ранние пороги не нужно слать позже
                 app.reminder_flags.setdefault(key, now_iso)
@@ -207,7 +218,8 @@ async def nudge_managers(bot, st: MemoryStore, now: datetime) -> None:
             f"⏳ Заявка <code>{app.id[:8]}</code> ({escape_html(app.work_type_name)}) "
             "ждёт цену больше 4 часов. Заказчик не получает обновлений."
         )
-        if await _send_any(bot, _managers_for_app(st, app), text):
+        if await _send_any(bot, _managers_for_app(st, app), text,
+                           application_id=app.id, required_role="manager"):
             app.reminder_flags["quote_wait"] = utc_now_iso()
             st.save()
 
@@ -233,7 +245,9 @@ async def nudge_managers(bot, st: MemoryStore, now: datetime) -> None:
             f"⚠️ Заказ <code>{order.id[:8]}</code> ({escape_html(order.work_type_name)}): {reason}.\n"
             "Можно разослать офферы заново, добавить исполнителей или отменить заказ с возвратом."
         )
-        if await _send_any(bot, _managers_for_order(order), text, resend_kb(order.id)):
+        if await _send_any(bot, _managers_for_order(order), text, resend_kb(order.id),
+                           application_id=order.application_id, order_id=order.id,
+                           required_role="manager"):
             order.reminder_flags["offers_stuck"] = version
             st.save()
 
@@ -253,7 +267,8 @@ async def remind_review_ending(bot, st: MemoryStore, now: datetime) -> None:
             f"⏰ По заказу <code>{order.id[:8]}</code> срок проверки заканчивается в течение суток. "
             + ending
         )
-        if await _send(bot, order.customer_telegram_id, text):
+        if await _send(bot, order.customer_telegram_id, text,
+                       application_id=order.application_id, order_id=order.id):
             order.reminder_flags["review_ending"] = deadline.isoformat()
             st.save()
 
@@ -266,13 +281,16 @@ async def deliver_cancel_and_refund_notices(bot, st: MemoryStore) -> None:
                 f"🛑 Заказчик просит отменить заказ <code>{order.id[:8]}</code> "
                 f"({escape_html(order.work_type_name)}).\nПричина: {escape_html(req.get('reason', ''))}"
             )
-            if await _send_any(bot, _managers_for_order(order), text, cancel_request_kb(order.id)):
+            if await _send_any(bot, _managers_for_order(order), text, cancel_request_kb(order.id),
+                               application_id=order.application_id, order_id=order.id,
+                               required_role="manager"):
                 req["manager_notified"] = True
                 st.save()
         if req and req.get("status") == "declined" and not req.get("customer_notified"):
             note = req.get("note") or "Свяжитесь с менеджером для уточнения."
             text = f"Запрос на отмену заказа <code>{order.id[:8]}</code> отклонён. {escape_html(note)}"
-            if await _send(bot, order.customer_telegram_id, text):
+            if await _send(bot, order.customer_telegram_id, text,
+                           application_id=order.application_id, order_id=order.id):
                 req["customer_notified"] = True
                 st.save()
 
@@ -287,12 +305,15 @@ async def deliver_cancel_and_refund_notices(bot, st: MemoryStore) -> None:
                     + (f"Возврат оплаты: {amount} ₽. " if amount is not None else "")
                     + "Менеджер переведёт деньги, мы сообщим."
                 )
-                if await _send(bot, order.customer_telegram_id, text):
+                if await _send(bot, order.customer_telegram_id, text,
+                               application_id=order.application_id, order_id=order.id):
                     refund["customer_notified"] = True
                     st.save()
             if not refund.get("executor_notified") and refund.get("executor_id"):
                 text = f"Заказ <code>{order.id[:8]}</code> отменён заказчиком/менеджером. Работу по нему можно прекратить."
-                if await _send(bot, int(refund["executor_id"]), text):
+                if await _send(bot, int(refund["executor_id"]), text,
+                               application_id=order.application_id, order_id=order.id,
+                               required_role="executor", assignment_version=order.assignment_version):
                     refund["executor_notified"] = True
                     st.save()
             if not refund.get("manager_prompted"):
@@ -302,14 +323,17 @@ async def deliver_cancel_and_refund_notices(bot, st: MemoryStore) -> None:
                     + (f": {amount} ₽" if amount is not None else "")
                     + ". После перевода нажмите кнопку."
                 )
-                if await _send_any(bot, _managers_for_order(order), text, refund_done_kb(order.id)):
+                if await _send_any(bot, _managers_for_order(order), text, refund_done_kb(order.id),
+                                   application_id=order.application_id, order_id=order.id,
+                                   required_role="manager"):
                     refund["manager_prompted"] = True
                     st.save()
         elif refund.get("status") == "paid" and not refund.get("customer_done_notified"):
             text = f"💸 Оплата по заказу <code>{order.id[:8]}</code> возвращена."
             if refund.get("note"):
                 text += f"\n{escape_html(refund['note'])}"
-            if await _send(bot, order.customer_telegram_id, text):
+            if await _send(bot, order.customer_telegram_id, text,
+                           application_id=order.application_id, order_id=order.id):
                 refund["customer_done_notified"] = True
                 st.save()
 

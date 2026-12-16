@@ -45,12 +45,19 @@ def due_order_reminders(st: MemoryStore, now: datetime) -> list[tuple[str, int, 
 
 async def send_due_reminders(bot: Bot, st: MemoryStore = store, now: datetime | None = None) -> None:
     for order_id, user_id, key, version, text in due_order_reminders(st, now or datetime.now(timezone.utc)):
+        order = st.orders.get(order_id)
+        role = "executor" if (order and user_id == order.executor_telegram_id) else "manager"
         try:
-            await bot.send_message(user_id, text)
+            await bot.send_message(
+                user_id, text,
+                application_id=order.application_id if order else None,
+                order_id=order_id,
+                required_role=role,
+                assignment_version=order.assignment_version if (order and role == "executor") else None,
+            )
         except Exception:
             log.exception("Reminder delivery failed for order %s", order_id[:8])
             continue
-        order = st.orders.get(order_id)
         if order:
             order.reminder_flags[key] = version
             st.save()

@@ -7,6 +7,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 from bot.storage import store, utc_now_iso
 from bot.formatting import escape_html
+from bot.queued_bot import access_context
 
 router = Router(name='customer_disputes')
 log = logging.getLogger(__name__)
@@ -46,7 +47,12 @@ async def notify_disputes(bot):
         for d in order.disputes:
             if not d.get('manager_notice_pending') or not order.manager_telegram_id: continue
             try:
-                await bot.send_message(order.manager_telegram_id, f'⚠️ Заказчик открыл спор по заказу <code>{order.id[:8]}</code>:\n{escape_html(d.get("reason", "")[:800])}\nОткройте заказ в панели.')
+                await bot.send_message(
+                    order.manager_telegram_id,
+                    f'⚠️ Заказчик открыл спор по заказу <code>{order.id[:8]}</code>:\n{escape_html(d.get("reason", "")[:800])}\nОткройте заказ в панели.',
+                    **access_context(bot, application_id=order.application_id, order_id=order.id,
+                                     required_role="manager"),
+                )
                 d['manager_notice_pending'] = False; store.save()
             except Exception: log.exception('Dispute notification failed')
 
@@ -62,6 +68,10 @@ async def notify_dispute_resolutions(bot):
         for d in order.disputes:
             if not d.get('customer_notice_pending'): continue
             try:
-                await bot.send_message(order.customer_telegram_id, f'✅ Спор по заказу <code>{order.id[:8]}</code> рассмотрен менеджером.\nРешение: {escape_html(d.get("decision", "")[:1000])}')
+                await bot.send_message(
+                    order.customer_telegram_id,
+                    f'✅ Спор по заказу <code>{order.id[:8]}</code> рассмотрен менеджером.\nРешение: {escape_html(d.get("decision", "")[:1000])}',
+                    **access_context(bot, application_id=order.application_id, order_id=order.id),
+                )
                 d['customer_notice_pending'] = False; store.save()
             except Exception: log.exception('Dispute resolution notification failed')
