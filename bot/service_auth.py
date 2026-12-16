@@ -26,7 +26,7 @@ from bot import crm_db
 from bot.config import settings
 from bot.crm_service_models import ServiceAudit, ServiceKeyRevocation, ServiceNonce, ServiceSession
 from bot.observability import add_metric, request_id as current_request_id
-from bot.service_signing import (
+from services.telegram_service.signing import (
     HEADER_ACTOR, HEADER_BODY_SHA256, HEADER_KEY_ID, HEADER_NONCE, HEADER_SESSION,
     HEADER_SIGNATURE, HEADER_TIMESTAMP, SIGNED_HEADERS, canonical_string, sign,
 )
@@ -185,7 +185,7 @@ def _check(request: Request, body: bytes, operation: str, needs_session: bool) -
         _deny(401, "replay", "Запрос уже был принят")
     if operation not in key.scopes:
         _deny(403, "scope_denied", "Ключ не имеет права на эту операцию")
-    from bot.telegram_protocol import INGRESS_SCOPE
+    from services.telegram_service.protocol import INGRESS_SCOPE
 
     if operation == INGRESS_SCOPE:
         if key.service != "telegram-service":

@@ -11,7 +11,8 @@ htmlcov
 data
 docs
 tools
-services
+services/*
+!services/telegram_service
 docs/ufs_reference
 tests
 node_modules

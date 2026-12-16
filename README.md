@@ -38,7 +38,7 @@ python scripts/migrate_crm_core.py --source empty --apply
 python -m bot.crm_api_main
 python -m bot.crm_dialog_worker
 python -m bot.notification_worker
-CRM_DATABASE_URL='' python -m bot
+python -m services.telegram_service
 ```
 
 1. В Telegram: `/start` → выберите роль **Заказчик** или **Менеджер**.
@@ -50,6 +50,9 @@ CRM_DATABASE_URL='' python -m bot
 ---
 
 ## Разделение Telegram и CRM
+
+`services/telegram_service` имеет собственные зависимости, настройки и Dockerfile.
+Он запускается через `python -m services.telegram_service`. Подробности приведены в [инструкции сервиса](services/telegram_service/README.md).
 
 `telegram-service` получает обновления Telegram и передаёт их в `/internal/v1/telegram/updates`.
 API сохраняет событие в PostgreSQL. После подтверждения сохранения бот продвигает offset Telegram.

@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from bot import crm_db  # noqa: E402
 from bot.config import settings  # noqa: E402
 from bot.crm_unit_of_work import transaction  # noqa: E402
-from bot.service_signing import signed_headers  # noqa: E402
+from services.telegram_service.signing import signed_headers  # noqa: E402
 from bot.storage import store  # noqa: E402
 from bot.webapp_api import app  # noqa: E402
 

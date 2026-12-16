@@ -246,10 +246,10 @@ def test_telegram_ingress_and_transactional_dialog(postgres_database, monkeypatc
     from bot.crm_dialog_worker import process_next
     from bot.crm_unit_of_work import PostgresStore
     from bot.dialog_storage import DialogStorage
-    from bot.service_signing import signed_headers
+    from services.telegram_service.signing import signed_headers
     from bot.telegram_ingress_api import persist_update
     from bot.telegram_inbox_models import TelegramInbox, TelegramDialog
-    from bot.telegram_protocol import INGRESS_PATH
+    from services.telegram_service.protocol import INGRESS_PATH
     from bot.webapp_api import app
 
     _, factory = postgres_database
@@ -386,7 +386,7 @@ def test_telegram_ingress_and_transactional_dialog(postgres_database, monkeypatc
         async with st.transaction():
             drafts = st.customer_applications(42)
             assert len(drafts) == 1 and drafts[0].status == "draft"
-        from bot.telegram_protocol import ALLOWED_UPDATES
+        from services.telegram_service.protocol import ALLOWED_UPDATES
         assert set(dispatcher.resolve_used_update_types()) <= set(ALLOWED_UPDATES)
         assert any("Нов" in (getattr(method, "text", "") or "") for method in session.sent)
         for router in list(dispatcher.sub_routers):

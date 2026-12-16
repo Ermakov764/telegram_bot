@@ -2,7 +2,7 @@
 """CRM API runs as its own process; the Telegram process can fail or stop without affecting it.
 
 Needs CRM_DATABASE_URL pointing at an initialized CRM PostgreSQL database.
-The Telegram process runs the real startup path of bot.app.main() with a placeholder
+The Telegram process runs the real startup path of services.telegram_service.app.main() with a placeholder
 token and a simulated Telegram update. It forwards through the real signed HTTP client
 with forbidden database imports. CRM persists the event before polling acknowledges it.
 """
@@ -29,14 +29,13 @@ from unittest.mock import AsyncMock
 
 class NoCRM(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, *args):
-        if fullname.startswith(("sqlalchemy", "psycopg", "bot.storage", "bot.handlers", "bot.webapp")) or (fullname.startswith("bot.crm_") and fullname != "bot.crm_client"):
+        if fullname == "bot" or fullname.startswith(("bot.", "sqlalchemy", "psycopg")):
             raise AssertionError("Forbidden Telegram dependency: " + fullname)
 sys.meta_path.insert(0, NoCRM())
 from aiogram.types import Update
-import bot.app as application
-import bot.bot_client as clients
-application.__file__ = str(Path(os.environ["TEST_BOT_DIR"]) / "bot" / "app.py")
-application._apply_ngrok_public_url = lambda: None
+import services.telegram_service.app as application
+application.settings.telegram_health_port = 0
+application.settings.telegram_service_lock_path = Path(os.environ["TEST_BOT_DIR"]) / "polling.lock"
 
 calls = 0
 async def updates(**kwargs):
@@ -48,7 +47,7 @@ async def updates(**kwargs):
     Path(os.environ["TEST_BOT_DIR"], "accepted").write_text("durable")
     await asyncio.Event().wait()
 bot = SimpleNamespace(id=123456, get_updates=updates, get_me=AsyncMock(return_value=SimpleNamespace(username="test_bot")), session=SimpleNamespace(close=AsyncMock()))
-clients.make_bot = lambda token: bot
+application.Bot = lambda token: bot
 asyncio.run(application.main())
 """
 

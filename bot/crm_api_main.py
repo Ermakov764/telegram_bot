@@ -8,7 +8,7 @@ import logging
 
 import uvicorn
 
-from bot.app import _apply_ngrok_public_url
+from bot.ngrok_url import apply_ngrok_public_url
 from bot.config import settings
 
 log = logging.getLogger("crm_api")
@@ -29,7 +29,7 @@ def main() -> None:
     from bot.observability import configure_logging
 
     configure_logging()
-    _apply_ngrok_public_url()
+    apply_ngrok_public_url()
     asyncio.run(_prepare_state())
     log.info("CRM API: http://%s:%s", settings.webapp_host, settings.webapp_port)
     uvicorn.run(

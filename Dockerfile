@@ -12,6 +12,7 @@ COPY requirements.txt ./
 RUN pip install -r requirements.txt
 
 COPY bot ./bot
+COPY services/telegram_service ./services/telegram_service
 COPY webapp ./webapp
 COPY scripts ./scripts
 
@@ -21,4 +22,4 @@ RUN useradd --create-home --uid 10001 app \
 
 USER app
 
-CMD ["python", "-m", "bot"]
+CMD ["python", "-m", "bot.crm_api_main"]

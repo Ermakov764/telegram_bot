@@ -25,3 +25,13 @@ def fetch_ngrok_https_url(timeout: float = 2.5) -> str | None:
         if url.startswith("https://"):
             return url
     return None
+
+def apply_ngrok_public_url() -> None:
+    from bot.config import settings
+
+    auto = settings.webapp_ngrok_auto
+    live = fetch_ngrok_https_url()
+    if live and (auto or not (settings.webapp_public_url or "").strip()):
+        settings.webapp_public_url = live
+        if auto:
+            log.info("WEBAPP_PUBLIC_URL из ngrok: %s", live)

@@ -38,9 +38,17 @@ jobs:
           pip install -r requirements.txt -r requirements-dev.txt
           playwright install chromium
 
+      - name: Standalone Telegram dependencies and image
+        run: |
+          python -m venv /tmp/telegram-service-venv
+          /tmp/telegram-service-venv/bin/pip install -r services/telegram_service/requirements.txt
+          TELEGRAM_TEST_PYTHON=/tmp/telegram-service-venv/bin/python python -m pytest tests/test_telegram_transport.py
+          docker build -t telegram-service:test services/telegram_service
+          docker run --rm --entrypoint python telegram-service:test -c "import importlib.util; import services.telegram_service.app; assert importlib.util.find_spec('bot') is None; assert importlib.util.find_spec('sqlalchemy') is None"
+
       - name: Static quality gate
         run: |
-          python -m ruff check bot services/file_service/app tests
+          python -m ruff check bot services/file_service/app services/telegram_service tests
           python -m pytest tests -q
 
       - name: Isolated Telegram process and signed CRM ingress

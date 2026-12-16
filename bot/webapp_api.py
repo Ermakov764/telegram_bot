@@ -248,7 +248,7 @@ async def internal_idempotency(request: Request, call_next):
     ):
         return await call_next(request)
     body = await request.body()
-    from bot.service_signing import HEADER_ACTOR, HEADER_KEY_ID
+    from services.telegram_service.signing import HEADER_ACTOR, HEADER_KEY_ID
 
     acting_raw = (request.headers.get(HEADER_ACTOR) or "").strip()
     kid = (request.headers.get(HEADER_KEY_ID) or "").strip()
@@ -305,7 +305,7 @@ async def internal_idempotency(request: Request, call_next):
 async def crm_request_transaction(request: Request, call_next):
     from bot.crm_unit_of_work import transaction
 
-    from bot.telegram_protocol import INGRESS_PATH
+    from services.telegram_service.protocol import INGRESS_PATH
 
     if request.url.path == INGRESS_PATH:
         return await call_next(request)

@@ -119,13 +119,13 @@ async def run() -> None:
     # CRM handlers use the local domain services even when the shared .env contains
     # the transport's API URL.
     settings.crm_api_base_url = ""
-    from bot.app import _apply_ngrok_public_url
+    from bot.ngrok_url import apply_ngrok_public_url
     from bot.executor_notify import notification_producer_loop
     from bot.order_reminders import reminder_loop
     from bot.handlers import routers
     from bot.fsm_storage import build_fsm_storage
 
-    _apply_ngrok_public_url()
+    apply_ngrok_public_url()
     crm_db.init_crm_db()
     previous = build_fsm_storage() if settings.redis_url else None
     dispatcher = Dispatcher(storage=DialogStorage(previous))

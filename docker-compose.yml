@@ -92,9 +92,9 @@ services:
       retries: 6
 
   telegram-service:
-    build: .
-    image: telegram-crm:local
-    command: ["python", "-m", "bot"]
+    build: ./services/telegram_service
+    image: telegram-service:local
+    command: ["python", "-m", "services.telegram_service"]
     restart: unless-stopped
     stop_grace_period: 30s
     read_only: true
@@ -110,10 +110,14 @@ services:
       CRM_API_BASE_URL: http://crm-api:8787
       CRM_SERVICE_KEYS_JSON: ${TELEGRAM_SERVICE_KEYS_JSON:?set the ingress-only service key}
       CRM_DATABASE_URL: ""
-      WEBAPP_LISTEN: "0"
-      WEBAPP_PUBLIC_URL: ${WEBAPP_PUBLIC_URL:-}
+      TELEGRAM_HEALTH_HOST: "0.0.0.0"
     networks:
       - telegram
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8788/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
     depends_on:
       crm-api:
         condition: service_healthy

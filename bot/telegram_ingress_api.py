@@ -12,7 +12,7 @@ from bot import crm_db
 from bot.config import settings
 from bot.service_auth import authenticate, audit_route_denial
 from bot.telegram_inbox_models import TelegramInbox
-from bot.telegram_protocol import INGRESS_PATH, INGRESS_SCOPE, update_actor
+from services.telegram_service.protocol import INGRESS_PATH, INGRESS_SCOPE, update_actor
 
 router = APIRouter()
 

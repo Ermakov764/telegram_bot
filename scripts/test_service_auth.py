@@ -24,7 +24,7 @@ from bot import crm_db, service_auth
 from bot.config import settings
 from bot.crm_service_models import ServiceAudit, ServiceSession
 from bot.crm_unit_of_work import transaction
-from bot.service_signing import signed_headers
+from services.telegram_service.signing import signed_headers
 from bot.storage import store
 from bot.webapp_api import app
 

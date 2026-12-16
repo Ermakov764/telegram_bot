@@ -1,0 +1,1 @@
+"""Standalone Telegram polling service."""

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bot.bot_client import bot_session
-from bot.telegram_runtime import run_polling
+from services.telegram_service.polling import run_polling
 from bot.webapp_server import mini_app_server
 from bot.config import settings
 
@@ -117,11 +117,11 @@ async def test_manager_message_transport():
 
 
 def test_instance_lock():
-    from bot import app
+    from services.telegram_service import app
 
     with (
         tempfile.TemporaryDirectory() as directory,
-        patch.object(app, "__file__", str(Path(directory) / "bot" / "app.py")),
+        patch.object(app.settings, "telegram_service_lock_path", Path(directory) / "data" / ".bot.lock"),
     ):
         lock_path = Path(directory) / "data" / ".bot.lock"
         with app._single_instance_lock():
