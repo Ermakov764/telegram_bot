@@ -44,6 +44,27 @@ def next_update(db, bot_id: int):
     ).order_by(TelegramInbox.update_id).limit(1).with_for_update())
 
 
+def _media_group_id(payload: dict | None) -> str | None:
+    """Media-group id of a message update (Telegram albums), if present."""
+    message = (payload or {}).get("message") or {}
+    value = message.get("media_group_id")
+    return str(value) if value else None
+
+
+def sibling_album_updates(db, bot_id: int, actor_id: int, after_update_id: int,
+                          media_group_id: str) -> list:
+    """Pending members of the same Telegram album after the lead update."""
+    now = datetime.now(timezone.utc)
+    rows = db.scalars(select(TelegramInbox).where(
+        TelegramInbox.bot_id == bot_id,
+        TelegramInbox.actor_id == actor_id,
+        TelegramInbox.status == "pending",
+        TelegramInbox.available_at <= now,
+        TelegramInbox.update_id > after_update_id,
+    ).order_by(TelegramInbox.update_id).with_for_update()).all()
+    return [row for row in rows if _media_group_id(row.payload or {}) == media_group_id]
+
+
 def record_failure(bot_id: int, update_id: int, error: Exception) -> None:
     with crm_db.independent_session() as db, db.begin():
         row = db.get(TelegramInbox, (bot_id, update_id), with_for_update=True)
@@ -58,33 +79,42 @@ def record_failure(bot_id: int, update_id: int, error: Exception) -> None:
 
 
 async def process_next(dispatcher: Dispatcher, bot) -> bool:
-    update_id = None
+    update_ids: list[int] = []
     try:
         async with transaction() as work:
             db = current_session()
-            row = next_update(db, bot.id)
-            if row is None:
+            lead = next_update(db, bot.id)
+            if lead is None:
                 return False
-            update_id = row.update_id
+            rows = [lead]
+            group_id = _media_group_id(lead.payload or {})
+            if group_id:
+                rows.extend(sibling_album_updates(
+                    db, bot.id, lead.actor_id, lead.update_id, group_id,
+                ))
+            update_ids = [row.update_id for row in rows]
             # The previous single-bot deployment may have committed this update just
             # before polling was stopped. Preserve its dedupe marker during cutover.
-            if db.get(ProcessedUpdate, row.update_id) is None:
-                update = Update.model_validate(row.payload, context={"bot": bot})
+            if db.get(ProcessedUpdate, lead.update_id) is None:
                 with durable_media_batches() as batches:
-                    await dispatcher.feed_update(bot, update)
+                    for row in rows:
+                        update = Update.model_validate(row.payload, context={"bot": bot})
+                        await dispatcher.feed_update(bot, update)
                     for handler, messages in batches:
                         await handler(messages)
             if work.rollback_only:
                 raise RuntimeError("Dialog transaction was marked for rollback")
-            row.status = "done"
-            row.completed_at = datetime.now(timezone.utc)
-            row.last_error = None
+            now = datetime.now(timezone.utc)
+            for row in rows:
+                row.status = "done"
+                row.completed_at = now
+                row.last_error = None
         return True
     except Exception as error:
-        if update_id is None:
+        if not update_ids:
             raise
-        record_failure(bot.id, update_id, error)
-        log.error("CRM dialog failed: update=%s error=%s", update_id, type(error).__name__)
+        record_failure(bot.id, update_ids[0], error)
+        log.error("CRM dialog failed: update=%s error=%s", update_ids[0], type(error).__name__)
         return True
 
 

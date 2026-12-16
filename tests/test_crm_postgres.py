@@ -396,3 +396,64 @@ def test_telegram_ingress_and_transactional_dialog(postgres_database, monkeypatc
         await dispatcher.storage.close()
         await bot.session.close()
     asyncio.run(real_dialog())
+
+
+def test_process_next_groups_media_album(postgres_database, monkeypatch):
+    """Album messages sharing one media_group_id are fed and acknowledged together."""
+    import asyncio
+    from types import SimpleNamespace
+    from bot import storage
+    from bot.config import settings
+    from bot.crm_dialog_worker import process_next
+    from bot.crm_unit_of_work import PostgresStore
+    from bot.telegram_ingress_api import persist_update
+    from bot.telegram_inbox_models import TelegramInbox
+
+    _, factory = postgres_database
+    with factory() as db:
+        crm_db.Base.metadata.create_all(db.bind)
+    monkeypatch.setattr(crm_engine, "_Session", factory)
+    monkeypatch.setattr(crm_engine, "init_crm_db", lambda: None)
+    monkeypatch.setattr(crm_engine, "crm_pg_enabled", lambda: True)
+    monkeypatch.setattr(settings, "bot_token", "123:test")
+    monkeypatch.setattr(settings, "crm_api_base_url", "")
+    monkeypatch.setattr(settings, "crm_staff_from_db", False)
+    st = PostgresStore()
+    monkeypatch.setattr(storage, "store", st)
+    with factory.begin() as db:
+        CRMRepository(db).import_payload(CRMState().payload())
+
+    def payload(identifier, media_group_id=None, actor=7):
+        message = {
+            "message_id": identifier, "date": 1,
+            "chat": {"id": actor, "type": "private"},
+            "from": {"id": actor, "is_bot": False, "first_name": "Test"},
+            "text": f"photo {identifier}",
+        }
+        if media_group_id:
+            message["media_group_id"] = media_group_id
+        return {"update_id": identifier, "message": message}
+
+    # Two photos of one album followed by an unrelated text update from the same actor.
+    for identifier, group_id in [(10, "album-A"), (11, "album-A"), (12, None)]:
+        persist_update(123, payload(identifier, group_id), 7)
+
+    fed = []
+
+    async def record(bot, update):
+        fed.append(update.message.media_group_id)
+
+    assert asyncio.run(process_next(SimpleNamespace(feed_update=record), SimpleNamespace(id=123)))
+    assert fed == ["album-A", "album-A"]
+    with factory() as db:
+        assert db.get(TelegramInbox, (123, 10)).status == "done"
+        assert db.get(TelegramInbox, (123, 11)).status == "done"
+        assert db.get(TelegramInbox, (123, 12)).status == "pending"
+
+    # The unrelated update is processed on its own next call.
+    fed.clear()
+    assert asyncio.run(process_next(SimpleNamespace(feed_update=record), SimpleNamespace(id=123)))
+    assert fed == [None]
+    with factory() as db:
+        assert db.get(TelegramInbox, (123, 12)).status == "done"
+
