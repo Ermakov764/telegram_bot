@@ -130,3 +130,50 @@ def test_entity_sync_query_count_is_independent_of_row_count(database):
             assert statements[0].startswith("SELECT")
         finally:
             event.remove(db.bind, "before_cursor_execute", capture)
+
+
+def _two_application_payload():
+    payload = sample()
+    payload["applications"].append({"id": "app2", "customer_telegram_id": 2, "status": "draft"})
+    payload["orders"].append({"id": "order2", "application_id": "app2", "status": "in_progress"})
+    payload["work_tasks"].append({"id": "task2", "entity_id": "app2", "status": "queued"})
+    return payload
+
+
+def test_scoped_load_returns_only_scoped_entities(database):
+    with database.begin() as db:
+        CRMRepository(db).import_payload(_two_application_payload())
+    with database() as db:
+        loaded = CRMRepository(db).load(scope={"app"})
+        assert [app["id"] for app in loaded["applications"]] == ["app"]
+        assert [order["id"] for order in loaded["orders"]] == ["order"]
+        assert [task["id"] for task in loaded["work_tasks"]] == ["task"]
+
+
+def test_scoped_save_upserts_without_deleting_out_of_scope(database):
+    with database.begin() as db:
+        CRMRepository(db).import_payload(_two_application_payload())
+    with database.begin() as db:
+        repo = CRMRepository(db)
+        loaded = repo.load(scope={"app"})
+        loaded["applications"][0]["status"] = "closed"
+        assert repo.save(loaded, scope={"app"}) is True
+    with database() as db:
+        assert db.get(crm_db.ApplicationEntity, "app").status == "closed"
+        # The untouched application and its related rows survive a scoped save.
+        assert db.get(crm_db.ApplicationEntity, "app2") is not None
+        assert db.get(crm_db.OrderEntity, "order2") is not None
+        assert db.get(crm_db.WorkTaskEntity, "task2") is not None
+
+
+def test_scoped_save_can_add_entity_within_scope(database):
+    with database.begin() as db:
+        CRMRepository(db).import_payload(_two_application_payload())
+    with database.begin() as db:
+        repo = CRMRepository(db)
+        loaded = repo.load(scope={"app"})
+        loaded["orders"].append({"id": "order_new", "application_id": "app", "status": "in_progress"})
+        assert repo.save(loaded, scope={"app"}) is True
+    with database() as db:
+        assert db.get(crm_db.OrderEntity, "order_new") is not None
+        assert db.get(crm_db.ApplicationEntity, "app2") is not None

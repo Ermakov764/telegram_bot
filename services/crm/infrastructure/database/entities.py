@@ -155,3 +155,26 @@ def _sync_entities(db, model, records, now, *, identity_field, identity_default,
             row.status = status
             row.body = dict(record)
             row.updated_at = now
+
+
+def _upsert_entities(db, model, records, now, *, identity_field, identity_default, default_status):
+    """Insert or update the given records without deleting any other rows.
+
+    Used for scoped (partial) working sets, where the payload represents only a
+    subset of the stored entities and the rest must be left untouched.
+    """
+    for record in records:
+        identifier = str(record.get("id") or "")
+        if not identifier:
+            continue
+        identity = type(identity_default)(record.get(identity_field) or identity_default)
+        status = str(record.get("status") or default_status)
+        row = db.get(model, identifier)
+        if row is None:
+            db.add(model(id=identifier, **{identity_field: identity}, status=status,
+                         body=dict(record), updated_at=now))
+        elif row.body != record or getattr(row, identity_field) != identity or row.status != status:
+            setattr(row, identity_field, identity)
+            row.status = status
+            row.body = dict(record)
+            row.updated_at = now

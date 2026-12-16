@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from bot import crm_db
 from bot.crm_core_models import CRMRevision, ConversationRecord, FinancialOperation, FinancialPosting, StageRecord
-from bot.crm_entities import AUX_KEYS, _sync_entities
+from bot.crm_entities import AUX_KEYS, _sync_entities, _upsert_entities
 from bot.crm_conversations import COLLECTIONS
 from bot.domain_errors import DomainError, ErrorCode
 
@@ -55,21 +55,37 @@ class CRMRepository:
     def revision(self):
         return self.db.get(CRMRevision, "primary")
 
-    def load(self, *, include_conversations=True):
+    def load(self, *, include_conversations=True, scope=None):
         if self.revision() is None:
             raise RuntimeError("CRM migration is required before starting the application")
-        payload = {
-            key: [deepcopy(row.body) for row in self.db.scalars(select(model)).all()]
-            for key, model in (("applications", crm_db.ApplicationEntity),
-                               ("orders", crm_db.OrderEntity), ("work_tasks", crm_db.WorkTaskEntity))
-        }
+        if scope is None:
+            payload = {
+                key: [deepcopy(row.body) for row in self.db.scalars(select(model)).all()]
+                for key, model in (("applications", crm_db.ApplicationEntity),
+                                   ("orders", crm_db.OrderEntity), ("work_tasks", crm_db.WorkTaskEntity))
+            }
+            stage_scope = None
+        else:
+            app_ids = set(scope)
+            applications = [deepcopy(row.body) for row in self.db.scalars(
+                select(crm_db.ApplicationEntity).where(crm_db.ApplicationEntity.id.in_(app_ids))).all()]
+            orders = [deepcopy(row.body) for row in self.db.scalars(
+                select(crm_db.OrderEntity).where(crm_db.OrderEntity.application_id.in_(app_ids))).all()]
+            related = app_ids | {row["id"] for row in orders}
+            work_tasks = [deepcopy(row.body) for row in self.db.scalars(
+                select(crm_db.WorkTaskEntity).where(crm_db.WorkTaskEntity.entity_id.in_(related))).all()]
+            payload = {"applications": applications, "orders": orders, "work_tasks": work_tasks}
+            stage_scope = app_ids
         payload.update({row.key: deepcopy(row.payload) for row in self.db.scalars(select(crm_db.StoreAuxRow).where(
             crm_db.StoreAuxRow.key.not_in(COLLECTIONS))).all()})
         apps = {app["id"]: app for app in payload["applications"]}
         for app in apps.values():
             app["payment_stages"] = []
             app["payment_schedule"] = []
-        for row in self.db.scalars(select(StageRecord).order_by(StageRecord.position)).all():
+        stage_query = select(StageRecord).order_by(StageRecord.position)
+        if stage_scope is not None:
+            stage_query = stage_query.where(StageRecord.application_id.in_(stage_scope))
+        for row in self.db.scalars(stage_query).all():
             apps[row.application_id].setdefault(row.collection, []).append(deepcopy(row.body))
         for key in COLLECTIONS:
             payload.pop(key, None)
@@ -92,7 +108,7 @@ class CRMRepository:
             self._saved_payload[collection] = deepcopy(payload)
         return payload
 
-    def save(self, payload):
+    def save(self, payload, *, scope=None):
         # Compare the JSON representation stored by SQL, including string object keys.
         payload = json.loads(json.dumps(payload, ensure_ascii=False))
         if self._saved_payload == payload:
@@ -104,16 +120,17 @@ class CRMRepository:
             identifiers = [row.get("id") for row in records]
             if any(not identifier for identifier in identifiers) or len(set(identifiers)) != len(identifiers):
                 raise DomainError(ErrorCode.CONFLICT, f"Некорректные идентификаторы {collection}")
-        self._save_stages(payload["applications"])
+        self._save_stages(payload["applications"], scope=scope)
         self._save_conversations(payload)
         now = datetime.now(timezone.utc)
+        sync = _sync_entities if scope is None else _upsert_entities
         for key, model, identity, default in (
             ("applications", crm_db.ApplicationEntity, "customer_telegram_id", 0),
             ("orders", crm_db.OrderEntity, "application_id", ""),
             ("work_tasks", crm_db.WorkTaskEntity, "entity_id", ""),
         ):
-            _sync_entities(self.db, model, payload.get(key, []), now,
-                           identity_field=identity, identity_default=default, default_status="")
+            sync(self.db, model, payload.get(key, []), now,
+                 identity_field=identity, identity_default=default, default_status="")
         self.db.flush()
         auxiliary = {row.key: row for row in self.db.scalars(select(crm_db.StoreAuxRow).where(
             crm_db.StoreAuxRow.key.in_(set(payload) & set(AUX_KEYS)))).all()}
@@ -130,14 +147,17 @@ class CRMRepository:
         self.changed = True
         return True
 
-    def _save_stages(self, applications):
+    def _save_stages(self, applications, *, scope=None):
         wanted = {}
         for app in applications:
             for collection in ("payment_stages", "payment_schedule"):
                 for position, stage in enumerate(app.pop(collection, []) or []):
                     wanted[(app["id"], collection, position)] = stage
+        query = select(StageRecord)
+        if scope is not None:
+            query = query.where(StageRecord.application_id.in_(scope))
         existing = {(row.application_id, row.collection, row.position): row
-                    for row in self.db.scalars(select(StageRecord)).all()}
+                    for row in self.db.scalars(query).all()}
         for key, row in existing.items():
             if key not in wanted:
                 self.db.delete(row)
