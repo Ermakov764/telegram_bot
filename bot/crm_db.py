@@ -150,45 +150,6 @@ if DeclarativeBase is not None:
         owner_id: Mapped[int] = mapped_column(BigInteger)
         created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
-    class ManagerShiftRow(Base):
-        __tablename__ = "crm_manager_shifts"
-
-        id: Mapped[str] = mapped_column(String(36), primary_key=True)
-        manager_id: Mapped[int] = mapped_column(BigInteger, index=True)
-        starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-        ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-        timezone: Mapped[str] = mapped_column(String(64))
-        state: Mapped[str] = mapped_column(String(16), index=True)
-        version: Mapped[int] = mapped_column(Integer, default=1)
-        created_by: Mapped[int] = mapped_column(BigInteger)
-        reason: Mapped[str] = mapped_column(Text)
-        updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-
-    class ShiftHandoffRow(Base):
-        __tablename__ = "crm_shift_handoffs"
-
-        id: Mapped[str] = mapped_column(String(36), primary_key=True)
-        from_manager_id: Mapped[int] = mapped_column(BigInteger, index=True)
-        to_manager_id: Mapped[int] = mapped_column(BigInteger, index=True)
-        state: Mapped[str] = mapped_column(String(16), index=True)
-        reason: Mapped[str] = mapped_column(Text)
-        version: Mapped[int] = mapped_column(Integer, default=1)
-        created_by: Mapped[int] = mapped_column(BigInteger)
-        created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-        updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-        accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-    class ShiftHandoffItemRow(Base):
-        __tablename__ = "crm_shift_handoff_items"
-
-        id: Mapped[str] = mapped_column(String(36), primary_key=True)
-        handoff_id: Mapped[str] = mapped_column(String(36), index=True)
-        application_id: Mapped[str] = mapped_column(String(80), index=True)
-        order_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
-        snapshot_status: Mapped[str] = mapped_column(String(32))
-        open_tasks: Mapped[int] = mapped_column(Integer, default=0)
-        accepted: Mapped[bool] = mapped_column(Boolean, default=False)
-
     class CommandJournalRow(Base):
         __tablename__ = "crm_command_journal"
 
@@ -262,8 +223,6 @@ else:  # pragma: no cover
 
     OutboxRow = CommandJournalRow = StoreSnapshotRow = StaffRoleRow = None  # type: ignore
     StaffGrantRow = StaffInvitationRow = StaffAuditRow = StaffBootstrapRow = None  # type: ignore
-    ManagerShiftRow = None  # type: ignore
-    ShiftHandoffRow = ShiftHandoffItemRow = None  # type: ignore
     ApplicationEntity = OrderEntity = WorkTaskEntity = StoreAuxRow = None  # type: ignore
     OwnerAnalyticsEventRow = OwnerAnalyticsDailyRow = None  # type: ignore
 

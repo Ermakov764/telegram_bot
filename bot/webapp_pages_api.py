@@ -149,8 +149,6 @@ async def manager_index() -> HTMLResponse:
     if settings.webapp_dev_bypass and not settings.webapp_production and settings.manager_ids():
         mid = min(settings.manager_ids())
         html = html.replace("</head>", f'<meta name="dev-manager-id" content="{mid}"></head>')
-    shifts = "1" if settings.manager_shifts_enabled else "0"
-    html = html.replace("</head>", f'<meta name="manager-shifts-enabled" content="{shifts}"></head>', 1)
     prod = "1" if settings.webapp_production else "0"
     html = html.replace("</head>", f'<meta name="webapp-production" content="{prod}"></head>', 1)
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
@@ -171,8 +169,6 @@ async def admin_panel_index() -> HTMLResponse:
                 f'<meta name="dev-admin-id" content="{aids[0]}"></head>',
                 1,
             )
-    shifts = "1" if settings.manager_shifts_enabled else "0"
-    html = html.replace("</head>", f'<meta name="manager-shifts-enabled" content="{shifts}"></head>', 1)
     prod = "1" if settings.webapp_production else "0"
     html = html.replace("</head>", f'<meta name="webapp-production" content="{prod}"></head>', 1)
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
@@ -192,8 +188,6 @@ def _owner_index_html() -> str:
             html = html.replace(
                 "</head>", f'<meta name="dev-admin-id" content="{owner_ids[0]}"></head>', 1
             )
-    shifts = "1" if settings.manager_shifts_enabled else "0"
-    html = html.replace("</head>", f'<meta name="manager-shifts-enabled" content="{shifts}"></head>', 1)
     prod = "1" if settings.webapp_production else "0"
     return html.replace("</head>", f'<meta name="webapp-production" content="{prod}"></head>', 1)
 
@@ -213,8 +207,6 @@ async def staff_inbox_index() -> HTMLResponse:
     html = (MANAGER_V2_DIR / "staff-inbox.html").read_text(encoding="utf-8")
     build = max(int(path.stat().st_mtime) for path in MANAGER_V2_DIR.iterdir() if path.is_file())
     html = html.replace("__BUILD__", str(build))
-    shifts = "1" if settings.manager_shifts_enabled else "0"
-    html = html.replace("</head>", f'<meta name="manager-shifts-enabled" content="{shifts}"></head>', 1)
     prod = "1" if settings.webapp_production else "0"
     html = html.replace("</head>", f'<meta name="webapp-production" content="{prod}"></head>')
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})

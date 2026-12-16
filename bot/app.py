@@ -77,9 +77,9 @@ async def main() -> None:
             async with mini_app_server():
                 if crm_client is not None:
                     async with crm_client:
-                        await run_polling(bot, routers, manager_shifts_enabled=settings.manager_shifts_enabled)
+                        await run_polling(bot, routers)
                 else:
-                    await run_polling(bot, routers, manager_shifts_enabled=settings.manager_shifts_enabled)
+                    await run_polling(bot, routers)
 
 
 if __name__ == "__main__":

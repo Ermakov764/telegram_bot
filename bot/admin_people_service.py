@@ -1,10 +1,8 @@
 """Administrative workflows separated from HTTP routing."""
 
 from __future__ import annotations
-from datetime import datetime, timedelta, timezone
 from bot import admin_panel_list, manager_panel as panel, storage
 from bot import manager_handoffs
-from bot.config import settings
 from bot.manager_workspace_api import workspace
 from bot.staff_access import StaffAccessError, create_invitation
 
@@ -49,19 +47,6 @@ async def admin_manager_workspace(manager_id, user):
     issues = [
         issue for issue in _all_issues() if issue.get("manager") in {manager_id, str(manager_id)}
     ]
-    shifts = []
-    if settings.manager_shifts_enabled:
-        try:
-            from bot.manager_shifts import list_shifts
-
-            now = datetime.now(timezone.utc)
-            shifts = list_shifts(
-                start=now - timedelta(days=7),
-                end=now + timedelta(days=21),
-                manager_id=manager_id,
-            )
-        except Exception:
-            shifts = []
     stats = _manager_stats(manager_id)
     urgent = stats["verify"] + stats["review"] + stats["payout"]
     return {
@@ -73,7 +58,6 @@ async def admin_manager_workspace(manager_id, user):
         "orders": [row for row in all_data["rows"] if row["kind"] == "order"],
         "transfers": transfers[:50],
         "handoffs": manager_handoffs.list_handoffs(storage.store, manager_id=manager_id)[:30],
-        "shifts": shifts,
         "issues": issues,
         "audit": audit[:50],
         "reconcile": list(prefs.get("reconcile") or []),

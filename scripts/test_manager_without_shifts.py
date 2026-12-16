@@ -1,4 +1,4 @@
-"""Scheduling stays dormant while managers can use their regular workspace."""
+"""Managers use their workspace without shift scheduling."""
 
 import asyncio
 import sys
@@ -16,7 +16,6 @@ from bot.config import settings
 
 async def main():
     with tempfile.TemporaryDirectory() as directory:
-        settings.manager_shifts_enabled = False
         settings.crm_database_url = ""
         settings.crm_staff_from_db = False
         settings.crm_use_pg_store = False
@@ -30,6 +29,10 @@ async def main():
         storage.DATA_FILE = Path(directory) / "store.json"
         storage.store = storage.MemoryStore()
         storage.store.roles.update({2: "manager", 4: "administrator"})
+
+        assert not hasattr(settings, "manager_shifts_enabled")
+        from bot.crm_db import Base
+        assert "crm_manager_shifts" not in Base.metadata.tables
 
         from bot.handlers import routers
         from bot.keyboards import main_menu_kb
@@ -76,7 +79,7 @@ async def main():
                 assert not shift_requests, shift_requests
                 assert not errors, errors
                 await browser.close()
-    print("PASS: shifts disabled in bot, API and both panels; regular manager workspace available")
+    print("PASS: shift scheduling removed from bot, API and both panels; regular manager workspace available")
 
 
 if __name__ == "__main__":

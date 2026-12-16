@@ -1,6 +1,5 @@
 (() => {
   "use strict";
-  const shiftsEnabled = document.querySelector('meta[name="manager-shifts-enabled"]')?.content === "1";
   const api = () => window.AdminAPI;
   const $ = (id) => document.getElementById(id);
   const esc = (s) =>
@@ -26,7 +25,6 @@
     ["executors", "Исполнители", "usercheck"],
     ["notices", "Уведомления", "bell"],
     ["disputes", "Жалобы и споры", "flag"],
-    ...(shiftsEnabled ? [["shifts", "Смены", "calendar"]] : []),
     ["analytics", "Операционная аналитика", "chart"],
     ["audit", "Журнал действий", "audit"],
     ["macros", "Общие макросы", "file"],
@@ -119,9 +117,6 @@
   let handoffRows = [];
   let mgrProfileCache = null;
   let mgrProfileTab = "overview";
-  let shiftDays = 7;
-  let shiftRows = [];
-  let shiftWeek = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 
   const currency = (n) =>
     n == null || n === ""
@@ -501,22 +496,6 @@
     return `<div class="ad-toolbar">${btn("ownerInvite", "Пригласить сотрудника", "users", "", "primary")}</div><h2>Сотрудники</h2><div class="ad-list ad-panel">${(staff.staff || []).map((item) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(roleName[item.role] || item.role)} · ${esc(item.telegram_id)}</b><small>${esc(item.state)} · открытых объектов ${esc(item.active_work)} · версия ${esc(item.version)}</small></div><div class="ad-actions">${accessButtons(item)}</div></div>`).join("") || empty("Сотрудников пока нет")}</div><h2>Приглашения</h2><div class="ad-list ad-panel">${(data.invitations || []).map((item) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(item.name)} · ${esc(roleName[item.role] || item.role)}</b><small>Telegram ID ${esc(item.claimed_id || item.bound_id || "после принятия")} · ${esc(stateName[item.state] || item.state)} · до ${esc(item.expires_at)}</small></div>${item.state === "claimed" ? btn("ownerApprove", "Подтвердить", "check", item.id, "primary") : ""}</div>`).join("") || empty("Приглашений пока нет")}</div><h2>История доступа</h2><div class="ad-list ad-panel">${(audit.events || []).map((event) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(event.action)} · ${esc(roleName[event.role] || event.role)}</b><small>${esc(event.subject_id || "—")} · ${esc(event.occurred_at)} · ${esc(event.actor_id)}</small><p class="ad-text">${esc(event.reason)}</p></div></div>`).join("") || empty("Действий пока нет")}</div>`;
   }
 
-  async function pageShifts() {
-    const addDays = (date, days) => new Date(Date.parse(date + "T00:00:00Z") + days * 86400000).toISOString().slice(0, 10);
-    const start = shiftWeek + "T00:00:00+03:00";
-    const end = addDays(shiftWeek, shiftDays) + "T00:00:00+03:00";
-    const data = await api().request("/api/admin/shifts?" + new URLSearchParams({ start, end }));
-    const labels = { scheduled: "Запланирована", active: "В работе", break: "Перерыв", ending: "Передача", closed: "Завершена", cancelled: "Отменена", missed: "Пропущена" };
-    const next = { scheduled: ["cancel", "Отменить"], active: ["break", "Перерыв"], break: ["resume", "Вернуться"], ending: ["close", "Завершить"] };
-    const when = (value) => new Date(value).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-    shiftRows = data.shifts || [];
-    const rows = shiftRows.map((shift) => {
-      const action = next[shift.state];
-      return `<div class="ad-item"><div class="ad-item-main"><b>${esc(mname(shift.manager_id))} · ${esc(labels[shift.state] || shift.state)}</b><small>${esc(when(shift.starts_at))} — ${esc(when(shift.ends_at))} МСК · ${esc(shift.reason)}</small></div>${shift.state === "scheduled" ? btn("shiftEdit", "Изменить", "", shift.id) : ""}${action ? btn("shiftAction", action[1], "", `${shift.id}|${shift.version}|${action[0]}`) : ""}</div>`;
-    });
-    return `<div class="ad-toolbar">${btn("shiftView", "День", "", "1")}${btn("shiftView", "Неделя", "", "7")}${btn("shiftWeek", "←", "", String(-shiftDays))}<b>${esc(shiftWeek)} — ${esc(addDays(shiftWeek, shiftDays - 1))}</b>${btn("shiftWeek", "→", "", String(shiftDays))}${btn("shiftNew", "Добавить смену", "file", "", "primary")}</div><div class="ad-list ad-panel">${rows.join("") || empty("Смен в этот период нет")}</div><h2>Периоды без дежурного</h2><div class="ad-list ad-panel">${(data.coverage_gaps || []).map((gap) => `<div class="ad-item">${esc(when(gap.starts_at))} — ${esc(when(gap.ends_at))} МСК</div>`).join("") || empty("График покрывает весь период")}</div>`;
-  }
-
   async function pageNotices() {
     const data = await api().request("/notices");
     notices = data.notices || [];
@@ -577,7 +556,6 @@
     health: pageHealth,
     access: pageAccess,
     ownerChat: pageOwnerChat,
-    ...(shiftsEnabled ? { shifts: pageShifts } : {}),
     more: () => Promise.resolve(`<div class="ad-list ad-panel">${nav
       .filter((item) => !["access", "ownerChat"].includes(item[0]) || boot?.owner)
       .map((item) => btn("page", item[1], item[2], item[0])).join("")}</div>`),
@@ -1183,10 +1161,6 @@
     if (tab === "tasks") {
       return `<div class="ad-list ad-panel">${(data.tasks || []).map((row) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(row.displayId || row.id)} · ${esc(row.title)}</b><small>${esc(row.statusLabel)}</small></div>${btn("detail", "Открыть", "", row.id)}</div>`).join("") || empty("Нет горячих задач")}</div>`;
     }
-    if (tab === "shifts") {
-      const labels = { scheduled: "Запланирована", active: "В работе", break: "Перерыв", ending: "Передача", closed: "Завершена", cancelled: "Отменена", missed: "Пропущена" };
-      return `<div class="ad-list ad-panel">${(data.shifts || []).map((shift) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(labels[shift.state] || shift.state)}</b><small>${esc(shift.starts_at)} — ${esc(shift.ends_at)} · ${esc(shift.reason)}</small></div></div>`).join("") || empty("Смены недоступны или не заданы")}</div>`;
-    }
     if (tab === "transfers") {
       return `<div class="ad-list ad-panel">${(data.transfers || []).map((item) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(item.title)}</b><small>${esc(String(item.from))} → ${esc(String(item.to))} · ${esc(item.time || "")}</small><p class="ad-text">${esc(item.reason || "")}</p></div></div>`).join("") || empty("Передач нет")}</div><h3>Handoff</h3><div class="ad-list ad-panel">${(data.handoffs || []).map((row) => `<div class="ad-item"><div class="ad-item-main"><b>${esc(row.state)}</b><small>${esc(row.from_manager_id)} → ${esc(row.to_manager_id)} · ${esc(row.reason || "")}</small></div></div>`).join("") || empty("Handoff нет")}</div>`;
     }
@@ -1202,7 +1176,6 @@
       ["apps", "Заявки"],
       ["orders", "Заказы"],
       ["tasks", "Задачи"],
-      ...(shiftsEnabled ? [["shifts", "Смены"]] : []),
       ["transfers", "Передачи"],
       ["issues", "Обращения"],
       ["history", "История"],
@@ -1253,20 +1226,6 @@
       `<form class="ad-form"><label>Имя<input id="ownerInviteName" required maxlength="120"></label><label>Роль<select id="ownerInviteRole"><option value="manager">Менеджер</option><option value="administrator">Администратор</option><option value="executor">Исполнитель</option></select></label><label>Telegram ID, если известен<input id="ownerInviteId" inputmode="numeric" pattern="[0-9]*"></label><label>Срок действия<select id="ownerInviteTtl"><option value="1">1 час</option><option value="24" selected>24 часа</option><option value="72">3 дня</option><option value="168">7 дней</option></select></label><label>Комментарий<textarea id="ownerInviteNote" rows="3" maxlength="500"></textarea></label></form>`,
       btn("ownerInviteSave", "Создать приглашение", "check", "", "primary") + btn("closeDlg", "Отмена"),
     );
-  }
-
-  function shiftForm(shift = null) {
-    openDlg("Смена менеджера", "Время укажите по Москве. Смена может перейти через полночь.", `<form class="ad-form"><label>Менеджер<select id="shiftManager">${(boot?.managers || []).map((item) => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join("")}</select></label><label>Начало<input id="shiftStart" type="datetime-local" required></label><label>Окончание<input id="shiftEnd" type="datetime-local" required></label><label>Повторение<select id="shiftRepeatDays"><option value="1">Ежедневно</option><option value="7">Еженедельно</option></select></label><label>Количество смен<input id="shiftRepeatCount" type="number" min="1" max="366" value="1" required></label><label>Причина<input id="shiftReason" required maxlength="500" value="График"></label></form>`, btn("shiftSave", "Сохранить", "check", shift ? `${shift.id}|${shift.version}` : "", "primary") + btn("closeDlg", "Отмена"));
-    if (shift) {
-      const local = (value) => new Date(Date.parse(value) + 3 * 3600000).toISOString().slice(0, 16);
-      $("shiftManager").value = String(shift.manager_id);
-      $("shiftManager").disabled = true;
-      $("shiftStart").value = local(shift.starts_at);
-      $("shiftEnd").value = local(shift.ends_at);
-      $("shiftReason").value = "";
-      $("shiftRepeatDays").closest("label").hidden = true;
-      $("shiftRepeatCount").closest("label").hidden = true;
-    }
   }
 
   function invitationResult(result) {
@@ -1698,47 +1657,6 @@
         });
         closeDlg(true);
         toast("Передача отменена");
-        await draw();
-        break;
-      }
-      case "shiftView":
-        shiftDays = Number(value);
-        await draw();
-        break;
-      case "shiftEdit":
-        shiftForm(shiftRows.find((shift) => shift.id === value));
-        break;
-      case "shiftWeek":
-        shiftWeek = new Date(Date.parse(shiftWeek + "T00:00:00Z") + Number(value) * 86400000).toISOString().slice(0, 10);
-        await draw();
-        break;
-      case "shiftNew":
-        shiftForm();
-        break;
-      case "shiftSave": {
-        const managerId = $("shiftManager")?.value;
-        const start = $("shiftStart")?.value;
-        const end = $("shiftEnd")?.value;
-        const reason = $("shiftReason")?.value.trim();
-        if (!managerId || !start || !end || !reason) return toast("Заполните смену");
-        const [id, version] = value.split("|");
-        await api().request("/api/admin/shifts" + (id ? "/" + encodeURIComponent(id) : ""), { method: id ? "PATCH" : "POST", body: {
-          expected_version: Number(version),
-          manager_id: managerId, start_local: start, end_local: end,
-          timezone: "Europe/Moscow", reason,
-          repeat_count: Number($("shiftRepeatCount").value), repeat_days: Number($("shiftRepeatDays").value),
-        } });
-        closeDlg();
-        toast(id ? "Смена обновлена" : "Смены созданы");
-        await draw();
-        break;
-      }
-      case "shiftAction": {
-        const [id, version, action] = value.split("|");
-        await api().request(`/api/admin/shifts/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, {
-          method: "POST", body: { expected_version: Number(version) },
-        });
-        toast("Смена обновлена");
         await draw();
         break;
       }

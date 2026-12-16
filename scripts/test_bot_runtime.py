@@ -15,7 +15,7 @@ from bot.webapp_server import mini_app_server
 from bot.config import settings
 
 
-async def test_polling(exit_mode, shifts_enabled):
+async def test_polling(exit_mode):
     stopped = []
     polling_started = asyncio.Event()
     bot = SimpleNamespace(session=SimpleNamespace(close=AsyncMock()))
@@ -36,21 +36,20 @@ async def test_polling(exit_mode, shifts_enabled):
         if exit_mode == "cancel":
             await asyncio.Event().wait()
 
-    dispatcher = SimpleNamespace(include_router=Mock(), start_polling=poll)
+    dispatcher = SimpleNamespace(update=Mock(), include_router=Mock(), start_polling=poll)
     router = object()
     with ExitStack() as patches:
         patches.enter_context(patch("bot.bot_client.make_bot", return_value=bot))
         patches.enter_context(patch("bot.telegram_runtime.Dispatcher", return_value=dispatcher))
         patches.enter_context(patch("bot.order_reminders.reminder_loop", new=lambda bot: worker("reminders")))
         patches.enter_context(patch("bot.executor_notify.notification_retry_loop", new=lambda bot: worker("notifications")))
-        patches.enter_context(patch("bot.manager_shifts.shift_timer_loop", new=lambda: worker("shifts")))
 
         async def run():
             async with bot_session("test") as client:
-                await run_polling(client, [router], manager_shifts_enabled=shifts_enabled)
+                await run_polling(client, [router])
 
         task = asyncio.create_task(run())
-        await polling_started.wait()
+        await asyncio.wait_for(polling_started.wait(), timeout=5)
         if exit_mode == "cancel":
             task.cancel()
         try:
@@ -61,7 +60,7 @@ async def test_polling(exit_mode, shifts_enabled):
             assert exit_mode == "cancel"
         else:
             assert exit_mode == "normal"
-    expected = ["notifications", "reminders"] + (["shifts"] if shifts_enabled else [])
+    expected = ["notifications", "reminders"]
     assert sorted(stopped) == sorted(expected)
     dispatcher.include_router.assert_called_once_with(router)
     bot.session.close.assert_awaited_once()
@@ -69,7 +68,7 @@ async def test_polling(exit_mode, shifts_enabled):
 
 async def test_initialization_failure():
     bot = SimpleNamespace(session=SimpleNamespace(close=AsyncMock()))
-    dispatcher = SimpleNamespace(include_router=Mock(side_effect=RuntimeError("invalid router")))
+    dispatcher = SimpleNamespace(update=Mock(), include_router=Mock(side_effect=RuntimeError("invalid router")))
     with (
         patch("bot.bot_client.make_bot", return_value=bot),
         patch("bot.telegram_runtime.Dispatcher", return_value=dispatcher),
@@ -184,8 +183,7 @@ def test_instance_lock():
 
 async def main():
     for exit_mode in ("normal", "error", "cancel"):
-        for shifts_enabled in (False, True):
-            await test_polling(exit_mode, shifts_enabled)
+        await test_polling(exit_mode)
     await test_initialization_failure()
     await test_webapp_shutdown()
     test_instance_lock()

@@ -10,8 +10,6 @@ class Settings(BaseSettings):
     developer_telegram_ids: str = ""
     """Explicit all-role access for development, ignored in production."""
     manager_telegram_ids: str = ""
-    manager_shifts_enabled: bool = False
-    manager_shift_start_grace_minutes: int = Field(default=15, ge=1, le=1440)
     executor_telegram_ids: str = ""
     allow_self_assignment: bool = False
     webapp_host: str = "127.0.0.1"
