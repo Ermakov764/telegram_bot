@@ -6,16 +6,14 @@ method, path, body hash, acting user, timestamp, nonce and key id is valid; the 
 used; the key scope covers the operation; the acting user has a live CRM role that is not
 administration; for actor-bound operations a session issued through the same key is valid.
 Every decision is written to crm_service_audit in its own committed transaction.
+
+This module is the FastAPI/Starlette adapter. The pure envelope verification lives in
+``services.crm.infrastructure.auth.service_auth`` and is transport-agnostic.
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
-import json
 import logging
-import re
 import secrets
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, Request
@@ -26,55 +24,18 @@ from bot import crm_db
 from bot.config import settings
 from bot.crm_service_models import ServiceAudit, ServiceKeyRevocation, ServiceNonce, ServiceSession
 from bot.observability import add_metric, request_id as current_request_id
-from services.telegram_service.signing import (
-    HEADER_ACTOR, HEADER_BODY_SHA256, HEADER_KEY_ID, HEADER_NONCE, HEADER_SESSION,
-    HEADER_SIGNATURE, HEADER_TIMESTAMP, SIGNED_HEADERS, canonical_string, sign,
+from services.crm.infrastructure.auth.service_auth import (
+    ADMIN_ROLES,
+    ServiceAuthDenied,
+    ServiceCall,
+    ServiceKey,
+    parse_service_keys,
+    token_hash,
+    verify_envelope,
 )
+from services.telegram_service.signing import HEADER_ACTOR, HEADER_KEY_ID, HEADER_SESSION
 
 log = logging.getLogger("service_auth")
-
-ADMIN_ROLES = frozenset({"administrator", "superuser"})
-RESERVED_SCOPE_PREFIXES = frozenset({"admin", "superuser", "finance", "owner"})
-MIN_SECRET_BYTES = 32
-NONCE_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
-SESSION_FAILURES = frozenset({"session_invalid", "session_expired", "session_revoked", "session_required"})
-
-
-@dataclass(frozen=True)
-class ServiceKey:
-    kid: str
-    service: str
-    secret: bytes
-    scopes: frozenset[str]
-
-
-@dataclass(frozen=True)
-class ServiceCall:
-    kid: str
-    service: str
-    operation: str
-    acting_user_id: int
-    role: str
-    request_id: str
-
-
-def parse_service_keys(raw: str) -> dict[str, ServiceKey]:
-    if not raw.strip():
-        return {}
-    keys: dict[str, ServiceKey] = {}
-    for item in json.loads(raw):
-        kid = str(item["kid"]).strip()
-        secret = str(item["secret"]).encode("utf-8")
-        scopes = frozenset(str(scope) for scope in item.get("scopes", []))
-        if not kid or len(secret) < MIN_SECRET_BYTES:
-            raise ValueError(f"service key {kid!r}: secret must be at least {MIN_SECRET_BYTES} bytes")
-        reserved = sorted(scope for scope in scopes if scope.split(".", 1)[0] in RESERVED_SCOPE_PREFIXES)
-        if reserved:
-            raise ValueError(f"service key {kid!r}: scopes {reserved} are reserved for CRM staff channels")
-        if kid in keys:
-            raise ValueError(f"duplicate service key id {kid!r}")
-        keys[kid] = ServiceKey(kid=kid, service=str(item["service"]), secret=secret, scopes=scopes)
-    return keys
 
 
 def service_keys() -> dict[str, ServiceKey]:
@@ -86,7 +47,7 @@ def _now() -> datetime:
 
 
 def _token_hash(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return token_hash(token)
 
 
 def _deny(status: int, code: str, message: str) -> None:
@@ -134,37 +95,15 @@ def _verify_envelope(request: Request, body: bytes) -> tuple[ServiceKey, int, st
     Does not consume the nonce, check scope, role or session, so a replayed
     idempotent command can be authenticated without duplicating side effects.
     """
-    headers = request.headers
-    missing = [name for name in SIGNED_HEADERS if not headers.get(name)]
-    if missing:
-        _deny(401, "missing_service_auth", "Не переданы заголовки межсервисной аутентификации")
-    kid = headers[HEADER_KEY_ID]
-    key = service_keys().get(kid)
-    if key is None:
-        _deny(401, "unknown_key", "Ключ межсервисной аутентификации не настроен")
-    if _key_revoked(kid):
-        _deny(401, "key_revoked", "Ключ межсервисной аутентификации отозван")
-    try:
-        timestamp = int(headers[HEADER_TIMESTAMP])
-        acting = int(headers[HEADER_ACTOR])
-    except ValueError:
-        _deny(401, "bad_envelope", "Некорректные временная метка или идентификатор пользователя")
-    if abs(int(_now().timestamp()) - timestamp) > settings.service_request_max_skew_seconds:
-        _deny(401, "stale_timestamp", "Временная метка вне допустимого окна")
-    digest = hashlib.sha256(body).hexdigest()
-    if not hmac.compare_digest(digest, headers[HEADER_BODY_SHA256]):
-        _deny(401, "body_mismatch", "Хеш тела запроса не совпадает")
     path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
-    canonical = canonical_string(
-        method=request.method, path=path, body_sha256_hex=digest, acting_user_id=acting,
-        timestamp=timestamp, nonce=headers[HEADER_NONCE], kid=kid,
-    )
-    if not hmac.compare_digest(sign(key.secret, canonical), headers[HEADER_SIGNATURE]):
-        _deny(401, "bad_signature", "Подпись запроса не совпадает")
-    nonce = headers[HEADER_NONCE]
-    if not NONCE_PATTERN.match(nonce):
-        _deny(401, "bad_nonce", "Некорректный nonce")
-    return key, acting, nonce
+    try:
+        return verify_envelope(
+            method=request.method, path=path, headers=request.headers, body=body,
+            keys=service_keys(), is_revoked=_key_revoked,
+            max_skew_seconds=settings.service_request_max_skew_seconds,
+        )
+    except ServiceAuthDenied as exc:
+        _deny(exc.status, exc.code, exc.message)
 
 
 def verify_replay_signature(request: Request, body: bytes) -> int | None:
