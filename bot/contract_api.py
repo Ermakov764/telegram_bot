@@ -706,20 +706,26 @@ async def confirm_paid(
         raise HTTPException(409, "Платёж не ожидает подтверждения")
     if not app.payment_receipt:
         raise HTTPException(409, "Заказчик не сообщил об оплате")
-    updated, error = store.confirm_payment(
+    from services.crm.modules.finance.payments import confirm_payment
+    from bot.api_errors import call_domain
+
+    updated = call_domain(
+        confirm_payment,
+        store,
         app.id,
-        actual_amount=int(round(body.confirmed_amount / 100)),
-        manager_id=store.application_claimed_by(app.id),
+        store.application_claimed_by(app.id) or user.telegram_id,
+        {
+            "receiptVersion": app.payment_receipt_version,
+            "actualAmount": int(round(body.confirmed_amount / 100)),
+            "bankConfirmed": True,
+            "managerComment": body.manager_comment,
+        },
         actor_id=user.telegram_id,
-        manager_comment=body.manager_comment,
         payment_index=index,
         actor_role=role,
         source="api",
+        preauthorized=True,
     )
-    if not updated:
-        if error == "PAYMENT_NOT_DUE":
-            raise HTTPException(409, "Сначала подтвердите предыдущий этап оплаты")
-        raise HTTPException(409, error or "Подтверждение недоступно")
     fresh = store.applications.get(app.id) or updated
     schedule = fresh.payment_schedule or fresh.payment_stages
     fresh_stage = schedule[index] if schedule and 0 <= index < len(schedule) else {}
@@ -748,17 +754,23 @@ async def reject_paid(
     app, _order, index, stage = find_payment(payment_id)
     require_application_manager(app, user)
     require_current_payment(app, index)
-    updated, error = store.reject_payment(
-        app.id, manager_id=user.telegram_id,
-        note=body.comment or body.reason_code,
+    from services.crm.modules.finance.payments import reject_payment
+    from bot.api_errors import call_domain
+
+    call_domain(
+        reject_payment,
+        store,
+        app.id,
+        user.telegram_id,
+        {
+            "receiptVersion": app.payment_receipt_version,
+            "reason": (body.comment or body.reason_code or "").strip() or "Поступление не найдено",
+        },
         payment_index=index,
         actor_role=role,
         source="api",
+        preauthorized=True,
     )
-    if not updated:
-        if error == "PAYMENT_NOT_DUE":
-            raise HTTPException(409, "Сначала завершите предыдущий этап оплаты")
-        raise HTTPException(409, error or "Отклонение недоступно")
     return envelope({"application_id": app.id, "payment_code": stage.get("payment_code"),
                      "status": "rejected"})
 

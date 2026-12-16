@@ -69,7 +69,7 @@ async def main():
         st = storage.MemoryStore()
         patches.enter_context(patch.object(storage, "store", st))
         for name in (
-            "bot.webapp_api", "bot.webapp_customer_api", "bot.webapp_manager_actions", "bot.webapp_inbox",
+            "bot.webapp_api", "bot.webapp_customer_api", "bot.webapp_inbox",
             "bot.webapp_order_inbox", "bot.customer_payment_view", "bot.customer_dialogue",
             "bot.customer_payment_report", "bot.handlers.customer", "bot.handlers.manager",
             "bot.executor_offers", "bot.executor_notify",
@@ -82,8 +82,6 @@ async def main():
         ):
             patches.enter_context(patch.object(settings, name, value))
         for name in (
-            "bot.webapp_manager_actions.notify_customer_manager_reply",
-            "bot.payment_reject_followup.after_payment_rejected",
             "bot.executor_offers.notify_pending_offers",
             "bot.handlers.customer.refresh_customer_main_menu_keyboard",
             "bot.customer_acceptance.notify_close",

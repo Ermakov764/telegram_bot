@@ -1,31 +1,15 @@
 """Unified payment verification and customer delivery (CRM-08)."""
 from __future__ import annotations
 
-from bot.domain_errors import DomainError, ErrorCode
+from bot.domain_errors import ErrorCode
 
 from bot import manager_panel as panel
 from bot.manager_delivery_service import manifest_record_file, validate_delivery_catalog_ids
 from bot.domain_validators import require
-from bot.payment_verify_contract import validate_manager_payment_confirm
 from bot.storage import utc_now_iso
 
-_PAYMENT_MUTATION_ERRORS: dict[str, tuple[ErrorCode, str]] = {
-    "NOT_FOUND": (ErrorCode.NOT_FOUND, "Заявка не найдена"),
-    "BAD_STATUS": (ErrorCode.BAD_REQUEST, "Сейчас нельзя выполнить операцию с оплатой"),
-    "NO_TASK": (ErrorCode.BAD_REQUEST, "Нет ожидающей проверки оплаты"),
-    "NO_RECEIPT": (ErrorCode.BAD_REQUEST, "Клиент не приложил чек"),
-}
-
-
-def _payment_mutation_error(error: str | None, *, fallback: str) -> DomainError:
-    if error and error in _PAYMENT_MUTATION_ERRORS:
-        status, detail = _PAYMENT_MUTATION_ERRORS[error]
-        return DomainError(status, detail)
-    return DomainError(ErrorCode.CONFLICT, error or fallback)
-
-
 def payment_payload_for_telegram_confirm(app) -> dict:
-    """Manager explicitly confirmed in Telegram after reviewing receipt."""
+    """Explicit bank confirmation submitted by the manager dialog adapter."""
     return {
         "receiptVersion": app.payment_receipt_version,
         "actualAmount": app.amount_due(),
@@ -34,37 +18,15 @@ def payment_payload_for_telegram_confirm(app) -> dict:
 
 
 async def verify_manager_payment(st, app, user, payload: dict):
-    actual_amount = validate_manager_payment_confirm(app, payload)
-    from bot.bot_client import with_bot as _with_bot
-    from bot.webapp_manager_actions import confirm_payment
+    from services.crm.modules.finance.payments import confirm_payment
 
-    async def run(bot):
-        updated, error = await confirm_payment(
-            bot,
-            app,
-            manager_id=user.telegram_id,
-            actual_amount=actual_amount,
-            comment=str(payload.get("managerComment") or ""),
-        )
-        if not updated:
-            raise _payment_mutation_error(error, fallback="Подтверждение оплаты недоступно")
-
-    await _with_bot(run)
+    return confirm_payment(st, app.id, user.telegram_id, payload)
 
 
 async def reject_manager_payment(st, app, user, payload: dict):
-    from bot.payment_verify_contract import validate_manager_payment_reject
+    from services.crm.modules.finance.payments import reject_payment
 
-    reason = validate_manager_payment_reject(app, payload)
-    from bot.bot_client import with_bot as _with_bot
-    from bot.webapp_manager_actions import reject_payment
-
-    async def run(bot):
-        updated, error = await reject_payment(bot, app, manager_id=user.telegram_id, note=reason)
-        if not updated:
-            raise _payment_mutation_error(error, fallback="Отклонение оплаты недоступно")
-
-    await _with_bot(run)
+    return reject_payment(st, app.id, user.telegram_id, payload)
 
 
 def catalog_ids_for_submission_indices(st, app, submission: dict, indices: list[int]) -> list[str]:

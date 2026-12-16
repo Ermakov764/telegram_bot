@@ -1,15 +1,13 @@
 """Manager workflow orchestration with explicit store and notification runner."""
 
 from __future__ import annotations
-from aiogram import Bot
-from bot.config import settings
 from bot.manager_presenters import (
     application_item,
 )
 from bot.domain_errors import DomainError, ErrorCode
 
 
-async def post_quote(store, _with_bot, app_id, body, user):
+async def post_quote(store, app_id, body, user):
     app = store.applications.get(app_id) or store.find_by_id_prefix(app_id[:8])
     if not app:
         raise DomainError(ErrorCode.NOT_FOUND, "Заявка не найдена")
@@ -57,29 +55,10 @@ async def post_quote(store, _with_bot, app_id, body, user):
         application_id=updated.id,
     )
 
-    async def notify_customer(bot: Bot) -> dict:
-        from bot.customer_notify import notify_customer_manager_reply
+    from bot.crm_outbox import append_manager_outbox
 
-        await notify_customer_manager_reply(
-            bot,
-            updated,
-            kind="quote",
-            hint=(
-                f"Платёж 1 из 3: {updated.amount_due()} ₽ · всего {body.price_rub} ₽"
-                if updated.payment_stages
-                else f"{body.price_rub} ₽"
-            ),
-            manager_id=user.telegram_id,
-        )
-        return {
-            "application_id": updated.id,
-            "status": updated.status,
-            "price_rub": body.price_rub,
-            "payment_requisites": req,
-        }
-
-    if settings.bot_token:
-        return await _with_bot(notify_customer)
+    append_manager_outbox(updated, kind="quote", unread_recorded=True)
+    store.save()
     return {
         "application_id": updated.id,
         "status": updated.status,
@@ -88,7 +67,7 @@ async def post_quote(store, _with_bot, app_id, body, user):
     }
 
 
-async def post_payment_form(store, _with_bot, app_id, body, user):
+async def post_payment_form(store, app_id, body, user):
     """Обновить сумму и реквизиты, пока клиент ещё не отправил чек на проверку."""
     app = store.applications.get(app_id) or store.find_by_id_prefix(app_id[:8])
     if not app:
@@ -126,27 +105,10 @@ async def post_payment_form(store, _with_bot, app_id, body, user):
         application_id=updated.id,
     )
 
-    async def notify_customer(bot: Bot) -> dict:
-        from bot.customer_notify import notify_customer_manager_reply
+    from bot.crm_outbox import append_manager_outbox
 
-        await notify_customer_manager_reply(
-            bot,
-            updated,
-            kind="quote",
-            hint=f"{body.price_rub} ₽ · реквизиты",
-            manager_id=user.telegram_id,
-        )
-        item = application_item(store, updated, manager_telegram_id=user.telegram_id)
-        return {
-            "application_id": updated.id,
-            "status": updated.status,
-            "price_rub": body.price_rub,
-            "payment_requisites": req,
-            "application": item,
-        }
-
-    if settings.bot_token:
-        return await _with_bot(notify_customer)
+    append_manager_outbox(updated, kind="quote", unread_recorded=True)
+    store.save()
     item = application_item(store, updated, manager_telegram_id=user.telegram_id)
     return {
         "application_id": updated.id,

@@ -4,7 +4,7 @@ from typing import Literal, NotRequired
 from bot.event_contracts import EVENT_SCHEMA_VERSION, PersistedEvent
 
 
-ManagerEventKind = Literal["quote", "text", "receipt", "manager_materials"]
+ManagerEventKind = Literal["quote", "text", "receipt", "manager_materials", "payment_decision", "application_terminal"]
 CURRENT_EVENT_VERSION = EVENT_SCHEMA_VERSION
 
 

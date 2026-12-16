@@ -16,7 +16,6 @@ from bot.keyboards import (
     manager_chat_room_kb,
     manager_payment_decided_kb,
 )
-from bot.customer_notify import notify_customer_application_terminal
 from bot.manager_chat import deliver_to_customer, send_full_history
 from bot.states import ManagerAdminMessage, ManagerChatRoom, ManagerQuote, ManagerReply
 from bot.storage import store, utc_now_iso
@@ -446,13 +445,13 @@ async def _terminalize_from_callback(
     if not ok:
         await callback.answer(tip, show_alert=True)
         return
-    updated, err = store.terminalize_application(app.id, status=terminal_status)
-    if not updated:
-        await callback.answer(err or "Ошибка", show_alert=True)
+    from services.crm.modules.applications.lifecycle import terminalize_application
+
+    try:
+        updated = terminalize_application(store, app.id, callback.from_user.id, terminal_status)
+    except DomainError as exc:
+        await callback.answer(exc.message, show_alert=True)
         return
-    await notify_customer_application_terminal(
-        callback.bot, updated, manager_id=callback.from_user.id
-    )
     await state.clear()
     if terminal_status == "closed":
         answer = "Заявка завершена"

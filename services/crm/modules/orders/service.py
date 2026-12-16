@@ -59,3 +59,37 @@ def executor_chat_order(st, order_id, manager_id, *, sending=False):
     if sending and order.status in st._TERMINAL_ORDER_STATUSES:
         raise DomainError(ErrorCode.CONFLICT, "Заказ закрыт")
     return order
+
+
+def claim_order(st, order_id: str, manager_id: int):
+    if st.order_claimed_by(order_id) == manager_id:
+        return True, None
+    return st.claim_order(order_id, manager_id)
+
+
+def advance_order(st, order_id: str, manager_id: int, action: str):
+    order = actionable_order(st, order_id, manager_id)
+    if order.executor_telegram_id and action == "submit_review":
+        raise DomainError(ErrorCode.CONFLICT, "Исполнитель должен передать работу через бота")
+    if st.submissions_for_order(order.id) and action == "accept_quality":
+        raise DomainError(ErrorCode.CONFLICT, "Используйте проверку переданной работы")
+    updated, error = st.advance_order(order.id, action=action)
+    if updated is None:
+        raise DomainError(ErrorCode.CONFLICT, error or "Не удалось изменить статус")
+    # Delivery acceptance is persisted by advance_order and picked up by the worker.
+    return updated
+
+
+def terminalize_order(st, order_id: str, manager_id: int, status: str):
+    from services.crm.modules.applications.lifecycle import terminal_notice
+
+    order = actionable_order(st, order_id, manager_id)
+    if status not in {"closed", "cancelled"}:
+        raise DomainError(ErrorCode.VALIDATION_ERROR, "Недопустимый статус завершения")
+    updated, error = st.terminalize_order(order.id, status=status)
+    if updated is None:
+        raise DomainError(ErrorCode.CONFLICT, error or "Не удалось изменить статус")
+    app = st.applications.get(updated.application_id)
+    if app and updated.status != "payout_pending":
+        terminal_notice(st, app)
+    return updated

@@ -72,11 +72,7 @@ from bot.manager_presenters import (
     message_item,
     order_item,
 )
-from bot.webapp_manager_actions import (
-    claim_application as action_claim,
-    complete_application as action_complete,
-    refuse_application as action_refuse,
-)
+from services.crm.modules.applications import lifecycle as application_lifecycle
 
 from bot.webapp_order_inbox import manager_attention_orders
 
@@ -593,7 +589,7 @@ async def get_order(
 
 @app.post("/api/manager/orders/{order_id}/reassign")
 async def reassign_order(order_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    return await call_domain_async(manager_order_actions_service.reassign_order, store, _with_bot, order_id, user)
+    return await call_domain_async(manager_order_actions_service.reassign_order, store, order_id, user)
 
 
 @app.post("/api/manager/orders/{order_id}/resume-executor")
@@ -603,7 +599,7 @@ async def resume_order_executor(order_id: str, user: WebAppUser = Depends(get_we
 
 @app.post("/api/manager/orders/{order_id}/disputes/{dispute_id}/resolve")
 async def resolve_customer_dispute(order_id: str, dispute_id: str, body: DisputeResolveIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    return await call_domain_async(manager_order_actions_service.resolve_customer_dispute, store, _with_bot, order_id, dispute_id, body, user)
+    return await call_domain_async(manager_order_actions_service.resolve_customer_dispute, store, order_id, dispute_id, body, user)
 
 
 @app.post("/api/manager/orders/{order_id}/executor-acceptance/seen")
@@ -616,7 +612,7 @@ async def post_order_claim(
     order_id: str,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    return await call_domain_async(manager_order_actions_service.post_order_claim, store, _with_bot, order_id, user)
+    return await call_domain_async(manager_order_actions_service.post_order_claim, store, order_id, user)
 
 
 @app.post("/api/manager/orders/{order_id}/advance")
@@ -625,7 +621,7 @@ async def post_order_advance(
     body: OrderAdvanceIn,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    return await call_domain_async(manager_order_actions_service.post_order_advance, store, _with_bot, order_id, body, user)
+    return await call_domain_async(manager_order_actions_service.post_order_advance, store, order_id, body, user)
 
 
 @app.post("/api/manager/orders/{order_id}/complete")
@@ -633,7 +629,7 @@ async def post_order_complete(
     order_id: str,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    return await call_domain_async(manager_order_actions_service.post_order_complete, store, _with_bot, order_id, user)
+    return await call_domain_async(manager_order_actions_service.post_order_complete, store, order_id, user)
 
 
 @app.post("/api/manager/orders/{order_id}/refuse")
@@ -641,7 +637,7 @@ async def post_order_refuse(
     order_id: str,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    return await call_domain_async(manager_order_actions_service.post_order_refuse, store, _with_bot, order_id, user)
+    return await call_domain_async(manager_order_actions_service.post_order_refuse, store, order_id, user)
 
 
 @app.get("/api/manager/orders/{order_id}/messages")
@@ -667,7 +663,7 @@ async def get_order_messages(
 
 
 def _executor_chat_order(order_id: str, user: WebAppUser, *, sending: bool = False):
-    from bot.order_service import executor_chat_order
+    from services.crm.modules.orders.service import executor_chat_order
     return call_domain(executor_chat_order, store, order_id, user.telegram_id, sending=sending)
 
 
@@ -684,7 +680,7 @@ async def list_work_submissions(order_id: str, user: WebAppUser = Depends(get_we
 
 @app.post("/api/manager/orders/{order_id}/work-submissions/review")
 async def review_work_submission(order_id: str, body: WorkReviewIn, user: WebAppUser = Depends(get_webapp_user)) -> dict:
-    return await call_domain_async(manager_order_actions_service.review_work_submission, store, _with_bot, order_id, body, user)
+    return await call_domain_async(manager_order_actions_service.review_work_submission, store, order_id, body, user)
 
 
 from bot.app_locks import application_lock as _application_lock
@@ -1076,7 +1072,7 @@ async def post_quote(
     body: QuoteIn,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    return await call_domain_async(manager_pricing_service.post_quote, store, _with_bot, app_id, body, user)
+    return await call_domain_async(manager_pricing_service.post_quote, store, app_id, body, user)
 
 
 @app.post("/api/manager/applications/{app_id}/payment-form")
@@ -1085,7 +1081,7 @@ async def post_payment_form(
     body: QuoteIn,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    return await call_domain_async(manager_pricing_service.post_payment_form, store, _with_bot, app_id, body, user)
+    return await call_domain_async(manager_pricing_service.post_payment_form, store, app_id, body, user)
 
 
 async def _with_bot(coro):
@@ -1102,71 +1098,35 @@ async def post_claim(
     if not app:
         raise HTTPException(404, "Заявка не найдена")
 
-    async def run(bot: Bot) -> dict:
-        ok, err = await action_claim(bot, app, manager_id=user.telegram_id)
-        if not ok:
-            if err == "TASK_ALREADY_CLAIMED":
-                who = store.application_claimed_by(app.id)
-                raise HTTPException(
-                    409,
-                    f"Заявку взял менеджер tg:{who}" if who else _CLAIM_ERR.get(err, "Не удалось взять"),
-                )
-            raise HTTPException(400, _CLAIM_ERR.get(err or "", "Не удалось взять"))
-        fresh = store.applications.get(app.id)
-        return {
-            "claimed": True,
-            "application": _app_item(fresh or app, manager_telegram_id=user.telegram_id),
-        }
-
-    return await _with_bot(run)
-
-
-def _terminal_http_error(err: str | None) -> HTTPException:
-    msg = err or "Не удалось изменить статус"
-    code = 409 if "уже завершена" in msg.lower() else 400
-    return HTTPException(code, msg)
+    ok, err = application_lifecycle.claim_application(store, app.id, user.telegram_id)
+    if not ok:
+        if err == "TASK_ALREADY_CLAIMED":
+            who = store.application_claimed_by(app.id)
+            raise HTTPException(409, f"Заявку взял менеджер tg:{who}" if who else _CLAIM_ERR.get(err, "Не удалось взять"))
+        raise HTTPException(400, _CLAIM_ERR.get(err or "", "Не удалось взять"))
+    fresh = store.applications.get(app.id)
+    return {
+        "claimed": True,
+        "application": _app_item(fresh or app, manager_telegram_id=user.telegram_id),
+    }
 
 
 @app.post("/api/manager/applications/{app_id}/complete")
-async def post_complete(
-    app_id: str,
-    user: WebAppUser = Depends(get_webapp_user),
-) -> dict:
+async def post_complete(app_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
     app = _resolve_app(app_id)
     if not app:
         raise HTTPException(404, "Заявка не найдена")
-    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
-    if not ok_act:
-        raise HTTPException(403, tip)
-
-    async def run(bot: Bot) -> dict:
-        ok, err = await action_complete(bot, app, manager_id=user.telegram_id)
-        if not ok:
-            raise _terminal_http_error(err)
-        return {"status": "closed", "application_id": app.id}
-
-    return await _with_bot(run)
+    call_domain(application_lifecycle.terminalize_application, store, app.id, user.telegram_id, "closed")
+    return {"status": "closed", "application_id": app.id}
 
 
 @app.post("/api/manager/applications/{app_id}/refuse")
-async def post_refuse(
-    app_id: str,
-    user: WebAppUser = Depends(get_webapp_user),
-) -> dict:
+async def post_refuse(app_id: str, user: WebAppUser = Depends(get_webapp_user)) -> dict:
     app = _resolve_app(app_id)
     if not app:
         raise HTTPException(404, "Заявка не найдена")
-    ok_act, tip = store.manager_may_act_on_application(app.id, user.telegram_id)
-    if not ok_act:
-        raise HTTPException(403, tip)
-
-    async def run(bot: Bot) -> dict:
-        ok, err = await action_refuse(bot, app, manager_id=user.telegram_id)
-        if not ok:
-            raise _terminal_http_error(err)
-        return {"status": "cancelled", "application_id": app.id}
-
-    return await _with_bot(run)
+    call_domain(application_lifecycle.terminalize_application, store, app.id, user.telegram_id, "cancelled")
+    return {"status": "cancelled", "application_id": app.id}
 
 
 @app.post("/api/manager/applications/{app_id}/payment/confirm")

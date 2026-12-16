@@ -20,11 +20,11 @@ def _authorized_recipient(st, app, event: OutboxEvent) -> tuple[bool, int | None
     if current is None:
         return True, None
     terminal = getattr(st, "_TERMINAL_APP_STATUSES", frozenset({"closed", "cancelled"}))
-    if str(getattr(current, "status", "") or "").lower() in terminal:
+    if str(getattr(current, "status", "") or "").lower() in terminal and event.get("kind") not in {"payment_decision", "application_terminal"}:
         return True, None
     recipient = event.get("recipient")
     customer_id = getattr(current, "customer_telegram_id", None)
-    if event.get("kind") == "quote":
+    if event.get("kind") in {"quote", "payment_decision"}:
         return True, customer_id or recipient
     if recipient == customer_id:
         return True, recipient
@@ -65,8 +65,33 @@ async def _send_quote(st, app, event: OutboxEvent, bot) -> str | None:
     return job_id
 
 
+async def _send_payment_decision(st, app, event, bot):
+    from bot.customer_payment_webapp import customer_quote_notify_kb, upsert_customer_payment_notice
+
+    number = escape_html(str(event["application_number"]))
+    topic = escape_html(str(event["topic"]))
+    text = escape_html(str(event["text"]))
+    if event["outcome"] == "rejected":
+        text = f"<b>Оплата не подтверждена</b>\n{text}"
+        if event.get("amount_due"):
+            text += f"\nК оплате — {event['amount_due']} ₽."
+        text += "\nОткройте оплату, проверьте реквизиты и приложите новый чек."
+    else:
+        text = f"<b>{text}</b>"
+        if event["order_created"] and not event["awaiting_payment"]:
+            text += "\nЗаявка оформлена как заказ. Статус доступен в разделе «Мои заказы»."
+    text += f"\nЗаявка {number} · {topic}"
+    identifier = await upsert_customer_payment_notice(
+        bot, app, text, reply_markup=customer_quote_notify_kb(app.id),
+    )
+    st.save()
+    return identifier
+
+
 async def _send_event(st, app, event: OutboxEvent, bot) -> None:
-    if event["kind"] == "quote":
+    if event["kind"] == "payment_decision":
+        await _send_payment_decision(st, app, event, bot)
+    elif event["kind"] == "quote":
         await _send_quote(st, app, event, bot)
     elif event["kind"] == "receipt":
         receipt = event["receipt"]
@@ -138,7 +163,9 @@ async def _queue_outbox(st, app, db):
             if job.status == "delivered":
                 outbox_delivery_finished(app, event)
             continue
-        if event["kind"] == "quote":
+        if event["kind"] == "payment_decision":
+            identifier = await _send_payment_decision(st, app, event, None)
+        elif event["kind"] == "quote":
             identifier = await _send_quote(st, app, event, None)
         else:
             identifier = "manager-outbox:" + event["id"]

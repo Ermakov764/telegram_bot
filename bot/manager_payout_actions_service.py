@@ -6,7 +6,7 @@ from aiogram.types import BufferedInputFile
 from bot.domain_errors import DomainError
 
 from bot.domain_errors import ErrorCode
-from bot.order_service import executor_chat_order
+from services.crm.modules.orders.service import executor_chat_order
 
 _MAX_MANAGER_UPLOAD = 20 * 1024 * 1024
 

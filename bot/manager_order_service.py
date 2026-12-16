@@ -3,7 +3,7 @@ import logging
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from bot import order_service
+from services.crm.modules.orders import service as order_service
 from bot.api_errors import call_domain
 
 from bot.bot_client import with_bot

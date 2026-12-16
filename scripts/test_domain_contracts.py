@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bot import order_service
+from services.crm.modules.orders import service as order_service
 from bot.domain_errors import DomainError, ErrorCode
 from bot.domain_statuses import ApplicationStatus, OrderStatus, TERMINAL_STATUSES
 
