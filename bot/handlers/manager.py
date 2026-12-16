@@ -891,7 +891,7 @@ async def quote_requisites(message: Message, state: FSMContext) -> None:
         await message.answer("Заявка не найдена")
         return
     customer_id = int(data["customer_id"])
-    from bot.manager_pricing_service import quote_parts_note
+    from services.crm.modules.applications.quoting import quote_parts_note
     parts_note = quote_parts_note(app, price)
     from bot.customer_payment_webapp import (
         customer_quote_message_html,

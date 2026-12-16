@@ -18,7 +18,7 @@ from bot.manager_api_schemas import (
 
 from bot.api_errors import call_domain, call_domain_async
 from bot import manager_payout_actions_service
-from bot import manager_pricing_service, manager_order_actions_service
+from bot import manager_order_actions_service
 
 import hashlib
 import asyncio
@@ -1072,7 +1072,18 @@ async def post_quote(
     body: QuoteIn,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    return await call_domain_async(manager_pricing_service.post_quote, store, app_id, body, user)
+    from services.crm.modules.applications.quoting import set_quote
+
+    stages = (
+        [stage.model_dump() for stage in body.payment_stages]
+        if body.payment_stages is not None
+        else None
+    )
+    return call_domain(
+        set_quote, store, app_id, user.telegram_id,
+        price_rub=body.price_rub, payment_requisites=body.payment_requisites,
+        payment_stages=stages,
+    )
 
 
 @app.post("/api/manager/applications/{app_id}/payment-form")
@@ -1081,7 +1092,17 @@ async def post_payment_form(
     body: QuoteIn,
     user: WebAppUser = Depends(get_webapp_user),
 ) -> dict:
-    return await call_domain_async(manager_pricing_service.post_payment_form, store, app_id, body, user)
+    from services.crm.modules.applications.quoting import update_payment_form
+    from bot.manager_presenters import application_item
+
+    result = call_domain(
+        update_payment_form, store, app_id, user.telegram_id,
+        price_rub=body.price_rub, payment_requisites=body.payment_requisites,
+    )
+    app = store.applications.get(result["application_id"])
+    if app:
+        result["application"] = application_item(store, app, manager_telegram_id=user.telegram_id)
+    return result
 
 
 async def _with_bot(coro):
