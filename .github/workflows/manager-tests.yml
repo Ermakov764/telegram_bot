@@ -46,6 +46,12 @@ jobs:
           docker build -t telegram-service:test services/telegram_service
           docker run --rm --entrypoint python telegram-service:test -c "import importlib.util; import services.telegram_service.app; assert importlib.util.find_spec('bot') is None; assert importlib.util.find_spec('sqlalchemy') is None"
 
+      - name: Main CRM image packaging (services/crm)
+        run: |
+          docker build -t telegram-crm:test .
+          docker run --rm --entrypoint sh telegram-crm:test -c "test -d /app/services/crm && test -f /app/services/crm/infrastructure/database/engine.py && test -f /app/services/crm/modules/matching/service.py"
+          docker run --rm --entrypoint python telegram-crm:test -c "import services.crm; print('services/crm packaged')"
+
       - name: Static quality gate
         run: |
           python -m ruff check bot services/file_service/app services/telegram_service tests
