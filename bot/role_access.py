@@ -15,6 +15,12 @@ def split_mode() -> bool:
 
 
 def role_allowed(user_id: int, role: str) -> bool:
+    from bot.staff_access import is_owner
+
+    if role not in {"customer", "executor", "manager", "administrator", "superuser"}:
+        return False
+    if is_owner(user_id):
+        return True
     if role == "customer":
         return True
     if role == "executor":
@@ -60,14 +66,27 @@ async def select_role(user_id: int, role: str) -> str | None:
         return None
     from bot.storage import store
 
-    current = store.get_role(user_id)
-    if not role_allowed(user_id, role):
-        return "Режим недоступен для вашего аккаунта."
-    if (
-        current and role_allowed(user_id, current) and current != role
-        and "customer" in {current, role}
-        and user_id not in settings.developer_ids()
-    ):
-        return "Переключение между заказчиком и рабочей ролью недоступно."
+    error = role_selection_error(user_id, role)
+    if error:
+        return error
     store.set_role(user_id, role)
     return None
+
+
+def role_selection_error(user_id: int, role: str) -> str | None:
+    from bot.staff_access import is_owner
+    from bot.storage import store
+
+    if not role_allowed(user_id, role):
+        return "Режим недоступен для вашего аккаунта."
+    current = store.get_role(user_id)
+    if current and current != role and role_allowed(user_id, current) and not is_owner(user_id):
+        return "Переключение ролей доступно только суперпользователю."
+    return None
+
+
+def initial_role(user_id: int) -> str:
+    for role in ("administrator", "manager", "executor"):
+        if role_allowed(user_id, role):
+            return role
+    return "customer"

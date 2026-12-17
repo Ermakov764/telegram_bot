@@ -10,7 +10,6 @@ from dataclasses import asdict
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from bot.config import settings
 from bot.service_auth import ServiceCall, audit_route_denial, authenticate, issue_session, revoke_session
 from bot.storage import store
 
@@ -88,23 +87,6 @@ async def read_application(
         "work_type_name": app.work_type_name,
         "topic": app.topic,
     })
-def role_allowed(user_id: int, role: str) -> bool:
-    """CRM decides whether a Telegram user may select the requested role."""
-    if role == "customer":
-        return True
-    if role == "executor":
-        return user_id in settings.executor_ids()
-    if role == "manager":
-        return user_id in settings.manager_ids()
-    if role == "administrator":
-        from bot.manager_workspace_api import administrator_ids
-
-        return user_id in administrator_ids()
-    if role == "superuser":
-        from bot.staff_access import is_owner
-
-        return is_owner(user_id)
-    return False
 
 
 class RoleSelectIn(BaseModel):
@@ -168,9 +150,12 @@ async def select_role(
     call: ServiceCall = Depends(service_operation("role.select", needs_session=False)),
 ) -> dict:
     role = (body.role or "").strip()
-    if not role_allowed(call.acting_user_id, role):
+    from bot.role_access import role_selection_error
+
+    error = role_selection_error(call.acting_user_id, role)
+    if error:
         audit_route_denial(call, reason="role_not_allowed", status_code=403)
-        raise HTTPException(403, detail={"code": "role_not_allowed", "message": "Роль недоступна для этого аккаунта"})
+        raise HTTPException(403, detail={"code": "role_not_allowed", "message": error})
     store.set_role(call.acting_user_id, role)
     return _envelope({"telegram_id": call.acting_user_id, "role": role})
 

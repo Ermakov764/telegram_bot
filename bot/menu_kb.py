@@ -7,6 +7,8 @@ from bot.storage import store
 
 
 def main_menu_for_user(user_id: int):
+    from bot.staff_access import is_owner
+
     role = store.get_role(user_id) or "customer"
     unread = store.customer_unread_total(user_id) if role == "customer" else 0
     offers = len(store.executor_unseen_offers(user_id)) if role == "executor" else 0
@@ -16,6 +18,7 @@ def main_menu_for_user(user_id: int):
 
     return main_menu_kb(
         role,
+        can_switch_role=is_owner(user_id),
         customer_unread=unread,
         customer_review_pending=pending,
         executor_offers=offers,

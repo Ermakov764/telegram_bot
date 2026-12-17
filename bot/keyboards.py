@@ -21,7 +21,7 @@ def role_choice_kb() -> InlineKeyboardMarkup:
     )
 
 
-def main_menu_kb(role: str, *, customer_unread: int = 0, customer_review_pending: bool = False, executor_offers: int = 0, executor_unread: int = 0, executor_paused: bool = False, admin_panel: bool = False) -> ReplyKeyboardMarkup:
+def main_menu_kb(role: str, *, can_switch_role: bool = False, customer_unread: int = 0, customer_review_pending: bool = False, executor_offers: int = 0, executor_unread: int = 0, executor_paused: bool = False, admin_panel: bool = False) -> ReplyKeyboardMarkup:
     if role == "customer":
         rows = [
             [KeyboardButton(text="Новая заявка")],
@@ -67,6 +67,10 @@ def main_menu_kb(role: str, *, customer_unread: int = 0, customer_review_pending
         rows.append([KeyboardButton(text="Сменить роль")])
     else:
         rows = [[KeyboardButton(text="Сменить роль")]]
+    if not can_switch_role:
+        rows = [row for row in rows if all(button.text != "Сменить роль" for button in row)]
+    if not rows:
+        rows = [[KeyboardButton(text="/start")]]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 

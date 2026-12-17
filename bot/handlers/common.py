@@ -58,13 +58,23 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
     from bot.executor_notify import active_executor_sessions
     active_executor_sessions.discard(message.from_user.id)
-    role = await current_role(message.from_user.id)  # type: ignore[arg-type]
-    if role and not split_mode() and not role_allowed(message.from_user.id, role):  # type: ignore[arg-type]
-        await message.answer(
-            "Рабочий доступ изменился. Выберите доступный режим:",
-            reply_markup=role_choice_kb(),
-        )
+    from bot.staff_access import is_owner
+    from bot.role_access import initial_role
+
+    uid = message.from_user.id
+    if is_owner(uid):
+        await message.answer("Выберите роль для работы.", reply_markup=role_choice_kb())
         return
+    role = await current_role(message.from_user.id)  # type: ignore[arg-type]
+    if not role:
+        welcome = (store.admin_settings.get("bot_welcome") or "Добро пожаловать в биржу интеллектуального труда.").strip()
+        await message.answer(escape(welcome))
+    if not role or (not split_mode() and not role_allowed(uid, role)):
+        role = initial_role(uid)
+        error = await select_role(uid, role)
+        if error:
+            await message.answer(error)
+            return
     if role:
         extra = ""
         if role == "customer":
@@ -86,14 +96,6 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
             await sync_executor_offers(message.bot, uid)
             await notify_executor_messages(message.bot, uid)
         return
-    from bot.formatting import escape_html
-    welcome = (store.admin_settings.get("bot_welcome") or "Биржа интеллектуального труда (тестовый бот).").strip()
-    await message.answer(
-        escape_html(welcome)
-        + "\nВыберите режим работы. Чтобы оформить заявку, выберите «Заказчик». "
-        "Рабочие режимы доступны сотрудникам с соответствующими полномочиями.",
-        reply_markup=role_choice_kb(),
-    )
 
 
 @router.callback_query(F.data == "staff:decline")
@@ -216,6 +218,11 @@ async def cmd_menu(message: Message, state: FSMContext) -> None:
 
 @router.message(F.text == "Сменить роль")
 async def change_role(message: Message, state: FSMContext) -> None:
+    from bot.staff_access import is_owner
+
+    if not is_owner(message.from_user.id):
+        await message.answer("Смена роли доступна только суперпользователю.", reply_markup=main_menu_for_user(message.from_user.id))
+        return
     from bot.executor_notify import active_executor_sessions
     active_executor_sessions.discard(message.from_user.id)
     data = await state.get_data()

@@ -40,11 +40,15 @@ def parse_init_data(init_data: str | None) -> WebAppUser | None:
 
 
 def is_manager(user_id: int) -> bool:
-    return storage.store.get_role(user_id) == "manager" and user_id in settings.manager_ids()
+    from bot.staff_access import is_owner
+
+    return storage.store.get_role(user_id) == "manager" and (is_owner(user_id) or user_id in settings.manager_ids())
 
 
 def is_executor(user_id: int) -> bool:
-    return storage.store.get_role(user_id) == "executor" and user_id in settings.executor_ids()
+    from bot.staff_access import is_owner
+
+    return storage.store.get_role(user_id) == "executor" and (is_owner(user_id) or user_id in settings.executor_ids())
 
 
 def is_customer(user_id: int) -> bool:
@@ -56,7 +60,9 @@ def is_administration(user_id: int) -> bool:
     if role == "administrator":
         from bot.manager_workspace_api import administrator_ids
 
-        return user_id in administrator_ids()
+        from bot.staff_access import is_owner
+
+        return is_owner(user_id) or user_id in administrator_ids()
     if role == "superuser":
         from bot.staff_access import is_owner
 

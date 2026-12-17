@@ -12,7 +12,6 @@ log = logging.getLogger("manager")
 
 from bot.formatting import escape_html, short_time, status_label
 from bot.keyboards import (
-    main_menu_kb,
     manager_chat_room_kb,
     manager_payment_decided_kb,
 )
@@ -27,6 +26,7 @@ from bot.ui_compact import (
     new_pool_keyboard,
     new_pool_screen,
 )
+from bot.menu_kb import main_menu_for_user
 from bot.config import settings
 from bot.webapp_auth import is_manager as user_is_manager
 
@@ -81,7 +81,7 @@ async def send_new_pool(message: Message) -> None:
     kb = new_pool_keyboard(apps) if apps else None
     await message.answer(
         text,
-        reply_markup=kb or main_menu_kb("manager"),
+        reply_markup=kb or main_menu_for_user(message.from_user.id),
     )
 
 
@@ -91,7 +91,7 @@ async def send_in_progress(message: Message, *, manager_id: int) -> None:
     kb = in_progress_keyboard(items) if items else None
     await message.answer(
         text,
-        reply_markup=kb or main_menu_kb("manager"),
+        reply_markup=kb or main_menu_for_user(message.from_user.id),
     )
 
 
@@ -104,12 +104,12 @@ async def cmd_clear_orphans(message: Message) -> None:
         await message.answer(
             f"Удалено висячих сообщений из журнала: <b>{n}</b>. "
             "Обновите «Новые заявки».",
-            reply_markup=main_menu_kb("manager"),
+            reply_markup=main_menu_for_user(message.from_user.id),
         )
     else:
         await message.answer(
             "Висячих сообщений не было.",
-            reply_markup=main_menu_kb("manager"),
+            reply_markup=main_menu_for_user(message.from_user.id),
         )
 
 
@@ -163,7 +163,7 @@ async def my_tasks(message: Message) -> None:
         lines.append("Задач нет. «Новые заявки» — свободная очередь.")
     await message.answer(
         "\n".join(lines),
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else main_menu_kb("manager"),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else main_menu_for_user(message.from_user.id),
     )
 
 
@@ -188,13 +188,13 @@ async def admin_message_send(message: Message, state: FSMContext) -> None:
     text = (message.text or "").strip()
     if text == "Отмена":
         await state.clear()
-        await message.answer("Отменено.", reply_markup=main_menu_kb("manager"))
+        await message.answer("Отменено.", reply_markup=main_menu_for_user(message.from_user.id))
         return
     if text in _MGR_MENU or text.startswith(("📱", "🛡")):
         await state.clear()
         await message.answer(
             "Сообщение не отправлено. Меню восстановлено.",
-            reply_markup=main_menu_kb("manager"),
+            reply_markup=main_menu_for_user(message.from_user.id),
         )
         return
     if not text:
@@ -223,7 +223,7 @@ async def admin_message_send(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer(
         "Сообщение передано администратору.",
-        reply_markup=main_menu_kb("manager"),
+        reply_markup=main_menu_for_user(message.from_user.id),
     )
 
 
@@ -264,7 +264,7 @@ async def chat_close_cb(callback: CallbackQuery, state: FSMContext) -> None:
         return
     await state.clear()
     await callback.answer("Чат закрыт")
-    await callback.message.answer("Меню:", reply_markup=main_menu_kb("manager"))  # type: ignore[union-attr]
+    await callback.message.answer("Меню:", reply_markup=main_menu_for_user(callback.from_user.id))  # type: ignore[union-attr]
 
 
 @router.message(F.text == "🛡 Админ-панель")
@@ -340,7 +340,7 @@ async def active_apps_legacy(message: Message) -> None:
     await message.answer(
         "Общий список «Все активные» больше не используется.\n"
         "«Новые заявки» — общий пул; «Заявки в работе» — только ваши.",
-        reply_markup=main_menu_kb("manager"),
+        reply_markup=main_menu_for_user(message.from_user.id),
     )
 
 
@@ -468,7 +468,7 @@ async def _terminalize_from_callback(
     await callback.answer(answer)
     await callback.message.answer(  # type: ignore[union-attr]
         body,
-        reply_markup=main_menu_kb("manager"),
+        reply_markup=main_menu_for_user(callback.from_user.id),
     )
 
 
@@ -931,7 +931,7 @@ async def quote_requisites(message: Message, state: FSMContext) -> None:
 )
 async def chat_exit(message: Message, state: FSMContext) -> None:
     await state.clear()
-    await message.answer("Диалог завершён.", reply_markup=main_menu_kb("manager"))
+    await message.answer("Диалог завершён.", reply_markup=main_menu_for_user(message.from_user.id))
 
 
 @router.message(ManagerChatRoom.active, F.text.in_(_ROOM_BLOCKED))
