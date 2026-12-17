@@ -81,8 +81,8 @@ class PayoutStatusIn(BaseModel):
 
 class ExecutorInviteIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    bound_id: int | None = Field(default=None, gt=0, lt=2**63)
-    ttl_hours: int = 24
+    bound_id: int = Field(gt=0, lt=2**63)
+    ttl_hours: int = Field(default=2, ge=2, le=2)
     note: str = Field(default="", max_length=500)
 
 

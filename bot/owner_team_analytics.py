@@ -55,11 +55,16 @@ def team_analytics(st, *, date_from=None, date_to=None, timezone_name=None):
     known = {_actor(row["id"]) for row in manager_rows(st)}
     known.update(_manager_of(app) for app in st.applications.values())
     known.update(_actor(row[1]) for row in facts)
+    from bot.staff_registry import staff_ids_for_role
+    from bot.config import settings
+
+    excluded = staff_ids_for_role("superuser") | settings.developer_ids()
+    known -= excluded
     counters = defaultdict(lambda: defaultdict(int))
     paid_apps = defaultdict(set)
     unknown = defaultdict(int)
     for kind, actor, occurred, entity, amount in facts:
-        if not in_period(occurred, start, end):
+        if _actor(actor) in excluded or not in_period(occurred, start, end):
             continue
         manager = _actor(actor)
         if manager is None:

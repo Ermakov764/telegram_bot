@@ -38,18 +38,18 @@ def main() -> None:
         fails("ALREADY_BOOTSTRAPPED", lambda: bootstrap_owner(owner_id + 1))
         fails("FORBIDDEN", lambda: create_invitation(
             actor_id=owner_id + 1, role="manager", name="Чужой",
-            bound_id=None, ttl_hours=24,
+            bound_id=123, ttl_hours=2,
         ))
         invite = create_invitation(
             actor_id=owner_id, role="manager", name="Менеджер",
-            bound_id=manager_id, ttl_hours=24,
+            bound_id=manager_id, ttl_hours=2,
         )
         assert invite["token"] not in str(list_invitations(actor_id=owner_id))
         fails("WRONG_ACCOUNT", lambda: claim_invitation(
             token=invite["token"], claimant_id=manager_id + 1,
         ))
         claim = claim_invitation(token=invite["token"], claimant_id=manager_id)
-        assert claim["state"] == "claimed"
+        assert claim["state"] == "approved"
         assert claim_invitation(token=invite["token"], claimant_id=manager_id) == claim
         fails("FORBIDDEN", lambda: approve_invitation(
             actor_id=manager_id, invitation_id=invite["id"],
@@ -60,15 +60,15 @@ def main() -> None:
         assert claim_invitation(token=invite["token"], claimant_id=manager_id)["state"] == "approved"
         assert manager_id in staff_ids_for_role("manager")
         conflict = create_invitation(actor_id=owner_id, role="executor", name="Другая роль",
-                                     bound_id=manager_id, ttl_hours=24)
-        claim_invitation(token=conflict["token"], claimant_id=manager_id)
-        fails("ROLE_CONFLICT", lambda: approve_invitation(
-            actor_id=owner_id, invitation_id=conflict["id"]))
+                                     bound_id=manager_id, ttl_hours=2)
+        from unittest.mock import patch
+        with patch("bot.staff_access._active_work", return_value=1):
+            fails("ACTIVE_WORK", lambda: claim_invitation(token=conflict["token"], claimant_id=manager_id))
         customer_id = manager_id + 10
         storage.store.set_role(customer_id, "customer")
         customer_invite = create_invitation(
             actor_id=owner_id, role="manager", name="Бывший заказчик",
-            bound_id=customer_id, ttl_hours=24,
+            bound_id=customer_id, ttl_hours=2,
         )
         customer_app = storage.store.create_application(customer_id)
         customer_app.status = "awaiting_payment"
@@ -77,26 +77,33 @@ def main() -> None:
         ))
         with crm_db.session() as db:
             assert db.get(crm_db.StaffInvitationRow, customer_invite["id"]).state == "created"
-        customer_app.status = "closed"
-        claim_invitation(token=customer_invite["token"], claimant_id=customer_id)
         from bot.domain_models import OrderDraft
         order = OrderDraft(id="customer-order", application_id=customer_app.id,
                            customer_telegram_id=customer_id, status="refund_pending")
         storage.store.orders[order.id] = order
-        fails("ACTIVE_CUSTOMER_WORK", lambda: approve_invitation(
-            actor_id=owner_id, invitation_id=customer_invite["id"],
+        fails("ACTIVE_CUSTOMER_WORK", lambda: claim_invitation(
+            token=customer_invite["token"], claimant_id=customer_id,
         ))
         assert storage.store.get_role(customer_id) == "customer"
         order.status = "closed"
-        # Legacy application status can lag behind the completed order.
         customer_app.status = "in_progress"
-        storage.store.create_application(customer_id)  # Unsubmitted draft is not active work.
-        approve_invitation(actor_id=owner_id, invitation_id=customer_invite["id"])
+        storage.store.create_application(customer_id)
+        claim_invitation(token=customer_invite["token"], claimant_id=customer_id)
         assert storage.store.get_role(customer_id) == "manager"
         assert customer_app.id in storage.store.applications
         assert order.id in storage.store.orders
         from bot.role_access import role_selection_error
         assert role_selection_error(customer_id, "customer") is not None
+        transition = create_invitation(actor_id=owner_id, role="executor", name="Новая роль",
+                                       bound_id=customer_id, ttl_hours=2)
+        claim_invitation(token=transition["token"], claimant_id=customer_id)
+        assert storage.store.get_role(customer_id) == "executor"
+        assert customer_id not in staff_ids_for_role("manager")
+        assert customer_id in staff_ids_for_role("executor")
+        from bot.role_sessions import authorization_is_current
+        from datetime import datetime, timedelta, timezone
+        assert not authorization_is_current(customer_id, datetime.now(timezone.utc) - timedelta(minutes=5))
+        assert authorization_is_current(customer_id, datetime.now(timezone.utc) + timedelta(seconds=2))
         from datetime import datetime, timedelta, timezone
         with crm_db.session() as db:
             expired = db.get(crm_db.StaffInvitationRow, conflict["id"])

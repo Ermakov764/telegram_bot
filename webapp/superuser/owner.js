@@ -336,7 +336,7 @@
       </div>
       <div class="ow-sect-head"><h2>Роли и доступ</h2><small>Только суперпользователь</small></div>
       <div class="ow-list">
-        <div class="ow-item"><div class="ow-item-main"><b>Сотрудники</b><small>Приглашение создаётся один раз. После принятия ссылки подтвердите грант; приостановка и отзыв доступны в «Сотрудниках».</small></div></div>
+        <div class="ow-item"><div class="ow-item-main"><b>Сотрудники</b><small>Приглашение создаётся один раз. Ссылка закреплена за Telegram ID и действует 2 часа; приостановка и отзыв доступны в «Сотрудниках».</small></div></div>
         <div class="ow-item"><div class="ow-item-main"><b>Защита</b><small>Последнего владельца нельзя отозвать. Для отзыва роли с активной работой сначала перераспределите заказы.</small></div></div>
       </div>
       <div class="ow-sect-head"><h2>Отчёты и экспорт</h2><small>Серверный снимок</small></div>
@@ -1195,10 +1195,10 @@
     openDialog(
       "Пригласить сотрудника",
       `<form class="ow-form">
-        <label class="full">Имя<input class="ow-input" id="owStaffName" required maxlength="120"></label>
+        <label class="full">Ник сотрудника<input class="ow-input" id="owStaffName" required maxlength="120"></label>
         <label>Роль<select class="ow-select" id="owStaffRole"><option value="manager">Менеджер</option><option value="administrator">Администратор</option><option value="executor">Исполнитель</option></select></label>
-        <label>Telegram ID, если известен<input class="ow-input" id="owStaffBound" inputmode="numeric" pattern="[0-9]*"></label>
-        <label>Срок действия<select class="ow-select" id="owStaffTtl"><option value="1">1 час</option><option value="24" selected>24 часа</option><option value="72">3 дня</option><option value="168">7 дней</option></select></label>
+        <label>Telegram ID<input class="ow-input" id="owStaffBound" required inputmode="numeric" pattern="[0-9]*"></label>
+        <p>Ссылка действует 2 часа и выдаёт роль указанному Telegram ID после принятия.</p>
         <label class="full">Комментарий<textarea class="ow-textarea" id="owStaffNote" maxlength="500"></textarea></label>
       </form>`,
       `<button class="ow-btn" data-ow="closeDlg">Отмена</button>
@@ -1512,13 +1512,15 @@
     if (action === "staffInvite") return staffInviteForm();
     if (action === "staffInviteSave") {
       const boundId = val("owStaffBound");
+      if (!/^[1-9][0-9]*$/.test(boundId) || !Number.isSafeInteger(Number(boundId))) return toast("Укажите корректный Telegram ID", true);
+      if (!val("owStaffName").trim()) return toast("Укажите ник сотрудника", true);
       const result = await api.request("/api/owner/invitations", {
         method: "POST",
         body: {
           name: val("owStaffName"),
           role: val("owStaffRole"),
           bound_id: boundId ? Number(boundId) : null,
-          ttl_hours: Number(val("owStaffTtl")),
+          ttl_hours: 2,
           note: val("owStaffNote"),
         },
       });

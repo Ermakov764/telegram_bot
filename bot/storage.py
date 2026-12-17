@@ -520,6 +520,10 @@ class CRMState:
         return self.roles.get(user_id)
 
     def set_role(self, user_id: int, role: str) -> None:
+        if self.roles.get(user_id) != role:
+            from bot.role_sessions import invalidate_role_sessions
+
+            invalidate_role_sessions(user_id, role)
         self.roles[user_id] = role
         self.save()
 
@@ -978,6 +982,10 @@ class CRMState:
     def manager_may_act_on_application(
         self, application_id: str, manager_id: int
     ) -> tuple[bool, str]:
+        from bot.staff_access import is_owner
+
+        if is_owner(manager_id):
+            return True, ""
         owner = self.application_claimed_by(application_id)
         if owner is None:
             return False, "Сначала «✋ Взять в работу» в карточке заявки."
@@ -2149,6 +2157,10 @@ class CRMState:
     def manager_may_act_on_order(
         self, order_id: str, manager_id: int
     ) -> tuple[bool, str]:
+        from bot.staff_access import is_owner
+
+        if is_owner(manager_id):
+            return True, ""
         owner = self.order_claimed_by(order_id)
         if owner is None:
             return (

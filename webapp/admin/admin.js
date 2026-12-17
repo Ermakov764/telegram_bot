@@ -1215,7 +1215,7 @@
     openDlg(
       "Приглашение исполнителя",
       "Доступ появится после принятия и подтверждения владельцем",
-      `<form class="ad-form"><label>Имя<input id="execInviteName" required maxlength="120"></label><label>Telegram ID, если известен<input id="execInviteId" inputmode="numeric" pattern="[0-9]*"></label><label>Срок действия<select id="execInviteTtl"><option value="1">1 час</option><option value="24" selected>24 часа</option><option value="72">3 дня</option><option value="168">7 дней</option></select></label><label>Комментарий<textarea id="execInviteNote" rows="3" maxlength="500"></textarea></label></form>`,
+      `<form class="ad-form"><label>Ник<input id="execInviteName" required maxlength="120"></label><label>Telegram ID<input id="execInviteId" inputmode="numeric" pattern="[0-9]*"></label><label>Срок действия<select id="execInviteTtl"><option value="2">2 часа</option></select></label><label>Комментарий<textarea id="execInviteNote" rows="3" maxlength="500"></textarea></label></form>`,
       btn("execInviteSave", "Создать приглашение", "check", "", "primary") + btn("closeDlg", "Отмена"),
     );
   }
@@ -1223,7 +1223,7 @@
   function ownerInviteForm() {
     openDlg(
       "Пригласить сотрудника", "Назначение подтвердится после принятия приглашения",
-      `<form class="ad-form"><label>Имя<input id="ownerInviteName" required maxlength="120"></label><label>Роль<select id="ownerInviteRole"><option value="manager">Менеджер</option><option value="administrator">Администратор</option><option value="executor">Исполнитель</option></select></label><label>Telegram ID, если известен<input id="ownerInviteId" inputmode="numeric" pattern="[0-9]*"></label><label>Срок действия<select id="ownerInviteTtl"><option value="1">1 час</option><option value="24" selected>24 часа</option><option value="72">3 дня</option><option value="168">7 дней</option></select></label><label>Комментарий<textarea id="ownerInviteNote" rows="3" maxlength="500"></textarea></label></form>`,
+      `<form class="ad-form"><label>Ник<input id="ownerInviteName" required maxlength="120"></label><label>Роль<select id="ownerInviteRole"><option value="manager">Менеджер</option><option value="administrator">Администратор</option><option value="executor">Исполнитель</option></select></label><label>Telegram ID<input id="ownerInviteId" inputmode="numeric" pattern="[0-9]*"></label><label>Срок действия<select id="ownerInviteTtl"><option value="2">2 часа</option></select></label><label>Комментарий<textarea id="ownerInviteNote" rows="3" maxlength="500"></textarea></label></form>`,
       btn("ownerInviteSave", "Создать приглашение", "check", "", "primary") + btn("closeDlg", "Отмена"),
     );
   }
@@ -1616,7 +1616,7 @@
         {
         const name = $("execInviteName").value.trim();
         const rawId = $("execInviteId").value.trim();
-        if (!name || (rawId && !/^\d+$/.test(rawId))) return toast("Укажите имя и корректный Telegram ID");
+        if (!name || !/^\d+$/.test(rawId)) return toast("Укажите имя и корректный Telegram ID");
         const result = await api().request("/executors/invites", {
           method: "POST",
           body: { name, bound_id: rawId || null, ttl_hours: +$("execInviteTtl").value, note: $("execInviteNote").value.trim() },
@@ -1663,7 +1663,7 @@
       case "ownerInviteSave": {
         const name = $("ownerInviteName").value.trim();
         const rawId = $("ownerInviteId").value.trim();
-        if (!name || (rawId && !/^\d+$/.test(rawId))) return toast("Укажите имя и корректный Telegram ID");
+        if (!name || !/^\d+$/.test(rawId)) return toast("Укажите имя и корректный Telegram ID");
         const result = await api().request("/api/owner/invitations", {
           method: "POST",
           body: { name, role: $("ownerInviteRole").value, bound_id: rawId || null, ttl_hours: +$("ownerInviteTtl").value, note: $("ownerInviteNote").value.trim() },

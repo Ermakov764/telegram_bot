@@ -16,7 +16,7 @@ from bot.staff_registry import lock_staff_account
 from bot.staff_registry import staff_ids_for_role
 
 STAFF_ROLES = {"manager", "administrator", "executor"}
-INVITE_TTLS = {1, 24, 72, 168}
+INVITE_TTLS = {2}
 
 
 class StaffAccessError(Exception):
@@ -83,7 +83,7 @@ def create_invitation(*, actor_id: int, role: str, name: str,
         raise StaffAccessError("INVALID_INVITATION", "Некорректные параметры приглашения")
     if not name.strip() or len(name) > 120 or len(note) > 500:
         raise StaffAccessError("INVALID_INVITATION", "Укажите имя сотрудника")
-    if bound_id is not None and (bound_id <= 0 or bound_id >= 2**63):
+    if bound_id is None or bound_id <= 0 or bound_id >= 2**63:
         raise StaffAccessError("INVALID_ID", "Некорректный Telegram ID")
     if not is_owner(actor_id) and not (role == "executor" and actor_id in staff_ids_for_role("administrator")):
         raise StaffAccessError("FORBIDDEN", "Недостаточно полномочий")
@@ -136,23 +136,26 @@ def claim_invitation(*, token: str, claimant_id: int) -> dict:
                         .with_for_update())
         if row is None:
             raise StaffAccessError("INVALID_TOKEN", "Приглашение недействительно")
-        if row.bound_id is not None and row.bound_id != claimant_id:
+        if row.bound_id != claimant_id:
             raise StaffAccessError("WRONG_ACCOUNT", "Приглашение предназначено другому аккаунту")
         if row.state == "approved" and row.claimed_id == claimant_id:
             return {"id": row.id, "role": row.role, "name": row.name, "state": row.state}
         if row.expires_at.replace(tzinfo=timezone.utc) < _now():
             raise StaffAccessError("EXPIRED", "Приглашение истекло. Запросите новое")
         _require_customer_work_finished(claimant_id)
-        if row.state == "claimed" and row.claimed_id == claimant_id:
-            return {"id": row.id, "role": row.role, "name": row.name, "state": row.state}
-        if row.state != "created":
+        if row.state not in {"created", "claimed"} or (row.claimed_id is not None and row.claimed_id != claimant_id):
             raise StaffAccessError("USED_TOKEN", "Приглашение уже использовано")
+        # Check before consuming the invitation, including the claimant's staff work.
+        for previous_role in STAFF_ROLES:
+            if previous_role != row.role and _active_work(claimant_id, previous_role):
+                raise StaffAccessError("ACTIVE_WORK", "Извините, сначала завершите все текущие работы.")
         row.claimed_id = claimant_id
         row.state = "claimed"
         row.version += 1
         row.updated_at = _now()
         _audit(db, actor=claimant_id, subject=claimant_id, role=row.role,
                action="claim", reason=row.id)
+        _activate_invitation(db, row, actor_id=row.issued_by)
         db.commit()
         return {"id": row.id, "role": row.role, "name": row.name, "state": row.state}
 
@@ -189,40 +192,55 @@ def approve_invitation(*, actor_id: int, invitation_id: str) -> dict:
             raise StaffAccessError("NOT_CLAIMED", "Сотрудник ещё не принял приглашение")
         if row.expires_at.replace(tzinfo=timezone.utc) < _now():
             raise StaffAccessError("EXPIRED", "Приглашение истекло. Запросите новое")
-        from bot.storage import store
-
-        _require_customer_work_finished(row.claimed_id)
-        lock_staff_account(db, row.claimed_id)
-        active = db.scalars(select(crm_db.StaffGrantRow)
-                            .where(crm_db.StaffGrantRow.telegram_id == row.claimed_id,
-                                   crm_db.StaffGrantRow.state == "active")
-                            .with_for_update()).all()
-        if any(grant.role not in {row.role, "ufs_admin"} for grant in active):
-            raise StaffAccessError("ROLE_CONFLICT", "У сотрудника уже есть другая рабочая роль")
-        legacy = db.get(crm_db.StaffRoleRow, row.claimed_id)
-        if legacy and legacy.active and legacy.role not in {row.role, "ufs_admin"}:
-            raise StaffAccessError("ROLE_CONFLICT", "У сотрудника уже есть другая рабочая роль")
-        grant = db.get(crm_db.StaffGrantRow, (row.claimed_id, row.role))
-        if grant is None:
-            grant = crm_db.StaffGrantRow(
-                telegram_id=row.claimed_id, role=row.role, state="active",
-                version=1, issued_by=actor_id, note=row.note, updated_at=_now(),
-            )
-            db.add(grant)
-        else:
-            grant.state = "active"
-            grant.version += 1
-            grant.issued_by = actor_id
-            grant.updated_at = _now()
-        store.set_role(row.claimed_id, row.role)
-        store.clear_customer_active_dialog(row.claimed_id)
-        row.state = "approved"
-        row.version += 1
-        row.updated_at = _now()
-        _audit(db, actor=actor_id, subject=row.claimed_id, role=row.role,
-               action="grant", reason=row.id)
+        _activate_invitation(db, row, actor_id=actor_id)
         db.commit()
         return {"id": row.id, "telegram_id": row.claimed_id, "role": row.role}
+
+
+def _activate_invitation(db, row, *, actor_id: int) -> None:
+    from bot.storage import store
+
+    _require_customer_work_finished(row.claimed_id)
+    lock_staff_account(db, row.claimed_id)
+    active = db.scalars(select(crm_db.StaffGrantRow)
+                        .where(crm_db.StaffGrantRow.telegram_id == row.claimed_id,
+                               crm_db.StaffGrantRow.state == "active")
+                        .with_for_update()).all()
+    for previous in active:
+        if previous.role in {row.role, "ufs_admin"}:
+            continue
+        if previous.role == "superuser" or _active_work(row.claimed_id, previous.role):
+            raise StaffAccessError("ACTIVE_WORK", "Извините, сначала завершите все текущие работы.")
+        previous.state = "revoked"
+        previous.version += 1
+        previous.updated_at = _now()
+        _audit(db, actor=actor_id, subject=row.claimed_id, role=previous.role,
+               action="revoke", reason="Переход по персональному приглашению")
+    legacy = db.get(crm_db.StaffRoleRow, row.claimed_id)
+    if legacy and legacy.active and legacy.role not in {row.role, "ufs_admin"}:
+        if legacy.role == "superuser" or _active_work(row.claimed_id, legacy.role):
+            raise StaffAccessError("ACTIVE_WORK", "Извините, сначала завершите все текущие работы.")
+        legacy.active = 0
+    grant = db.get(crm_db.StaffGrantRow, (row.claimed_id, row.role))
+    if grant is None:
+        grant = crm_db.StaffGrantRow(
+            telegram_id=row.claimed_id, role=row.role, state="active",
+            version=1, issued_by=actor_id, note=row.note, updated_at=_now(),
+        )
+        db.add(grant)
+    else:
+        grant.state = "active"
+        grant.version += 1
+        grant.issued_by = actor_id
+        grant.updated_at = _now()
+    store.roles[row.claimed_id] = row.role
+    store.save()
+    store.clear_customer_active_dialog(row.claimed_id)
+    row.state = "approved"
+    row.version += 1
+    row.updated_at = _now()
+    _audit(db, actor=actor_id, subject=row.claimed_id, role=row.role,
+           action="grant", reason=row.id)
 
 
 def _active_work(telegram_id: int, role: str) -> int:
@@ -240,7 +258,10 @@ def _active_work(telegram_id: int, role: str) -> int:
                     for task in st.work_tasks.values())
         return applications + tasks
     if role == "executor":
-        return len(st.executor_orders(telegram_id))
+        return sum(
+            order.executor_telegram_id == telegram_id and order.status not in TERMINAL_STATUSES
+            for order in st.orders.values()
+        )
     return 0
 
 

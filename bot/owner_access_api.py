@@ -13,7 +13,6 @@ from bot.staff_access import (
     StaffAccessError, approve_invitation, change_staff_access, create_invitation,
     is_owner, list_access_audit, list_invitations, list_staff,
 )
-from bot import storage
 from bot.webapp_auth import WebAppUser
 
 router = APIRouter(prefix="/api/owner")
@@ -32,8 +31,6 @@ async def owner_user(request: Request) -> WebAppUser:
     from bot.admin_api_deps import admin_user
 
     user = await admin_user(request)
-    if storage.store.get_role(user.telegram_id) != "superuser":
-        raise HTTPException(403, "Доступ только владельцу")
     try:
         owner = is_owner(user.telegram_id)
     except StaffAccessError as exc:
@@ -62,8 +59,8 @@ def _fresh_owner_session(request: Request) -> None:
 class InvitationIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     role: str = Field(pattern="^(manager|administrator|executor)$")
-    bound_id: int | None = Field(default=None, gt=0, lt=2**63)
-    ttl_hours: int = Field(default=24)
+    bound_id: int = Field(gt=0, lt=2**63)
+    ttl_hours: int = Field(default=2, ge=2, le=2)
     note: str = Field(default="", max_length=500)
 
 

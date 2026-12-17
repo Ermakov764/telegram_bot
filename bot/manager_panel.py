@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
+from bot.staff_access import is_owner
 from bot.config import settings
 from bot.payment_receipt_util import receipt_file_entries
 from bot.payment_schedule import schedule_summary
@@ -48,6 +49,8 @@ def owner(st: MemoryStore, app: ApplicationDraft) -> int | None:
 
 
 def accessible(st: MemoryStore, app: ApplicationDraft, manager_id: int, *, claim: bool = False) -> None:
+    if is_owner(manager_id):
+        return
     assigned = owner(st, app)
     if assigned == manager_id:
         return
@@ -521,7 +524,7 @@ def _row_payment_stages(
 def row_projection(st, app, manager_id, *, admin_view: bool = False):
     order = st.order_for_application(app.id)
     assigned = owner(st, app)
-    own = assigned == manager_id or admin_view
+    own = assigned == manager_id or admin_view or is_owner(manager_id)
     meta = app.manager_panel
     status = row_status(st, app, order)
     base = _row_base(
@@ -629,7 +632,7 @@ def row_lite(st: MemoryStore, app, manager_id: int):
     """Lightweight list card without catalog/messages (CRM-07)."""
     order = st.order_for_application(app.id)
     assigned = owner(st, app)
-    own = assigned == manager_id
+    own = assigned == manager_id or is_owner(manager_id)
     meta = app.manager_panel
     status = row_status(st, app, order)
     base = {
@@ -725,7 +728,7 @@ def request_detail(st: MemoryStore, app_id: str, manager_id: int) -> dict:
     if not app:
         raise HTTPException(404, "Заявка не найдена")
     assigned = owner(st, app)
-    if assigned != manager_id and not (assigned is None and app.status == ApplicationStatus.AWAITING_PRICE):
+    if not is_owner(manager_id) and assigned != manager_id and not (assigned is None and app.status == ApplicationStatus.AWAITING_PRICE):
         raise HTTPException(403, "Заявка недоступна этому менеджеру")
     row, files, messages, notes = row_projection(st, app, manager_id)
     customer_unread, executor_unread, total_unread = _unread_counts(st, app, manager_id, assigned)
@@ -737,7 +740,7 @@ def request_detail(st: MemoryStore, app_id: str, manager_id: int) -> dict:
         "notes": {app.id: notes},
         "unreadByRole": {app.id: {"customer": customer_unread, "executor": executor_unread}},
     }
-    if assigned == manager_id and app.manager_panel.get("quote_draft"):
+    if (assigned == manager_id or is_owner(manager_id)) and app.manager_panel.get("quote_draft"):
         bundle["quoteDraft"] = app.manager_panel["quote_draft"]
     return bundle
 
@@ -784,7 +787,7 @@ def bootstrap(
     }
     for app in sorted(st.applications.values(), key=lambda value: value.created_at, reverse=True):
         assigned = owner(st, app)
-        if assigned != manager_id and not (assigned is None and app.status == ApplicationStatus.AWAITING_PRICE):
+        if not is_owner(manager_id) and assigned != manager_id and not (assigned is None and app.status == ApplicationStatus.AWAITING_PRICE):
             continue
         if lite:
             row, files, messages, notes = row_lite(st, app, manager_id)
@@ -802,7 +805,7 @@ def bootstrap(
             result["notes"][app.id] = notes
             for role, records in messages.items():
                 result["messages"][f"{app.id}|{role}"] = records
-        if assigned == manager_id and app.manager_panel.get("quote_draft"):
+        if (assigned == manager_id or is_owner(manager_id)) and app.manager_panel.get("quote_draft"):
             result["quoteDrafts"][app.id] = app.manager_panel["quote_draft"]
     executors = [uid for uid in settings.executor_ids() if st.get_role(uid) == "executor"]
     paused = sum(uid in st.executor_paused for uid in executors)
@@ -816,7 +819,7 @@ def bootstrap(
         hydrate_app = st.applications.get(hydrate_app_id)
         if hydrate_app:
             assigned = owner(st, hydrate_app)
-            if assigned == manager_id or (
+            if assigned == manager_id or is_owner(manager_id) or (
                 assigned is None and hydrate_app.status == ApplicationStatus.AWAITING_PRICE
             ):
                 _hydrate_app_bundle(result, st, hydrate_app, manager_id)

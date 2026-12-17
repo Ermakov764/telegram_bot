@@ -83,6 +83,10 @@ def _check_session(token: str, *, kid: str, telegram_id: int) -> None:
         row = db.get(ServiceSession, _token_hash(token))
     if row is None or row.kid != kid or row.telegram_id != telegram_id:
         _deny(401, "session_invalid", "Сессия недействительна для этого вызова")
+    from bot.role_sessions import authorization_is_current
+
+    if not authorization_is_current(telegram_id, row.created_at):
+        _deny(401, "session_revoked", "Доступ изменился. Откройте панель заново")
     if row.revoked_at is not None:
         _deny(401, "session_revoked", "Сессия отозвана")
     if row.expires_at <= _now():

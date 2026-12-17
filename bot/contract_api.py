@@ -96,7 +96,9 @@ def _role(user: WebAppUser) -> str:
 
 def require_role(user: WebAppUser, *roles: str) -> str:
     role = _role(user)
-    if role not in roles:
+    from bot.staff_access import is_owner
+
+    if role not in roles and not is_owner(user.telegram_id):
         raise HTTPException(403, "Недостаточно прав для выполнения операции")
     return role
 

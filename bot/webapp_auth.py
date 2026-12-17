@@ -33,6 +33,10 @@ def parse_init_data(init_data: str | None) -> WebAppUser | None:
         auth_date = auth_date.replace(tzinfo=timezone.utc)
     if auth_date > now + timedelta(minutes=5) or now - auth_date > timedelta(hours=24):
         return None
+    from bot.role_sessions import authorization_is_current
+
+    if not authorization_is_current(parsed.user.id, auth_date):
+        return None
     return WebAppUser(
         telegram_id=parsed.user.id,
         username=parsed.user.username,
@@ -56,6 +60,10 @@ def is_customer(user_id: int) -> bool:
 
 
 def is_administration(user_id: int) -> bool:
+    from bot.staff_access import is_owner
+
+    if is_owner(user_id):
+        return True
     role = storage.store.get_role(user_id)
     if role == "administrator":
         from bot.manager_workspace_api import administrator_ids
@@ -101,7 +109,7 @@ def dev_customer_from_headers(headers: dict[str, str]) -> WebAppUser | None:
     if not raw.isdigit():
         return None
     uid = int(raw)
-    if is_manager(uid):
+    if not is_customer(uid):
         return None
     return WebAppUser(telegram_id=uid, username="dev")
 

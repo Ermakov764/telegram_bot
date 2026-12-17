@@ -400,6 +400,7 @@ def _user_for_file_download(request: Request, app_id: str, file_id: str, app=Non
         customer_link = (
             app is not None
             and uid is not None
+            and store.get_role(uid) == "customer"
             and uid == getattr(app, "customer_telegram_id", None)
         )
         if uid is not None and (is_manager(uid) or customer_link):
