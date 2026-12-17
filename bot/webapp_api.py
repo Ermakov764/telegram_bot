@@ -23,6 +23,7 @@ from bot import manager_order_actions_service
 import hashlib
 import asyncio
 import time
+import re
 from pathlib import Path
 from urllib.parse import quote
 
@@ -297,6 +298,27 @@ async def internal_idempotency(request: Request, call_next):
     )
 
 
+_APPLICATION_PAYMENT_PATHS = re.compile(
+    r"^/api/manager/applications/(?P<app_id>[^/]+)/payment/(?:confirm|reject)$"
+)
+
+
+def _request_scope(request: Request) -> set[str] | None:
+    """Derive a single-application scope for payment decision endpoints.
+
+    Confirming or rejecting a payment mutates exactly one application (and,
+    through it, its order, work tasks and financial sources).  Entering the
+    CRM transaction with that scope avoids loading every other application and
+    avoids touching the financial sources of unrelated applications.
+    """
+    if request.method != "POST":
+        return None
+    match = _APPLICATION_PAYMENT_PATHS.match(request.url.path)
+    if match is None:
+        return None
+    return {match.group("app_id")}
+
+
 @app.middleware("http")
 async def crm_request_transaction(request: Request, call_next):
     from bot.crm_unit_of_work import transaction
@@ -307,7 +329,7 @@ async def crm_request_transaction(request: Request, call_next):
         return await call_next(request)
     if not request.url.path.startswith(("/api/", "/internal/", "/materials/", "/r/")):
         return await call_next(request)
-    async with transaction() as work:
+    async with transaction(scope=_request_scope(request)) as work:
         response = await call_next(request)
         if work is not None and response.status_code >= 400:
             work.rollback_only = True

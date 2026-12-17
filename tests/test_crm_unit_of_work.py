@@ -217,6 +217,75 @@ def test_payment_confirmation_commits_receipt_ledger_and_event_together(runtime,
         assert len(db.scalars(select(crm_db.OutboxRow).where(crm_db.OutboxRow.kind == "analytics")).all()) == 1
 
 
+def test_payment_confirm_http_route_is_scoped_to_one_application(runtime, monkeypatch):
+    """The first real scenario translated to ``transaction(scope=...)``.
+
+    Confirming a payment through the manager Mini App route must load and
+    persist only the affected application.  Other applications and their
+    financial sources survive the scoped reconciliation untouched.
+    """
+    from fastapi.testclient import TestClient
+    from bot import webapp_api
+    from bot.config import settings
+    from bot.crm_core_models import FinancialSource
+
+    st, factory = runtime
+    monkeypatch.setattr(webapp_api, "store", st)
+    monkeypatch.setattr(settings, "webapp_dev_bypass", True)
+    monkeypatch.setattr(settings, "webapp_production", False)
+    monkeypatch.setattr(settings, "manager_telegram_ids", "2")
+
+    async def setup():
+        async with st.transaction():
+            st.set_role(1, "customer")
+            st.set_role(2, "manager")
+            app = st.applications["app"]
+            app.status = "awaiting_payment"
+            app.price_rub = 100
+            app.manager_panel["owner_id"] = 2
+            app.payment_schedule = [{
+                "payment_code": "П1", "amount_rub": 100,
+                "confirmed_amount_rub": 0, "status": "created",
+            }]
+            assert st.report_payment("app", receipt={"file_id": "receipt", "kind": "document"})
+
+            # An unrelated application with its own paid schedule: its financial
+            # source must survive a scoped payment confirmation of ``app``.
+            st.applications["app2"] = ApplicationDraft(id="app2", customer_telegram_id=1)
+            st.applications["app2"].status = "in_progress"
+            st.applications["app2"].payment_schedule = [
+                {"amount_rub": 50, "confirmed_amount_rub": 50, "status": "paid"}
+            ]
+            st.save()
+    asyncio.run(setup())
+
+    with factory() as db:
+        before = db.scalars(select(FinancialSource)).all()
+        assert len(before) == 1
+        assert before[0].body.get("application_id") == "app2"
+
+    with TestClient(webapp_api.app) as client:
+        response = client.post(
+            "/api/manager/applications/app/payment/confirm",
+            headers={"X-Dev-Manager-Id": "2", "Idempotency-Key": "scoped-confirm"},
+            json={"receipt_version": "", "actualAmount": 100, "bankConfirmed": True},
+        )
+        assert response.status_code == 200, response.text
+
+    with factory() as db:
+        payload = CRMRepository(db).load()
+        apps = {row["id"]: row for row in payload["applications"]}
+        assert apps["app"]["status"] == "in_progress"
+        # The out-of-scope application and its schedule survive untouched.
+        assert apps["app2"] is not None
+        assert apps["app2"]["payment_schedule"] == [
+            {"amount_rub": 50, "confirmed_amount_rub": 50, "status": "paid"}
+        ]
+        sources = db.scalars(select(FinancialSource)).all()
+        source_apps = {source.body.get("application_id") for source in sources}
+        assert source_apps == {"app", "app2"}
+
+
 def test_customer_menu_flags_survive_transaction_boundaries(runtime):
     st, _ = runtime
 
