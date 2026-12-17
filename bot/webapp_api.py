@@ -1379,6 +1379,7 @@ from bot.webapp_pages_api import router as webapp_pages_router
 from bot.webapp_customer_api import router as webapp_customer_router
 from bot.admin_panel_api import router as admin_panel_router
 from bot.admin_files_api import router as admin_files_router
+from bot.acquisition_survey_api import router as acquisition_survey_router
 from bot.owner_access_api import router as owner_access_router
 from bot.superuser_api import public_router as owner_public_router
 from bot.superuser_api import router as owner_router
@@ -1392,6 +1393,7 @@ app.include_router(webapp_pages_router)
 app.include_router(webapp_customer_router)
 app.include_router(admin_panel_router)
 app.include_router(admin_files_router)
+app.include_router(acquisition_survey_router)
 app.include_router(owner_access_router)
 app.include_router(owner_router)
 app.include_router(owner_public_router)

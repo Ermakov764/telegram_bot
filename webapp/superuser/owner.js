@@ -59,6 +59,7 @@
     ["staff", "Сотрудники", "♙"],
     ["messages", "Сообщения", "✉"],
     ["reports", "Отчёты", "⇩"],
+    ["survey", "Опрос заказчиков", "?"],
     ["audit", "Аудит", "≡"],
     ["system", "Инфраструктура", "◫"],
     ["settings", "Настройки", "⚙"],
@@ -70,6 +71,7 @@
     finance: ["Финансовый центр", "Деньги, маржа, обязательства и вознаграждения"],
     staff: ["Сотрудники и роли", "Приглашения, гранты и история доступа"],
     messages: ["Рабочие сообщения", "Диалоги с администраторами и менеджерами"],
+    survey: ["Опрос заказчиков", "Источники новых заказчиков и ответы"],
     reports: ["Отчёты", "Серверные XLSX, CSV ZIP, JSON и PDF"],
     audit: ["Журнал действий", "Append-only аудит владельца и операций"],
     system: ["Инфраструктура", "Реальные health-статусы, UFS и backup"],
@@ -298,7 +300,7 @@
       const routes = {
         overview: renderOverview, analytics: renderAnalytics, finance: renderFinance,
         staff: renderStaff, messages: renderMessages, reports: renderReports,
-        audit: renderAudit, system: renderSystem, settings: renderSettings,
+        audit: renderAudit, system: renderSystem, settings: renderSettings, survey: renderSurvey,
         help: renderHelp, more: renderMore,
       };
       if (routes[state.route]) await routes[state.route](seq);
@@ -318,6 +320,7 @@
     content(`<div class="ow-grid two">${[
       ["messages", "Рабочие сообщения", "Администраторы и менеджеры"],
       ["reports", "Отчёты", "XLSX, CSV ZIP, JSON, PDF"],
+      ["survey", "Опрос заказчиков", "Источники и ответы"],
       ["audit", "Аудит", "Append-only журнал"],
       ["system", "Инфраструктура", "Health, UFS, backup"],
       ["settings", "Настройки", "Политики и версии"],
@@ -890,6 +893,37 @@
     `);
   }
 
+  async function renderSurvey(seq) {
+    const data = await api.request("/api/owner/survey");
+    if (seq !== state.seq) return;
+    const survey = data.survey;
+    const report = data.report;
+    content(`
+      <div class="ow-card ow-form">
+        <label class="full">Вопрос<input class="ow-input" id="owSurveyQuestion" maxlength="250" value="${esc(survey.question)}"></label>
+        <label class="full">Варианты ответа, каждый с новой строки<textarea class="ow-textarea" id="owSurveyOptions" rows="6">${esc(survey.options.join("\n"))}</textarea></label>
+        <p class="ow-muted">«Другое» с полем ответа добавляется автоматически. Опрос показывается новым заказчикам после первого /start. Изменения применяются к следующим показам, история ответов сохраняется.</p>
+        <label>Показывать опрос<select class="ow-select" id="owSurveyEnabled"><option value="true" ${survey.enabled ? "selected" : ""}>Да</option><option value="false" ${!survey.enabled ? "selected" : ""}>Нет</option></select></label>
+        <button class="ow-btn primary" data-ow="surveySave">Сохранить</button>
+      </div>
+      <div class="ow-sect-head"><h2>Показан ${num(report.shown)} · ответили ${num(report.answered)}</h2>
+        <button class="ow-btn" data-ow="surveyExport">Выгрузить CSV</button></div>
+      ${table(report.groups, [
+        {label: "Вопрос", render: row => esc(row.question || "—")},
+        {label: "Версия", render: row => esc(row.version.slice(0, 8))},
+        {label: "Ответ", render: row => esc(row.answer || "—")},
+        {label: "Количество", key: "count"},
+      ])}
+      <h3>Ответы заказчиков</h3>
+      ${table(report.answers, [
+        {label: "Дата", render: row => dateText(row.answered_at)},
+        {label: "Telegram ID", key: "user_id"},
+        {label: "Ответ", render: row => esc(row.answer || "—")},
+        {label: "Другой источник", render: row => esc(row.other || "—")},
+      ])}
+    `);
+  }
+
   async function renderSettings(seq) {
     const data = await api.request("/settings");
     if (seq !== state.seq) return;
@@ -1238,6 +1272,17 @@
   }
 
   async function handleAction(action, value, element) {
+    if (action === "surveyExport") return api.download("/api/owner/survey/export", "acquisition-survey.csv");
+    if (action === "surveySave") {
+      await api.request("/api/owner/survey", {method: "PUT", body: {
+        question: val("owSurveyQuestion"),
+        options: val("owSurveyOptions").split("\n").map(item => item.trim()).filter(Boolean),
+        enabled: val("owSurveyEnabled") === "true",
+      }});
+      toast("Опрос сохранён");
+      return load();
+    }
+
     if (action === "closeDlg") return closeDialog();
     if (action === "nav") return go(value);
     if (action === "refresh") return load();

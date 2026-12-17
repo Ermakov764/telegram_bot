@@ -17,8 +17,10 @@ from bot.reply_menu import (
 )
 from bot.role_access import current_role, role_allowed, select_role, split_mode
 from bot.storage import store
+from bot.handlers.acquisition_survey import router as survey_router
 
 router = Router(name="common")
+router.include_router(survey_router)
 
 ROLE_NAMES = {
     "customer": "заказчик",
@@ -66,9 +68,7 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
         await message.answer("Выберите роль для работы.", reply_markup=role_choice_kb())
         return
     role = await current_role(message.from_user.id)  # type: ignore[arg-type]
-    if not role:
-        welcome = (store.admin_settings.get("bot_welcome") or "Добро пожаловать в биржу интеллектуального труда.").strip()
-        await message.answer(escape(welcome))
+    first_start = not role
     if not role or (not split_mode() and not role_allowed(uid, role)):
         role = initial_role(uid)
         error = await select_role(uid, role)
@@ -83,11 +83,23 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
             if n:
                 extra = f"\n🔴 Непрочитанных от менеджера: <b>{n}</b> — «Мои заявки»."
         uid = message.from_user.id  # type: ignore[union-attr]
-        sent = await message.answer(
+        greeting = (
             f"Снова здравствуйте. Роль: {ROLE_NAMES.get(role, role)}.{extra}\n"
-            "<i>Заказчик и исполнитель не общаются напрямую — только с менеджером.</i>",
-            reply_markup=main_menu_for_user(uid),  # type: ignore[arg-type]
+            "<i>Заказчик и исполнитель не общаются напрямую — только с менеджером.</i>"
         )
+        if first_start:
+            welcome = (store.admin_settings.get("bot_welcome") or "Добро пожаловать в биржу интеллектуального труда.").strip()
+            if role == "customer":
+                greeting = escape(welcome) + "\n\nЗаполните заявку — менеджер свяжется с вами."
+            else:
+                await message.answer(escape(welcome))
+        sent = await message.answer(
+            greeting,
+            reply_markup=main_menu_for_user(uid),
+        )
+        if first_start and role == "customer":
+            from bot.handlers.acquisition_survey import show_survey
+            await show_survey(message)
         if role == "customer":
             remember_menu_anchor(uid, sent.message_id)
             from bot.customer_feed import refresh_customer_feed
