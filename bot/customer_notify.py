@@ -210,22 +210,19 @@ async def notify_customer_manager_reply(
     """
     Одна плашка на заявку, пока не прочитано (edit). Счётчик + превью последних реплик.
     """
-    n = store.bump_customer_unread(app.id)
+    store.bump_customer_unread(app.id)
     app = store.applications.get(app.id) or app
-    show_plaque, test_mode = _show_notify_plaque(app, manager_id)
+    show_plaque, _ = _show_notify_plaque(app, manager_id)
 
     if not show_plaque:
         await _refresh_menu_badge_for_customer(bot, app)
         return False
 
-    body = _notify_body(app, kind=kind, n=n, hint=hint, test_mode=test_mode)
-    if kind == "quote" and app.status in {"awaiting_payment", "quote_sent"}:
-        from bot.customer_payment_webapp import customer_quote_notify_kb
+    from bot.customer_feed import refresh_customer_feed
 
-        kb = customer_quote_notify_kb(app.id, accept_quote=app.status == "quote_sent")
-    else:
-        kb = customer_open_kb(app.id)
-    return await _upsert_notify_plaque(bot, app, body, kb)
+    await refresh_customer_feed(bot, store, app.customer_telegram_id)
+    await _refresh_menu_badge_for_customer(bot, app)
+    return True
 
 
 async def notify_customer_application_terminal(

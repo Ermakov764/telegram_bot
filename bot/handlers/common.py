@@ -90,6 +90,8 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
         )
         if role == "customer":
             remember_menu_anchor(uid, sent.message_id)
+            from bot.customer_feed import refresh_customer_feed
+            await refresh_customer_feed(message.bot, store, uid)
         elif role == "executor" and message.bot:
             from bot.executor_offers import sync_executor_offers
             from bot.executor_notify import notify_executor_messages
@@ -116,7 +118,7 @@ async def claim_staff_invitation(callback: CallbackQuery) -> None:
         await callback.answer(exc.message, show_alert=True)
         return
     if invitation["state"] == "approved":
-        await callback.message.edit_text("Доступ уже подтверждён. Нажмите /start, чтобы открыть рабочее меню.")
+        await callback.message.edit_text("Рабочая роль назначена. Нажмите /start, чтобы открыть меню.")
         await callback.answer()
         return
     await callback.message.edit_text(  # type: ignore[union-attr]
@@ -178,6 +180,8 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
     )
     if role == "customer":
         remember_menu_anchor(callback.from_user.id, sent.message_id)
+        from bot.customer_feed import refresh_customer_feed
+        await refresh_customer_feed(callback.bot, store, callback.from_user.id)
     await callback.answer()
     if role == "executor" and callback.bot:
         from bot.executor_offers import sync_executor_offers
@@ -210,6 +214,8 @@ async def cmd_menu(message: Message, state: FSMContext) -> None:
         )
         return
     await consume_user_nav(message)
+    from bot.customer_feed import refresh_customer_feed
+    await refresh_customer_feed(message.bot, store, uid)
     if message.bot:
         await recover_customer_menu_keyboard(
             message.bot, message.chat.id, uid

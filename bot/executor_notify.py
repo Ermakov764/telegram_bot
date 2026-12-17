@@ -257,6 +257,10 @@ async def notification_producer_loop(telegram_bot: Bot) -> None:
                 for application in list(store.applications.values()):
                     if application.manager_panel.get("outbox"):
                         await flush_outbox(store, application, bot)
+                from bot.customer_feed import refresh_customer_feed
+                customer_ids = {app.customer_telegram_id for app in store.applications.values()}
+                for customer_id in customer_ids:
+                    await refresh_customer_feed(bot, store, customer_id)
                 await retry_manager_notifications(bot)
                 from bot.manager_delivery import flush_manager_events
                 await flush_manager_events(bot)
