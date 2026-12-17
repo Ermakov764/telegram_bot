@@ -65,7 +65,7 @@ def is_administration(user_id: int) -> bool:
 
 
 def dev_admin_from_headers(headers: dict[str, str]) -> WebAppUser | None:
-    if settings.webapp_production or not settings.webapp_dev_bypass:
+    if not settings.dev_bypass_enabled:
         return None
     raw = headers.get("x-dev-admin-id", "").strip()
     if not raw.isdigit():
@@ -77,7 +77,7 @@ def dev_admin_from_headers(headers: dict[str, str]) -> WebAppUser | None:
 
 
 def dev_user_from_headers(headers: dict[str, str]) -> WebAppUser | None:
-    if settings.webapp_production or not settings.webapp_dev_bypass:
+    if not settings.dev_bypass_enabled:
         return None
     raw = headers.get("x-dev-manager-id", "").strip()
     if not raw.isdigit():
@@ -89,7 +89,7 @@ def dev_user_from_headers(headers: dict[str, str]) -> WebAppUser | None:
 
 
 def dev_customer_from_headers(headers: dict[str, str]) -> WebAppUser | None:
-    if settings.webapp_production or not settings.webapp_dev_bypass:
+    if not settings.dev_bypass_enabled:
         return None
     raw = headers.get("x-dev-customer-id", "").strip()
     if not raw.isdigit():

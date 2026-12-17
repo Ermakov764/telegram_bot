@@ -118,7 +118,7 @@ def _idempotency_identity(request: Request) -> str:
     query_init_data = (request.query_params.get("tgWebAppData") or "").strip()
     if query_init_data:
         parts.append(f"query-init-data={query_init_data}")
-    if settings.webapp_dev_bypass and not settings.webapp_production:
+    if settings.dev_bypass_enabled:
         for header in (
             "X-Dev-Customer-Id",
             "X-Dev-Manager-Id",
@@ -494,8 +494,8 @@ async def health() -> dict[str, str]:
 async def webapp_config() -> dict:
     mids = sorted(settings.manager_ids())
     return {
-        "dev_bypass": settings.webapp_dev_bypass,
-        "dev_manager_id": mids[0] if settings.webapp_dev_bypass and mids else None,
+        "dev_bypass": settings.dev_bypass_enabled,
+        "dev_manager_id": mids[0] if settings.dev_bypass_enabled and mids else None,
         "payment_requisites_template": (settings.payment_requisites_template or "").strip(),
     }
 

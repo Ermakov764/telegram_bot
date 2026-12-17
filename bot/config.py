@@ -1,4 +1,4 @@
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -64,6 +64,23 @@ class Settings(BaseSettings):
     """Required internal CRM API URL for Telegram polling. CRM workers execute handlers locally."""
     service_request_max_skew_seconds: int = Field(default=60, ge=5, le=600)
     crm_session_ttl_seconds: int = Field(default=900, ge=60, le=3600)
+
+    @model_validator(mode="after")
+    def _fail_closed_dev_bypass(self) -> "Settings":
+        if self.forbid_insecure_defaults and not self.webapp_production:
+            raise ValueError(
+                "FORBID_INSECURE_DEFAULTS=1 requires WEBAPP_PRODUCTION=1: "
+                "dev header impersonation must stay disabled in production."
+            )
+        if self.webapp_production:
+            # Strict mode wins even if WEBAPP_DEV_BYPASS was accidentally left on.
+            self.webapp_dev_bypass = False
+        return self
+
+    @property
+    def dev_bypass_enabled(self) -> bool:
+        """Dev header impersonation is allowed only outside strict production mode."""
+        return self.webapp_dev_bypass and not self.webapp_production
 
     def developer_ids(self) -> set[int]:
         if self.webapp_production:
