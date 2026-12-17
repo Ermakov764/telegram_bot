@@ -105,6 +105,26 @@ def create_invitation(*, actor_id: int, role: str, name: str,
     return {"id": invitation_id, "token": token, "expires_at": expires_at.isoformat()}
 
 
+def _require_customer_work_finished(telegram_id: int) -> None:
+    from bot.storage import store
+
+    orders = [order for order in store.orders.values() if order.customer_telegram_id == telegram_id]
+    unfinished_orders = any(order.status not in TERMINAL_STATUSES for order in orders)
+    ordered_applications = {order.application_id for order in orders}
+    unfinished_applications = any(
+        app.customer_telegram_id == telegram_id
+        and app.id not in ordered_applications
+        and app.status not in TERMINAL_STATUSES | {"draft"}
+        for app in store.applications.values()
+    )
+    if unfinished_orders or unfinished_applications:
+        raise StaffAccessError(
+            "ACTIVE_CUSTOMER_WORK",
+            "Извините, сначала дождитесь завершения всех заявок и заказов. "
+            "После этого снова откройте приглашение.",
+        )
+
+
 def claim_invitation(*, token: str, claimant_id: int) -> dict:
     if not token or len(token) > 128 or claimant_id <= 0:
         raise StaffAccessError("INVALID_TOKEN", "Приглашение недействительно")
@@ -122,6 +142,7 @@ def claim_invitation(*, token: str, claimant_id: int) -> dict:
             return {"id": row.id, "role": row.role, "name": row.name, "state": row.state}
         if row.expires_at.replace(tzinfo=timezone.utc) < _now():
             raise StaffAccessError("EXPIRED", "Приглашение истекло. Запросите новое")
+        _require_customer_work_finished(claimant_id)
         if row.state == "claimed" and row.claimed_id == claimant_id:
             return {"id": row.id, "role": row.role, "name": row.name, "state": row.state}
         if row.state != "created":
@@ -170,8 +191,7 @@ def approve_invitation(*, actor_id: int, invitation_id: str) -> dict:
             raise StaffAccessError("EXPIRED", "Приглашение истекло. Запросите новое")
         from bot.storage import store
 
-        if store.get_role(row.claimed_id) == "customer":
-            raise StaffAccessError("ROLE_CONFLICT", "Аккаунт заказчика требует отдельного решения владельца")
+        _require_customer_work_finished(row.claimed_id)
         lock_staff_account(db, row.claimed_id)
         active = db.scalars(select(crm_db.StaffGrantRow)
                             .where(crm_db.StaffGrantRow.telegram_id == row.claimed_id,
@@ -194,6 +214,8 @@ def approve_invitation(*, actor_id: int, invitation_id: str) -> dict:
             grant.version += 1
             grant.issued_by = actor_id
             grant.updated_at = _now()
+        store.set_role(row.claimed_id, row.role)
+        store.clear_customer_active_dialog(row.claimed_id)
         row.state = "approved"
         row.version += 1
         row.updated_at = _now()

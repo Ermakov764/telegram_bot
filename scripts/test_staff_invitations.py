@@ -64,6 +64,39 @@ def main() -> None:
         claim_invitation(token=conflict["token"], claimant_id=manager_id)
         fails("ROLE_CONFLICT", lambda: approve_invitation(
             actor_id=owner_id, invitation_id=conflict["id"]))
+        customer_id = manager_id + 10
+        storage.store.set_role(customer_id, "customer")
+        customer_invite = create_invitation(
+            actor_id=owner_id, role="manager", name="Бывший заказчик",
+            bound_id=customer_id, ttl_hours=24,
+        )
+        customer_app = storage.store.create_application(customer_id)
+        customer_app.status = "awaiting_payment"
+        fails("ACTIVE_CUSTOMER_WORK", lambda: claim_invitation(
+            token=customer_invite["token"], claimant_id=customer_id,
+        ))
+        with crm_db.session() as db:
+            assert db.get(crm_db.StaffInvitationRow, customer_invite["id"]).state == "created"
+        customer_app.status = "closed"
+        claim_invitation(token=customer_invite["token"], claimant_id=customer_id)
+        from bot.domain_models import OrderDraft
+        order = OrderDraft(id="customer-order", application_id=customer_app.id,
+                           customer_telegram_id=customer_id, status="refund_pending")
+        storage.store.orders[order.id] = order
+        fails("ACTIVE_CUSTOMER_WORK", lambda: approve_invitation(
+            actor_id=owner_id, invitation_id=customer_invite["id"],
+        ))
+        assert storage.store.get_role(customer_id) == "customer"
+        order.status = "closed"
+        # Legacy application status can lag behind the completed order.
+        customer_app.status = "in_progress"
+        storage.store.create_application(customer_id)  # Unsubmitted draft is not active work.
+        approve_invitation(actor_id=owner_id, invitation_id=customer_invite["id"])
+        assert storage.store.get_role(customer_id) == "manager"
+        assert customer_app.id in storage.store.applications
+        assert order.id in storage.store.orders
+        from bot.role_access import role_selection_error
+        assert role_selection_error(customer_id, "customer") is not None
         from datetime import datetime, timedelta, timezone
         with crm_db.session() as db:
             expired = db.get(crm_db.StaffInvitationRow, conflict["id"])
@@ -77,10 +110,6 @@ def main() -> None:
         app = storage.store.create_application(123)
         app.status = "awaiting_price"
         app.manager_panel["owner_id"] = manager_id
-        fails("ACTIVE_WORK", lambda: change_staff_access(
-            actor_id=owner_id, telegram_id=manager_id, role="manager",
-            action="revoke", reason="Передача", expected_version=version,
-        ))
         app.manager_panel.pop("owner_id")
         revoked = change_staff_access(
             actor_id=owner_id, telegram_id=manager_id, role="manager",

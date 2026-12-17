@@ -116,7 +116,7 @@ async def claim_staff_invitation(callback: CallbackQuery) -> None:
         await callback.answer(exc.message, show_alert=True)
         return
     if invitation["state"] == "approved":
-        await callback.message.edit_text("Доступ уже подтверждён. Выберите роль в меню бота.")
+        await callback.message.edit_text("Доступ уже подтверждён. Нажмите /start, чтобы открыть рабочее меню.")
         await callback.answer()
         return
     await callback.message.edit_text(  # type: ignore[union-attr]
