@@ -97,9 +97,9 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
             greeting,
             reply_markup=main_menu_for_user(uid),
         )
-        if first_start and role == "customer":
+        if role == "customer":
             from bot.handlers.acquisition_survey import show_survey
-            await show_survey(message)
+            await show_survey(message, first_start=first_start)
         if role == "customer":
             remember_menu_anchor(uid, sent.message_id)
             from bot.customer_feed import refresh_customer_feed

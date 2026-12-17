@@ -893,34 +893,76 @@
     `);
   }
 
+  function surveyQuery(includePage = true) {
+    const query = new URLSearchParams();
+    if (state.surveyVersion) query.set("version", state.surveyVersion);
+    if (includePage && state.surveyPage) query.set("page", state.surveyPage);
+    return query.size ? `?${query}` : "";
+  }
+
+  function surveyEditor() {
+    return {
+      question: val("owSurveyQuestion").trim(),
+      options: val("owSurveyOptions").split("\n").map(item => item.trim()).filter(Boolean),
+      enabled: val("owSurveyEnabled") === "true",
+      expected_version: state.surveyEditingVersion,
+    };
+  }
+
+  function surveyValidation(survey) {
+    if (!survey.question || survey.question.length > 250) return "Введите вопрос от 1 до 250 символов";
+    if (!survey.options.length || survey.options.length > 8) return "Добавьте от 1 до 8 вариантов ответа";
+    if (survey.options.some(option => option.length > 100)) return "Вариант ответа должен содержать до 100 символов";
+    const normalized = survey.options.map(option => option.toLocaleLowerCase("ru"));
+    if (new Set(normalized).size !== normalized.length) return "Варианты ответа должны отличаться";
+    if (normalized.includes("другое")) return "Вариант «Другое» добавляется автоматически";
+    return "";
+  }
+
   async function renderSurvey(seq) {
-    const data = await api.request("/api/owner/survey");
+    const data = await api.request(`/api/owner/survey${surveyQuery()}`);
     if (seq !== state.seq) return;
-    const survey = data.survey;
+    const survey = state.surveyDraft || data.survey;
+    state.surveyEditingVersion = survey.expected_version || survey.id;
     const report = data.report;
+    state.surveyPage = report.page || 0;
+    const versions = data.versions || [];
     content(`
       <div class="ow-card ow-form">
         <label class="full">Вопрос<input class="ow-input" id="owSurveyQuestion" maxlength="250" value="${esc(survey.question)}"></label>
         <label class="full">Варианты ответа, каждый с новой строки<textarea class="ow-textarea" id="owSurveyOptions" rows="6">${esc(survey.options.join("\n"))}</textarea></label>
-        <p class="ow-muted">«Другое» с полем ответа добавляется автоматически. Опрос показывается новым заказчикам после первого /start. Изменения применяются к следующим показам, история ответов сохраняется.</p>
-        <label>Показывать опрос<select class="ow-select" id="owSurveyEnabled"><option value="true" ${survey.enabled ? "selected" : ""}>Да</option><option value="false" ${!survey.enabled ? "selected" : ""}>Нет</option></select></label>
-        <button class="ow-btn primary" data-ow="surveySave">Сохранить</button>
+        <p class="ow-muted">От 1 до 8 вариантов, до 100 символов каждый. «Другое» с полем ответа добавляется автоматически. Опрос показывается новым заказчикам после первого /start. Изменения применяются к следующим показам, история ответов сохраняется.</p>
+        <label>Показывать новым заказчикам<select class="ow-select" id="owSurveyEnabled"><option value="true" ${survey.enabled ? "selected" : ""}>Да</option><option value="false" ${!survey.enabled ? "selected" : ""}>Нет</option></select></label>
+        <p class="ow-muted">Заказчики, которые уже получили опрос, могут завершить его после отключения.</p>
+        <div class="ow-actions"><button class="ow-btn" data-ow="surveyPreview">Предпросмотр</button>
+          <button class="ow-btn primary" data-ow="surveySave">Сохранить</button>
+          <button class="ow-btn" data-ow="surveyReload">Загрузить сохранённый опрос</button></div>
       </div>
-      <div class="ow-sect-head"><h2>Показан ${num(report.shown)} · ответили ${num(report.answered)}</h2>
+      <div class="ow-sect-head"><h2>Ответы заказчиков</h2>
         <button class="ow-btn" data-ow="surveyExport">Выгрузить CSV</button></div>
+      <div class="ow-toolbar"><label>Версия опроса<select class="ow-select" id="owSurveyVersion">
+        <option value="">Все версии</option>
+        ${versions.map(version => `<option value="${esc(version.id)}" ${state.surveyVersion === version.id ? "selected" : ""}>${esc(version.id === "initial" ? "Первоначальная" : dateText(version.created_at))} · ${esc(version.question)}</option>`).join("")}
+      </select></label><button class="ow-btn" data-ow="surveyFilter">Показать</button></div>
+      <p>Показан ${num(report.shown)} · ответили ${num(report.answered)} · без ответа ${num(report.shown - report.answered)} · отклик ${report.shown ? Math.round(report.answered / report.shown * 100) : 0}%</p>
       ${table(report.groups, [
         {label: "Вопрос", render: row => esc(row.question || "—")},
         {label: "Версия", render: row => esc(row.version.slice(0, 8))},
         {label: "Ответ", render: row => esc(row.answer || "—")},
         {label: "Количество", key: "count"},
       ])}
-      <h3>Ответы заказчиков</h3>
       ${table(report.answers, [
         {label: "Дата", render: row => dateText(row.answered_at)},
         {label: "Telegram ID", key: "user_id"},
+        {label: "Вопрос", render: row => esc(row.question || "—")},
         {label: "Ответ", render: row => esc(row.answer || "—")},
         {label: "Другой источник", render: row => esc(row.other || "—")},
       ])}
+      <div class="ow-actions">
+        <button class="ow-btn" data-ow="surveyPage" data-v="${state.surveyPage - 1}" ${!state.surveyPage ? "disabled" : ""}>Назад</button>
+        <span>${state.surveyPage + 1} / ${report.pages || 1}</span>
+        <button class="ow-btn" data-ow="surveyPage" data-v="${state.surveyPage + 1}" ${state.surveyPage + 1 >= (report.pages || 1) ? "disabled" : ""}>Далее</button>
+      </div>
     `);
   }
 
@@ -1272,20 +1314,38 @@
   }
 
   async function handleAction(action, value, element) {
-    if (action === "surveyExport") return api.download("/api/owner/survey/export", "acquisition-survey.csv");
-    if (action === "surveySave") {
-      await api.request("/api/owner/survey", {method: "PUT", body: {
-        question: val("owSurveyQuestion"),
-        options: val("owSurveyOptions").split("\n").map(item => item.trim()).filter(Boolean),
-        enabled: val("owSurveyEnabled") === "true",
-      }});
+    if (action === "surveyReload") {
+      state.surveyDraft = null;
+      return load();
+    }
+    if (action === "surveyExport") return api.download(`/api/owner/survey/export${surveyQuery(false)}`, "acquisition-survey.csv");
+    if (action === "surveyFilter" || action === "surveyPage") {
+      state.surveyDraft = surveyEditor();
+      state.surveyVersion = val("owSurveyVersion");
+      state.surveyPage = action === "surveyFilter" ? 0 : Math.max(0, Number(value));
+      return load();
+    }
+    if (action === "surveySave" || action === "surveyPreview") {
+      const body = surveyEditor();
+      const error = surveyValidation(body);
+      if (error) return toast(error, true);
+      if (action === "surveyPreview") {
+        return openDialog("Предпросмотр опроса", `<p>${esc(body.question)}</p>
+          <div class="ow-list">${[...body.options, "Другое"].map(option => `<div class="ow-item">${esc(option)}</div>`).join("")}</div>`,
+          '<button class="ow-btn" data-ow="closeDlg">Закрыть</button>');
+      }
+      await api.request("/api/owner/survey", {method: "PUT", body});
+      state.surveyDraft = null;
       toast("Опрос сохранён");
       return load();
     }
 
     if (action === "closeDlg") return closeDialog();
     if (action === "nav") return go(value);
-    if (action === "refresh") return load();
+    if (action === "refresh") {
+      if (state.route === "survey" && $("#owSurveyQuestion")) state.surveyDraft = surveyEditor();
+      return load();
+    }
     if (action === "theme") {
       const current = document.documentElement.dataset.theme;
       document.documentElement.dataset.theme = current === "dark" ? "light" : "dark";
