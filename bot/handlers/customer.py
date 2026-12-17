@@ -1052,7 +1052,6 @@ def _customer_main_menu_nav(text: str | None) -> bool:
 
 def customer_payments_page(uid: int, page: int = 0):
     from bot.customer_payment_webapp import customer_payment_webapp_button
-    from bot.formatting import escape_html
     from bot.quote_backfill import backfill_quote_fields
     changed = False
     for app in store.customer_applications(uid):
@@ -1064,18 +1063,20 @@ def customer_payments_page(uid: int, page: int = 0):
                or store.has_open_payment_verify(app.id)]
     pending.sort(key=lambda app: app.created_at, reverse=True)
     page = max(0, min(page, max(0, (len(pending) - 1) // 8)))
-    lines = ["<b>Оплата</b>"]
+    lines = [f"<b>Платежи · {len(pending)}</b>"]
     rows = []
     for app in pending[page * 8:(page + 1) * 8]:
         number = app.customer_number or app.id[:8]
         checking = store.has_open_payment_verify(app.id)
-        status = "На проверке" if checking else "Ожидаем реквизиты" if app.status == "awaiting_requisites" else "К оплате"
-        lines.append(f"\n<b>{escape_html(number)} · {escape_html((app.topic or 'Заявка')[:100])}</b>\n{status} · {app.amount_due() or 0} ₽")
+        status = ("Чек на проверке" if checking or app.status == "payment_reported"
+                  else "Ожидаем реквизиты" if app.status == "awaiting_requisites"
+                  else f"{app.amount_due() or 0:,.0f} ₽".replace(",", " "))
+        label = f"№{number} · {(app.work_type_name or 'Заявка')[:45]} · {status}"
         button = customer_payment_webapp_button(app.id)
         if button:
-            button.text = f"{number} · {status} · {app.amount_due() or 0} ₽"
+            button.text = label
         else:
-            button = InlineKeyboardButton(text=f"{number} · Открыть оплату", callback_data=f"cust:pay:req:{app.id[:8]}")
+            button = InlineKeyboardButton(text=label, callback_data=f"cust:pay:req:{app.id[:8]}")
         rows.append([button])
     if not pending:
         lines.append("\nОжидающих оплаты заявок и платежей на проверке нет.")
@@ -1086,6 +1087,7 @@ def customer_payments_page(uid: int, page: int = 0):
         navigation.append(InlineKeyboardButton(text="Далее", callback_data=f"cust:payments:{page + 1}"))
     if navigation:
         rows.append(navigation)
+    rows.append([InlineKeyboardButton(text="На главную", callback_data="cust:home")])
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
