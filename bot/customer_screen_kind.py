@@ -8,6 +8,7 @@ def message_is_customer_apps_list(text: str | None) -> bool:
         return False
     return (
         text.startswith("Сообщения")
+        or text.startswith("Почта")
         or "Активные заявки" in text
         or "Закрытые заказы" in text
         or "Закрытые заявки" in text

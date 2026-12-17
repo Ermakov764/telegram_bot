@@ -154,7 +154,7 @@ def _pick_application_kb(apps: list) -> InlineKeyboardMarkup:
 
 
 _CUSTOMER_CHAT_BLOCKED = frozenset(
-    {"Оплата", "Новая заявка", "Мои заявки", "Мои заказы", "Мои заказы · проверить", "Написать менеджеру", "Сменить роль"}
+    {"Почта", "Оплата", "Новая заявка", "Мои заявки", "Мои заказы", "Мои заказы · проверить", "Написать менеджеру", "Сменить роль"}
 )
 
 _OTHER_ROLE_MENU = frozenset(
@@ -1174,9 +1174,9 @@ async def my_orders(message: Message, state: FSMContext) -> None:
     await consume_user_nav(message)
 
 
-@router.message(F.func(lambda m: bool(m.text) and (m.text in {"Сообщения", "Сообщения от менеджера"} or m.text.startswith("Сообщения ("))))
+@router.message(F.func(lambda m: bool(m.text) and (m.text in {"Почта", "Сообщения", "Сообщения от менеджера"} or m.text.startswith("Сообщения ("))))
 async def manager_messages_redirect(message: Message, state: FSMContext) -> None:
-    """Старый пункт меню — ведём в «Мои заявки»."""
+    """Почта заказчика с непрочитанными сообщениями по работам."""
     if not _require_customer(message):
         return
     uid = message.from_user.id  # type: ignore[union-attr]

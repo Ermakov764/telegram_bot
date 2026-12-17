@@ -40,13 +40,13 @@ async def customer_apps_list_text(uid: int, mode: str, page: int, apps: list, or
     apps = _sorted_apps(apps, orders_by_app)
     total = len(apps)
     if not total and mode == "unread":
-        return "<b>Сообщения</b>\nВсе сообщения прочитаны.", 0, 1, 0
+        return "<b>Почта</b>\nВсе сообщения прочитаны.", 0, 1, 0
     if not total:
         return "<b>Активные заявки</b>\nНет активных. «Новая заявка».", 0, 1, 0
     pages = max(1, (total + APPS_PER_PAGE - 1) // APPS_PER_PAGE)
     page = max(0, min(page, pages - 1))
     lines = [
-        "<b>Сообщения</b>" if mode == "unread" else "<b>Активные заявки</b>",
+        "<b>Почта</b>" if mode == "unread" else "<b>Активные заявки</b>",
         "Переписка и оплата — внутри карточки заявки.",
         "<i>Завершённые работы — в «Мои заказы» → Закрытые.</i>",
     ]

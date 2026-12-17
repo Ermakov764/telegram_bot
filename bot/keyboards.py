@@ -24,10 +24,8 @@ def role_choice_kb() -> InlineKeyboardMarkup:
 def main_menu_kb(role: str, *, can_switch_role: bool = False, customer_unread: int = 0, customer_review_pending: bool = False, executor_offers: int = 0, executor_unread: int = 0, executor_paused: bool = False, admin_panel: bool = False) -> ReplyKeyboardMarkup:
     if role == "customer":
         rows = [
-            [KeyboardButton(text="Новая заявка")],
-            [KeyboardButton(text="Мои заявки"), KeyboardButton(text="Мои заказы · проверить" if customer_review_pending else "Мои заказы")],
-            [KeyboardButton(text=f"Сообщения ({customer_unread})" if customer_unread else "Сообщения")],
-            [KeyboardButton(text="Оплата"), KeyboardButton(text="Написать менеджеру")],
+            [KeyboardButton(text="Новая заявка"), KeyboardButton(text="Мои заказы")],
+            [KeyboardButton(text="Оплата"), KeyboardButton(text="Почта")],
             [KeyboardButton(text="Сменить роль")],
         ]
     elif role == "executor":
