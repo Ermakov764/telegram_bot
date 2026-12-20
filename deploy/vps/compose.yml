@@ -1,0 +1,39 @@
+# Overlay for the first single-server deployment. UFS remains opt-in until real
+# object storage is configured. Start with --env-file .env from the repository root.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  crm-api:
+    logging: *logging
+    extra_hosts:
+      - "api.telegram.org=${TELEGRAM_API_IPV4:?set a verified reachable Telegram API IPv4}"
+  crm-dialog-worker:
+    logging: *logging
+    extra_hosts:
+      - "api.telegram.org=${TELEGRAM_API_IPV4:?set a verified reachable Telegram API IPv4}"
+  notification-worker:
+    logging: *logging
+    extra_hosts:
+      - "api.telegram.org=${TELEGRAM_API_IPV4:?set a verified reachable Telegram API IPv4}"
+  telegram-service:
+    logging: *logging
+    extra_hosts:
+      - "api.telegram.org=${TELEGRAM_API_IPV4:?set a verified reachable Telegram API IPv4}"
+  crm-postgres:
+    logging: *logging
+  redis:
+    logging: *logging
+  ufs-postgres:
+    profiles: [ufs]
+  ufs-minio:
+    profiles: [ufs]
+  ufs-clamav:
+    profiles: [ufs]
+  file-service:
+    profiles: [ufs]
+  file-service-worker:
+    profiles: [ufs]

@@ -424,6 +424,8 @@ def test_customer_signed_link_is_limited_to_its_own_application(monkeypatch):
 
     monkeypatch.setattr(settings, "bot_token", "secret")
     monkeypatch.setattr(webapp_api, "is_manager", lambda uid: False)
+    roles = {1: "customer", 2: "customer"}
+    monkeypatch.setattr(webapp_api, "store", SimpleNamespace(get_role=roles.get))
     _user_for_file_download = webapp_api._user_for_file_download
     app = SimpleNamespace(id="app", customer_telegram_id=1)
 
@@ -437,6 +439,12 @@ def test_customer_signed_link_is_limited_to_its_own_application(monkeypatch):
     stranger = make_file_download_token(2, "app", "file-1")
     with pytest.raises(HTTPException) as error:
         _user_for_file_download(request_with(stranger), "app", "file-1", app=app)
+    assert error.value.status_code == 401
+
+    roles[1] = "executor"
+    with pytest.raises(HTTPException) as error:
+        _user_for_file_download(request_with(make_file_download_token(1, "app", "file-1")),
+                                "app", "file-1", app=app)
     assert error.value.status_code == 401
     with pytest.raises(HTTPException) as error:
         _user_for_file_download(request_with(make_file_download_token(1, "app", "file-1")),

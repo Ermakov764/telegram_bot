@@ -100,7 +100,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp
-      - /app/data
+      - /app/data:uid=10001,gid=10001,mode=0700
     security_opt:
       - no-new-privileges:true
     cap_drop:

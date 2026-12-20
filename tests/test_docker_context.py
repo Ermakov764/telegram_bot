@@ -38,3 +38,10 @@ def test_compose_builds_main_app_from_repo_root():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert "build: ." in compose
     assert "build: ./services/telegram_service" in compose
+    assert "/app/data:uid=10001,gid=10001,mode=0700" in compose
+
+
+def test_image_includes_http_client_and_cyrillic_pdf_font():
+    requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+    assert any(line.startswith("httpx") for line in requirements.splitlines())
+    assert any("fonts-dejavu-core" in line for line in _dockerfile_lines())
