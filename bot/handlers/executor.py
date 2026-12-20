@@ -659,23 +659,24 @@ async def open_executor_chat(callback: CallbackQuery, state: FSMContext) -> None
         await state.update_data(executor_panel_id=panel.message_id)
 
 
-async def _show_executor_history(callback: CallbackQuery, order, page: int, *, edit: bool = False) -> None:
+async def _show_executor_history(event: CallbackQuery | Message, order, page: int, *, edit: bool = False) -> Message | bool | None:
     from bot.executor_dialogue import history_page
     from bot.executor_notify import notify_executor_messages
 
-    uid = callback.from_user.id
+    uid = event.from_user.id
+    message = event if isinstance(event, Message) else event.message
     text, keyboard, rows = history_page(order, store.executor_conversation_for(order.id, uid), page)
-    is_notice = bool(order.executor_notice_message_id and getattr(callback.message, "message_id", None) == order.executor_notice_message_id)
+    is_notice = bool(order.executor_notice_message_id and getattr(message, "message_id", None) == order.executor_notice_message_id)
     if edit and not is_notice:
-        panel = await callback.message.edit_text(text, reply_markup=keyboard)
+        panel = await message.edit_text(text, reply_markup=keyboard)
     else:
-        panel = await callback.message.answer(text, reply_markup=keyboard)
+        panel = await message.answer(text, reply_markup=keyboard)
     shown = {r["id"] for r in rows if (r.get("sender") == "manager" or r.get("executor_attention")) and r.get("id")}
     store.mark_executor_messages_read(uid, order.id, shown)
     remaining = store.executor_unread_messages(uid, order.id)
     if not remaining and order.executor_notice_message_id:
         try:
-            await callback.bot.delete_message(uid, order.executor_notice_message_id)
+            await event.bot.delete_message(uid, order.executor_notice_message_id)
         except Exception:
             log.debug("Executor notice could not be removed", exc_info=True)
         order.executor_notice_message_id = None
@@ -683,7 +684,7 @@ async def _show_executor_history(callback: CallbackQuery, order, page: int, *, e
     elif remaining:
         remaining[-1]["executor_notified"] = False
         store.save()
-        await notify_executor_messages(callback.bot, uid)
+        await notify_executor_messages(event.bot, uid)
     return panel
 
 
@@ -729,12 +730,24 @@ async def executor_full_message(callback: CallbackQuery) -> None:
     await callback.message.answer(escape_html((row.get("text") or "")[:4000]) or "Вложение")
 
 
-@router.message(ExecutorChat.active, F.text == "🏁 Выйти из диалога")
+@router.message(ExecutorChat.active, F.text.in_({"Завершить переписку", "🏁 Выйти из диалога", "🏁 Закрыть чат"}))
 async def exit_executor_chat(message: Message, state: FSMContext) -> None:
     await state.clear()
     from bot.executor_notify import active_executor_sessions
     active_executor_sessions.discard(message.from_user.id)
     await message.answer("Диалог завершён.", reply_markup=main_menu_for_user(message.from_user.id))
+
+
+@router.message(ExecutorChat.active, F.text == "История переписки")
+async def executor_chat_history(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    order = _executor_order(message.from_user.id, data.get("executor_order_id", ""))
+    if not order:
+        await exit_executor_chat(message, state)
+        return
+    panel = await _show_executor_history(message, order, 0)
+    if isinstance(panel, Message):
+        await state.update_data(executor_panel_id=panel.message_id)
 
 
 @router.message(ExecutorChat.active, F.media_group_id)

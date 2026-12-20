@@ -927,7 +927,7 @@ async def quote_requisites(message: Message, state: FSMContext) -> None:
 
 @router.message(
     ManagerChatRoom.active,
-    F.text.in_({"🏁 Выйти из диалога", "🏁 Закрыть чат"}),
+    F.text.in_({"Завершить переписку", "🏁 Выйти из диалога", "🏁 Закрыть чат"}),
 )
 async def chat_exit(message: Message, state: FSMContext) -> None:
     await state.clear()
