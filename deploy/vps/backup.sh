@@ -6,7 +6,11 @@ project_dir=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 backup_root=${CRM_BACKUP_DIR:-"$HOME/crm-backups"}
 mkdir -p "$backup_root"
 exec 9>"$backup_root/.backup.lock"
-flock -n 9 || exit 0
+if [[ "${CRM_BACKUP_WAIT:-0}" == "1" ]]; then
+  flock -w 300 9
+else
+  flock -n 9 || exit 0
+fi
 
 cd "$project_dir"
 compose=(docker compose -f docker-compose.yml -f deploy/vps/compose.yml)

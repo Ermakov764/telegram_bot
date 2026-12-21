@@ -143,3 +143,25 @@ object verification use `rclone cryptcheck primary: backup:documents --one-way`
 with the same exclusions. Schedule only after the remote credentials, encryption
 recovery configuration and restoration have been verified. This is separate from
 bucket versioning and from the local six-hour snapshot schedule.
+
+
+### Deployed off-site configuration
+
+The private Yandex bucket `s3-storage-laborexchange-reserve` stores the encrypted
+`crm-encrypted` prefix. Versioning is enabled. The admin crontab runs
+`offsite-backup.sh` every six hours at minute 37, alongside the local snapshot
+schedule at minute 17. Logs are in `~/crm-backups/offsite-backup.log`; the latest
+successful snapshot identifier is in `~/crm-backups/offsite-last-success`.
+Treat an identifier older than seven hours as a missed backup requiring investigation.
+
+The first remote snapshot `20261221T122521Z` was downloaded, decrypted and checked
+against SHA256SUMS. Both databases were restored into temporary PostgreSQL
+databases and removed after checking counts. All 822 copied document objects
+passed cryptcheck; three originals were restored and compared byte-for-byte.
+
+Encryption recovery configuration is stored with mode 600 on the operator's
+workstation at `~/.local/state/telegram-crm/recovery/rclone.conf`. Keep a further
+copy in an offline recovery location or password manager. Automatic deletion of
+off-site snapshots is currently disabled. Storage use will grow with retained
+snapshots and document history. Notification delivery for missed backups remains
+separate from this cron configuration.

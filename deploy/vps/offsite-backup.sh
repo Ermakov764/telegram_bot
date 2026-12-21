@@ -11,7 +11,7 @@ mkdir -p "$backup_root"
 exec 8>"$backup_root/.offsite.lock"
 flock -n 8 || exit 0
 
-bash "$project_dir/deploy/vps/backup.sh"
+CRM_BACKUP_WAIT=1 bash "$project_dir/deploy/vps/backup.sh"
 latest=$(python3 - "$backup_root" <<'PY'
 import re,sys
 from pathlib import Path
