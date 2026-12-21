@@ -153,6 +153,8 @@ class UfsClient:
             )
             self._raise_for(create, "UPLOAD_FAILED")
             payload = create.json()
+            if payload.get("version_id"):
+                return payload["version_id"]
             upload_id = payload["upload_id"]
             chunk = int(payload.get("chunk_size") or len(raw))
             method = payload.get("method") or "single-part"

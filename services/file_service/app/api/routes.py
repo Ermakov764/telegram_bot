@@ -111,6 +111,7 @@ def create_upload(body: UploadCreateIn, db: Session = Depends(get_db), idempoten
         "expiry": session.expires_at.isoformat(),
         "chunk_size": session.chunk_size,
         "method": session.upload_method,
+        "version_id": str(session.completed_version_id) if session.completed_version_id else None,
     }
 
 
