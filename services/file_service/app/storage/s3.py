@@ -7,6 +7,7 @@ from typing import Iterator
 
 import boto3
 from botocore.client import Config
+from botocore.exceptions import ClientError
 
 from app.config import settings
 
@@ -18,16 +19,25 @@ def _client():
         aws_access_key_id=settings.s3_access_key,
         aws_secret_access_key=settings.s3_secret_key,
         region_name=settings.s3_region,
-        config=Config(signature_version="s3v4"),
+        config=Config(
+            signature_version="s3v4",
+            s3={"addressing_style": settings.s3_addressing_style},
+            connect_timeout=10,
+            read_timeout=60,
+            retries={"max_attempts": 2},
+        ),
     )
 
 
 def ensure_buckets() -> None:
     client = _client()
-    for bucket in (settings.s3_bucket_quarantine, settings.s3_bucket_originals, settings.s3_bucket_derivatives):
+    buckets = dict.fromkeys((settings.s3_bucket_quarantine, settings.s3_bucket_originals, settings.s3_bucket_derivatives))
+    for bucket in buckets:
         try:
             client.head_bucket(Bucket=bucket)
-        except Exception:
+        except ClientError as exc:
+            if not settings.s3_create_buckets or exc.response["Error"]["Code"] not in {"404", "NoSuchBucket"}:
+                raise
             client.create_bucket(Bucket=bucket)
 
 

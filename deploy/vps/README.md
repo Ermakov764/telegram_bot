@@ -80,13 +80,31 @@ The migration operator also keeps a copy outside the VPS on the local workstatio
 
 ## File storage and capacity
 
-The migrated environment retains `UFS_ENABLED=0`. Existing attachments are accessed
-through their Telegram file identifiers. The UFS services are behind the `ufs`
-Compose profile. Configure real object storage, credentials, backup and migration
-before enabling them. The development S3Mock configuration must not be used as the
-production document store.
+External S3 uses `deploy/vps/compose-s3.yml` as the third Compose file. Set
+`COMPOSE_FILE=docker-compose.yml:deploy/vps/compose.yml:deploy/vps/compose-s3.yml`
+in the server `.env` after provisioning. The overlay starts the file API, worker,
+metadata PostgreSQL and ClamAV. S3Mock remains behind the disabled `ufs` profile.
 
-All six services restart automatically with Docker. Container logs rotate at
+Provision `UFS_POSTGRES_PASSWORD` and `UFS_INTERNAL_AUTH_KEY` in `.env`, and a
+mode-600 `secrets/ufs.env` with the file service database URL, internal key,
+S3 endpoint, region, access key, secret key and three bucket settings. The
+quarantine, originals and derivatives settings can share one private bucket
+because their object key prefixes differ. For Selectel use
+`UFS_S3_ADDRESSING_STYLE=virtual` and `UFS_S3_CREATE_BUCKETS=false`.
+Set `UFS_CLAMAV_HOST=ufs-clamav`, `UFS_READY_REQUIRES_CLAMAV=true`,
+`UFS_FORBID_INSECURE_DEFAULTS=true` and `UFS_HEAVY_WORKERS=1`.
+
+Verify file-service readiness and a complete upload/download before setting
+`UFS_ENABLED=1` in CRM. Legacy Telegram documents remain readable and previewable.
+Enabling UFS does not backfill existing Telegram attachments. Direct Telegram
+attachment ingestion must also be assessed separately from Mini App uploads.
+
+Backups include the file metadata database and private UFS configuration when
+`secrets/ufs.env` exists. Document objects reside in S3 and require a separate
+backup destination and retention policy. Bucket versioning preserves prior
+versions, including temporary upload objects, and these consume storage.
+
+All production services restart automatically with Docker. Container logs rotate at
 10 MB with three files each. This is a single-server installation with downtime
 during a server failure. Load capacity and automatic failover are not established
 by the deployment smoke tests.

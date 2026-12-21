@@ -150,8 +150,6 @@ async def serve_catalog_file(
         except FileServiceError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
         return _file_range_response(raw, mime, item["name"], request, inline=inline)
-    if ufs_enabled() and not ufs_version:
-        raise HTTPException(409, "Файл доступен только через UFS, версия не привязана")
     from bot.webapp_files import read_telegram_file
 
     raw, mime, _ = await read_telegram_file(item["file_id"])
@@ -220,9 +218,7 @@ async def preview_manager_file(file_id: str, user: WebAppUser = Depends(manager_
     from bot.file_service_client import FileServiceError, build_preview_from_ufs, ufs_enabled
     import asyncio
 
-    if ufs_enabled():
-        if not ufs_version:
-            raise HTTPException(409, "Предпросмотр недоступен без версии UFS")
+    if ufs_enabled() and ufs_version:
         try:
             return await asyncio.to_thread(
                 build_preview_from_ufs, ufs_version, item["name"], app.id, file_id

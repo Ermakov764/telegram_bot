@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     s3_bucket_quarantine: str = "ufs-quarantine"
     s3_bucket_derivatives: str = "ufs-derivatives"
     s3_region: str = "us-east-1"
+    s3_addressing_style: str = "auto"
+    s3_create_buckets: bool = True
     clamav_host: str = "clamav"
     clamav_port: int = 3310
     chunk_size_bytes: int = 5 * 1024 * 1024

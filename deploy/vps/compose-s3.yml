@@ -1,0 +1,51 @@
+# External private S3. Credentials are provisioned in secrets/ufs.env on the VPS.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  ufs-postgres:
+    profiles: !reset []
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_PASSWORD: ${UFS_POSTGRES_PASSWORD:?set UFS_POSTGRES_PASSWORD}
+  ufs-clamav:
+    profiles: !reset []
+    restart: unless-stopped
+    logging: *logging
+    volumes:
+      - clamav_data:/var/lib/clamav
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'PING\\n' | nc -w 3 127.0.0.1 3310 | grep -q PONG"]
+      start_period: 300s
+  file-service:
+    profiles: !reset []
+    image: telegram-crm-files:local
+    env_file: secrets/ufs.env
+    environment: !override
+      UFS_RUN_WORKER: "false"
+    logging: *logging
+    depends_on: !override
+      ufs-postgres:
+        condition: service_healthy
+      ufs-clamav:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8090/internal/v1/health/ready"]
+  file-service-worker:
+    profiles: !reset []
+    image: telegram-crm-files:local
+    env_file: secrets/ufs.env
+    environment: !override
+      UFS_RUN_WORKER: "true"
+    restart: unless-stopped
+    logging: *logging
+    depends_on: !override
+      file-service:
+        condition: service_healthy
+
+volumes:
+  clamav_data:

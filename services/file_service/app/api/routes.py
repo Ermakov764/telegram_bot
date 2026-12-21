@@ -81,7 +81,7 @@ def health_ready(db: Session = Depends(get_db)):
 
     av = ping_clamav()
     office = bool(_soffice())
-    if settings.ready_requires_clamav and not av:
+    if settings.ready_requires_clamav and av != "ok":
         raise UfsError(
             "SCAN_UNAVAILABLE",
             "Проверка безопасности недоступна",
