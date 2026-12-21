@@ -346,6 +346,7 @@ def init_crm_db() -> None:
         from bot import telegram_inbox_models  # noqa: F401
 
         from bot import acquisition_survey  # noqa: F401
+        from bot import telegram_file_archive
 
         Base.metadata.create_all(engine)
         _ensure_analytics_columns(engine)
@@ -358,6 +359,7 @@ def init_crm_db() -> None:
         engine.dispose()
         raise
     _Session = sessionmaker(engine, expire_on_commit=False, future=True)
+    telegram_file_archive.register_capture(_Session)
     _engine = engine
     log.info("CRM PostgreSQL enabled")
 

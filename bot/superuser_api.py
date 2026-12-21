@@ -1181,6 +1181,16 @@ async def system_health(user: WebAppUser = Depends(owner_user)):
 
             payload = await asyncio.to_thread(_ufs_get, "/admin/health")
             items.append(_health_item("File Service", "healthy", str(payload)[:300]))
+            if crm_db.crm_pg_enabled():
+                from bot.telegram_file_archive import archive_status
+
+                archive = await asyncio.to_thread(archive_status)
+                items.append(_health_item(
+                    "Архив вложений Telegram", "degraded" if archive["pending"] or archive["processing"] else "healthy",
+                    f"Сохранено {archive['ready']}, ожидают {archive['pending']}, "
+                    f"копируются {archive['processing']}, повтор после ошибки {archive['retrying']}",
+                    archive=archive,
+                ))
         except Exception as exc:
             items.append(_health_item("File Service", "unavailable", str(exc)[:200]))
     else:

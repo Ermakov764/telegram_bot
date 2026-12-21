@@ -16,6 +16,8 @@ from bot.domain_models import ApplicationDraft
 
 @pytest.fixture
 def runtime(tmp_path, monkeypatch):
+    from bot import crm_service_models  # noqa: F401
+
     engine = create_engine(f"sqlite:///{tmp_path / 'runtime.db'}")
     crm_db.Base.metadata.create_all(engine)
     factory = sessionmaker(engine, expire_on_commit=False)

@@ -96,8 +96,9 @@ Set `UFS_CLAMAV_HOST=ufs-clamav`, `UFS_READY_REQUIRES_CLAMAV=true`,
 
 Verify file-service readiness and a complete upload/download before setting
 `UFS_ENABLED=1` in CRM. Legacy Telegram documents remain readable and previewable.
-Enabling UFS does not backfill existing Telegram attachments. Direct Telegram
-attachment ingestion must also be assessed separately from Mini App uploads.
+The archive worker backfills existing Telegram attachments and processes new
+committed references. Check its pending and retry counts before declaring the
+migration complete.
 
 Backups include the file metadata database and private UFS configuration when
 `secrets/ufs.env` exists. Document objects reside in S3 and require a separate
@@ -108,3 +109,37 @@ All production services restart automatically with Docker. Container logs rotate
 10 MB with three files each. This is a single-server installation with downtime
 during a server failure. Load capacity and automatic failover are not established
 by the deployment smoke tests.
+
+## Telegram document archive
+
+`telegram-file-archive` discovers historical attachments and processes a durable
+`crm_telegram_file_archive` queue. New file references are queued in the same SQL
+transaction as their CRM record. Downloads, antivirus checks, S3 writes and byte
+comparison run outside business transactions. Expiring leases and fencing allow
+multiple archive workers. Failed transfers remain pending with capped backoff.
+The superuser system health response includes pending and retry counts.
+Verified archived documents are read from UFS through their existing Telegram
+identifier, preserving business references and authorization checks.
+
+## Encrypted off-site backup
+
+`offsite-backup.sh` requires a separately provisioned `secrets/rclone.conf` with
+mode 600. Configure an S3 source and a `primary` alias pointing at the main bucket,
+a second provider's S3 remote, and a `backup` crypt remote pointing to a private
+prefix in the second bucket. Enable standard filename encryption and directory
+name encryption. Generate independent random crypt passwords. Keep the complete
+configuration in a separate offline recovery location. Its loss makes encrypted
+backups unrecoverable.
+
+The script takes database snapshots, copies document objects, preserves replaced
+objects under `previous/<timestamp>`, uploads encrypted database snapshots, then
+verifies those snapshots with `cryptcheck`. Quarantine and preview staging objects
+are excluded. Source deletions do not delete remote copies. Retention on the
+backup provider must be configured separately after choosing recovery requirements.
+
+Before scheduling, run the script manually, restore a database snapshot and a
+sample document from the crypt remote, and compare the restored bytes. For a full
+object verification use `rclone cryptcheck primary: backup:documents --one-way`
+with the same exclusions. Schedule only after the remote credentials, encryption
+recovery configuration and restoration have been verified. This is separate from
+bucket versioning and from the local six-hour snapshot schedule.

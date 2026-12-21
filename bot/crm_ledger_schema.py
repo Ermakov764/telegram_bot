@@ -32,7 +32,7 @@ def install_ledger_guards(engine):
     if engine.dialect.name != "postgresql":
         return
     with engine.begin() as connection:
-        connection.execute(text("SELECT pg_advisory_xact_lock(718420032)"))
+        connection.execute(text("SELECT pg_advisory_xact_lock(718420034)"))
         connection.execute(text(IMMUTABLE_FUNCTION))
         connection.execute(text(BALANCED_FUNCTION))
         for table in ("crm_financial_operations", "crm_financial_postings"):

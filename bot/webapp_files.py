@@ -176,8 +176,18 @@ def attachment_display_filename(
 
 
 async def download_telegram_file(
-    bot: Bot, file_id: str
+    bot: Bot, file_id: str, *, use_archive: bool = True
 ) -> tuple[bytes, str, str]:
+    if use_archive:
+        import asyncio
+        from bot.telegram_file_archive import archived_reference
+        from bot.file_service_client import fetch_original
+
+        archived = await asyncio.to_thread(archived_reference, file_id)
+        if archived:
+            version, scope, name = archived
+            data, mime = await asyncio.to_thread(fetch_original, version, scope)
+            return data, mime, name or "file"
     tg_file = await bot.get_file(file_id)
     if not tg_file or not tg_file.file_path:
         raise ValueError("FILE_NOT_FOUND")

@@ -6,6 +6,28 @@ x-logging: &logging
     max-file: "3"
 
 services:
+  telegram-file-archive:
+    image: telegram-crm:local
+    command: ["python", "-m", "bot.telegram_file_archive_worker"]
+    env_file: .env
+    environment:
+      CRM_DATABASE_URL: postgresql+psycopg://crm:${CRM_POSTGRES_PASSWORD:?set CRM_POSTGRES_PASSWORD}@crm-postgres:5432/crm
+      UFS_BASE_URL: http://file-service:8090
+    networks: [backend, default]
+    extra_hosts:
+      - "api.telegram.org=${TELEGRAM_API_IPV4:?set TELEGRAM_API_IPV4}"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: *logging
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    depends_on:
+      crm-api:
+        condition: service_healthy
+      file-service:
+        condition: service_healthy
   ufs-postgres:
     profiles: !reset []
     restart: unless-stopped
