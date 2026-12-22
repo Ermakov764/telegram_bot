@@ -74,9 +74,9 @@ and compare entity counts. A successful archive listing alone does not establish
 recoverability. PostgreSQL dumps provide a consistent database snapshot. Files
 are archived subsequently, so the two snapshots are not an atomic unit.
 
-Scheduled copies currently reside on the same VPS. Independent off-site storage
-and backup monitoring remain required for recovery after loss of the server.
-The migration operator also keeps a copy outside the VPS on the local workstation.
+Local scheduled copies reside on the same VPS. The encrypted off-site schedule
+below copies completed snapshots to Yandex Object Storage. The operator also
+keeps the encryption recovery configuration on a separate workstation.
 
 ## File storage and capacity
 
@@ -165,3 +165,43 @@ copy in an offline recovery location or password manager. Automatic deletion of
 off-site snapshots is currently disabled. Storage use will grow with retained
 snapshots and document history. Notification delivery for missed backups remains
 separate from this cron configuration.
+
+## Standby recovery server
+
+The recovery server is `168.113.186.159` with Ubuntu 24.04, two CPU cores,
+4 GB RAM and a 60 GB disk. SSH key access is configured for `admin`, with Docker
+membership and passwordless sudo. Its project directory is
+`/home/admin/telegram-crm`. Both servers are in the IXcellerate Moscow facility.
+
+Append `deploy/vps/compose-standby.yml` to `COMPOSE_FILE` on this server. It puts
+Telegram ingress, dialog processing, notifications, document archival and the
+file worker behind the `active` profile. The API binds to loopback. Keep the
+recovery API accessible through SSH until a promotion is planned.
+
+The initial restoration uses snapshot `20261222T213701Z`, downloaded and
+decrypted from Yandex into `/home/admin/crm-restore/20261222T213701Z` and verified
+against its SHA256SUMS. The CRM database contains 26 applications, 11 orders and
+150 ready archive references. The file database contains 152 files and versions.
+The restored databases are a point-in-time copy. Continuous replication and
+automatic promotion require separate configuration.
+
+All 822 document objects were decrypted into `/home/admin/crm-restore/documents`
+and verified against the encrypted remote using `rclone cryptcheck`. Application
+data was extracted into the local Docker volume. The CRM image digest matches
+the digest recorded in the snapshot.
+
+During recovery, the ClamAV CDN rejected database downloads. The existing
+signature databases from the primary were copied into the standby ClamAV volume
+to allow startup. Those signatures are dated December 14, 2026. Resolve update
+access and verify fresh signatures before using the standby for production uploads.
+
+Before promotion, fence the previous primary and take a final snapshot when it
+is reachable. Refresh both databases and application data from the chosen
+snapshot, verify document availability, configure HTTPS and routing, and then
+enable the `active` profile. The production S3 configuration contains credentials
+with write access. Keep recovery tests limited to reads. Starting workers on an
+old snapshot can resend notifications and repeat queued operations.
+
+The standby uses the deployed application images copied from the primary.
+Keep the corresponding source commit and image versions with future recovery
+snapshots so that an unavailable primary does not prevent rebuilding them.

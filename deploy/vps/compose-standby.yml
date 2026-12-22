@@ -1,0 +1,13 @@
+# Append this overlay on a recovery server. Activate writers only after fencing
+# the previous primary and restoring a final snapshot.
+services:
+  telegram-service:
+    profiles: [active]
+  crm-dialog-worker:
+    profiles: [active]
+  notification-worker:
+    profiles: [active]
+  telegram-file-archive:
+    profiles: [active]
+  file-service-worker:
+    profiles: [active]
