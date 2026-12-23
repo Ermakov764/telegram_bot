@@ -310,25 +310,8 @@ async def owner_panel_hint(message: Message) -> None:
 
 @router.message(F.text == "📱 Панель")
 async def mgr_webapp_panel_hint(message: Message) -> None:
-    if not _is_manager(message.from_user.id):  # type: ignore[union-attr]
-        return
-    pub = (settings.webapp_public_url or "").strip().rstrip("/")
-    if pub:
-        await message.answer(
-            "Откройте панель кнопкой под этим сообщением:",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="📱 Открыть панель", web_app=WebAppInfo(url=pub))
-            ]]),
-        )
-        return
-    await message.answer(
-        "<b>Mini App не подключён</b>\n"
-        f"1) API уже на <code>http://{settings.webapp_host}:{settings.webapp_port}</code>\n"
-        "2) Туннель: <code>cloudflared tunnel --url http://127.0.0.1:"
-        f"{settings.webapp_port}</code>\n"
-        "3) В <code>.env</code>: <code>WEBAPP_PUBLIC_URL=https://…</code> (HTTPS, без /)\n"
-        "4) Перезапуск <code>python -m bot</code>",
-    )
+    # Consume old keyboard messages without forwarding them into a work chat.
+    return
 
 
 @router.message(
