@@ -32,7 +32,7 @@ def test_manager_keyboard_has_no_duplicate_panel(monkeypatch):
     monkeypatch.setattr(settings, 'webapp_public_url', 'https://app.example.org')
     labels = [button.text for row in main_menu_kb('manager', admin_panel=True).keyboard for button in row]
     assert '📱 Панель' not in labels
-    assert '🛡 Админ-панель' in labels
+    assert '🛡 Админ-панель' not in labels
 
 
 def test_old_panel_button_does_not_send_launch_message():

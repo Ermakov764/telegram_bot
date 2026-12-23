@@ -46,9 +46,6 @@ def main_menu_kb(role: str, *, can_switch_role: bool = False, customer_unread: i
                 KeyboardButton(text="Написать администратору"),
             ],
         ]
-        pub = (settings.webapp_public_url or "").strip().rstrip("/")
-        if admin_panel and pub:
-            rows.append([KeyboardButton(text="🛡 Админ-панель")])
         rows.append([KeyboardButton(text="Сменить роль")])
     elif role == "superuser":
         rows = []
