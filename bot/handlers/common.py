@@ -264,8 +264,8 @@ async def change_role(message: Message, state: FSMContext) -> None:
     ):
         await purge_draft_flow_messages(message.bot, message.chat.id, state)
     await state.clear()
-    await consume_user_nav(message)
     await message.answer("Выберите роль:", reply_markup=role_choice_kb())
+    await consume_user_nav(message)
 
 
 @router.message(Command("cancel"))

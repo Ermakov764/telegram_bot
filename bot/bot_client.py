@@ -11,7 +11,7 @@ from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import AnswerCallbackQuery
 
 
@@ -32,6 +32,12 @@ class TelegramSession(AiohttpSession):
                 timeout = 10
         try:
             return await super().make_request(bot, method, timeout=timeout)
+        except TelegramNetworkError as error:
+            log.warning(
+                "Telegram network failure method=%s reason=%s",
+                method.__api_method__, error.message.replace(bot.token, "[redacted]")[:300],
+            )
+            raise
         except TelegramBadRequest as error:
             # Durable inbox events can outlive Telegram's callback acknowledgement
             # window. Expiration must not roll back a completed business action.

@@ -70,3 +70,42 @@ def test_role_replay_completes_after_already_applied_edit(monkeypatch):
     asyncio.run(common.pick_role(callback, SimpleNamespace(clear=AsyncMock())))
     message.answer.assert_awaited_once()
     callback.answer.assert_awaited_once()
+
+
+def test_navigation_cleanup_network_failure_is_optional(monkeypatch):
+    from bot import reply_menu
+    from aiogram.exceptions import TelegramNetworkError
+    from aiogram.methods import DeleteMessage
+
+    monkeypatch.setattr(reply_menu, 'store', SimpleNamespace(
+        get_customer_menu_anchor=lambda uid: None,
+        customer_finish_plaque_mid={},
+    ))
+    message = SimpleNamespace(
+        from_user=SimpleNamespace(id=1), message_id=10,
+        delete=AsyncMock(side_effect=TelegramNetworkError(
+            method=DeleteMessage(chat_id=1, message_id=10), message='timeout',
+        )),
+    )
+    asyncio.run(reply_menu.consume_user_nav(message))
+    message.delete.assert_awaited_once_with(request_timeout=1)
+
+
+def test_role_choices_are_sent_before_navigation_cleanup(monkeypatch):
+    from bot.handlers import common
+
+    monkeypatch.setattr('bot.staff_access.is_owner', lambda uid: True)
+    calls = []
+
+    async def answer(*args, **kwargs):
+        calls.append('answer')
+
+    async def cleanup(message):
+        calls.append('cleanup')
+
+    monkeypatch.setattr(common, 'consume_user_nav', cleanup)
+    message = SimpleNamespace(from_user=SimpleNamespace(id=1), bot=None, answer=answer)
+    state = SimpleNamespace(get_data=AsyncMock(return_value={}),
+                            get_state=AsyncMock(return_value=None), clear=AsyncMock())
+    asyncio.run(common.change_role(message, state))
+    assert calls == ['answer', 'cleanup']

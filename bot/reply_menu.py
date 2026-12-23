@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.types import Message
 
 from bot.menu_kb import main_menu_for_user
@@ -284,6 +284,6 @@ async def consume_user_nav(message: Message) -> None:
         if finish and message.message_id == finish:
             return
     try:
-        await message.delete()
-    except TelegramBadRequest:
+        await message.delete(request_timeout=1)
+    except (TelegramBadRequest, TelegramNetworkError):
         pass
