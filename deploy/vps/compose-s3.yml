@@ -38,8 +38,11 @@ services:
     profiles: !reset []
     restart: unless-stopped
     logging: *logging
+    environment:
+      CLAMD_CONF_ConcurrentDatabaseReload: "no"
     volumes:
       - clamav_data:/var/lib/clamav
+      - ./deploy/vps/freshclam.conf:/etc/clamav/freshclam.conf:ro
     healthcheck:
       test: ["CMD-SHELL", "printf 'PING\\n' | nc -w 3 127.0.0.1 3310 | grep -q PONG"]
       start_period: 300s

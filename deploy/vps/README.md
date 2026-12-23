@@ -173,7 +173,7 @@ separately and can continue to consume space.
 `monitor.py` runs every minute on both hosts. Its private `secrets/monitor.json`
 contains Telegram delivery credentials and recipient 648467402. It checks
 container health, HTTP readiness, disk usage, snapshot age and antivirus signature
-age. Three consecutive failing checks trigger an alert, with reminders every six
+age and local HTTPS certificate expiry within fourteen days. Three consecutive failing checks trigger an alert, with reminders every six
 hours and a recovery notification. The standby also checks the public primary
 URL. Delivery depends on Telegram API connectivity from the monitoring host.
 
@@ -186,8 +186,9 @@ membership and passwordless sudo. Its project directory is
 
 Append `deploy/vps/compose-standby.yml` to `COMPOSE_FILE` on this server. It puts
 Telegram ingress, dialog processing, notifications, document archival and the
-file worker behind the `active` profile. The API binds to loopback. Keep the
-recovery API accessible through SSH until a promotion is planned.
+file worker behind the `active` profile. The API binds to loopback. Standby Nginx serves only GET `/ready` publicly and
+returns 503 for other requests. The production Nginx configuration is saved at
+`/etc/nginx/telegram-crm.pre-test.conf` for manual promotion.
 
 The initial restoration uses snapshot `20261222T213701Z`, downloaded and
 decrypted from Yandex into `/home/admin/crm-restore/20261222T213701Z` and verified
@@ -204,19 +205,24 @@ inactive standby data and verifies readiness. Existing background writers and a
 the previous databases and environment. A host failure during database replacement
 requires inspection of the `_previous` databases before restarting refresh.
 Completed snapshots are produced every six hours, which defines the recovery
-point window. Old restore directories and application volumes require capacity
-review. Automatic primary fencing, DNS switching and standby HTTPS remain pending
-provider API configuration and a controlled switching test.
+point window. The owner selected manual switching on December 23, 2026.
+Changes after the last completed snapshot can be lost during emergency recovery.
+Old restore directories and application volumes require capacity review.
+HTTPS and provider power/DNS operations passed the controlled test below.
 
 All 822 document objects were decrypted into `/home/admin/crm-restore/documents`
 and verified against the encrypted remote using `rclone cryptcheck`. Application
 data was extracted into the local Docker volume. The CRM image digest matches
 the digest recorded in the snapshot.
 
-During recovery, the ClamAV CDN rejected database downloads. The existing
-signature databases from the primary were copied into the standby ClamAV volume
-to allow startup. Those signatures are dated December 14, 2026. Resolve update
-access and verify fresh signatures before using the standby for production uploads.
+The official ClamAV CDN returned HTTP 403 from these hosts. `freshclam.conf`
+uses the community mirror `https://clamav-mirror.ru` over HTTPS. FreshClam
+verifies the signed CVD files and load-tests downloaded databases. A staged
+update to daily version 28219, built December 22, 2026, passed both its database
+test and `sigtool --info` signature verification. Monitoring alerts when the
+daily database becomes older than three days. Concurrent database reloading is
+disabled to reduce peak RAM use on the 4 GB standby. Scans wait during reload.
+The mirror is independently operated. Its availability is an external dependency.
 
 Before promotion, fence the previous primary and take a final snapshot when it
 is reachable. Refresh both databases and application data from the chosen
@@ -228,3 +234,86 @@ old snapshot can resend notifications and repeat queued operations.
 The standby uses the deployed application images copied from the primary.
 Keep the corresponding source commit and image versions with future recovery
 snapshots so that an unavailable primary does not prevent rebuilding them.
+
+
+## Controlled switching test, December 23, 2026
+
+All times below are Moscow time. Application writers were stopped before the
+verified snapshot `20261223T000850Z` was created at 03:08:50. Both databases and
+application data were restored to standby and passed readiness checks.
+
+- 03:09:46 — FirstVDS accepted the primary stop request.
+- 03:10:07 — FirstVDS reported the server shut down, with start enabled and stop disabled.
+- 03:10:24 — Selectel A record changed to `168.113.186.159`, TTL 60.
+- An external request through public DNS returned HTTP 200 from the standby IP.
+- 03:11:55 — FirstVDS accepted the primary start request.
+- 03:12:51 — Primary HTTPS passed and DNS returned to `168.113.184.139`.
+- All eleven primary services resumed. The temporary recovery timer was removed.
+
+The test covered provider fencing, snapshot restoration, TLS, DNS routing and
+return to the primary. Standby writers remained stopped and its public routes
+were limited to readiness. Production writes on a promoted standby and reverse
+data migration were outside this test. Automatic failover is disabled.
+
+## Manual recovery procedure
+
+Run commands on the standby from `/home/admin/telegram-crm`. Provider credentials
+are stored in `secrets/failover-access.json`, readable only by the owner.
+`provider-access.py status` displays DNS and provider state without credentials.
+
+1. Inspect alerts, public readiness and `provider-access.py status`. Confirm the
+   recovery decision and the timestamp in `~/crm-restore/restored-snapshot`.
+   When the primary is reachable, stop all application writers and API, then run
+   `bash deploy/vps/offsite-backup.sh` there to capture a final consistent copy.
+2. Run `python3 deploy/vps/provider-access.py stop-primary`. Poll `status` until
+   FirstVDS reports `show_start=on` and `show_stop=off`. Resolve an uncertain
+   provider state before activating standby writers.
+3. Run `python3 deploy/vps/sync-standby.py` for a fresh verified copy. The script
+   rejects copies older than seven hours. Recovery from an older snapshot needs
+   explicit operator selection and review of the lost-change window.
+4. Hold `~/crm-restore/.standby.lock` using `flock`, create
+   `~/crm-restore/promoted`, and recheck the selected snapshot. The marker blocks
+   scheduled restoration. Keep it present throughout production operation.
+5. Restore the production Nginx configuration from
+   `/etc/nginx/telegram-crm.pre-test.conf`, run `sudo nginx -t`, and reload Nginx.
+   Check certificate validity and document reads. Start workers with
+   `docker compose --profile active up -d --no-build`. Verify every container,
+   API readiness and Telegram connectivity.
+6. Run `python3 deploy/vps/provider-access.py dns-standby`, then verify public
+   HTTPS, sign-in and a complete application workflow. Resolvers with cached
+   records can continue using the previous address until their cache expires.
+7. On the active standby, enable the six-hour local/off-site backup cron jobs
+   from the primary and update monitoring to include every active worker and
+   `~/crm-backups/offsite-last-success`. Verify a new off-site backup immediately.
+8. Returning service to the original primary requires stopping standby writers,
+   a new verified snapshot, restoration to the original primary and checks
+   before switching DNS back. Keep the old primary off until this is arranged.
+
+The standby certificate was copied from the primary during setup. Certificate
+renewal and transfer to an inactive standby require operator maintenance. Verify
+its expiry before recovery and renew/copy it before expiry.
+
+
+## Read-only load check
+
+The standby was tested through loopback against `/ready` and `/api/webapp-config`.
+Across 860 requests there were zero HTTP failures. At concurrency 1, 10, 25 and
+50, p95 latency was approximately 75 ms, 940 ms, 2.34 s and 4.59 s. Throughput
+remained around 22 requests per second. These measurements cover readiness and
+configuration reads. Authenticated order creation, file uploads and Telegram
+traffic require a separate representative workload before a capacity claim.
+
+
+## Verification after deployment
+
+The full `tests` suite passed with both PostgreSQL test URLs pointing to a
+separate disposable PostgreSQL 16 container through an SSH tunnel. The container
+and tunnel were removed afterward. Certificate-expiry monitoring also passed its
+regression test. The test runner emitted one existing Starlette/httpx deprecation
+warning.
+
+Both scanners accepted a clean in-memory payload and detected the standard EICAR
+test payload through the file-service Docker network. Both hosts subsequently
+reported zero monitoring errors. Snapshot `20261223T002155Z` was encrypted,
+uploaded, verified and restored to standby after the configuration update.
+The current standby certificate expires on March 21, 2027 at 01:41 Moscow time.

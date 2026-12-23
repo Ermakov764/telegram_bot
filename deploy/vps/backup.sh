@@ -23,7 +23,10 @@ trap 'rm -rf -- "$temporary"' EXIT
 
 "${compose[@]}" exec -T crm-postgres pg_dump -U crm -d crm -Fc > "$temporary/crm.dump"
 "${compose[@]}" exec -T crm-postgres pg_restore --list < "$temporary/crm.dump" > /dev/null
-"${compose[@]}" exec -T crm-api tar -C /app/data -czf - . > "$temporary/app-data.tar.gz"
+api_container=$("${compose[@]}" ps -aq crm-api)
+[[ -n "$api_container" ]] || { echo 'CRM API container is missing' >&2; exit 1; }
+# Docker can export the mounted data of a stopped API during a quiesced backup.
+docker cp "$api_container:/app/data/." - | gzip > "$temporary/app-data.tar.gz"
 tar -tzf "$temporary/app-data.tar.gz" > /dev/null
 cp .env "$temporary/environment.env"
 cp docker-compose.yml "$temporary/docker-compose.yml"
@@ -32,6 +35,9 @@ if [[ -f secrets/ufs.env ]]; then
   "${compose[@]}" exec -T ufs-postgres pg_dump -U ufs -d ufs -Fc > "$temporary/ufs.dump"
   "${compose[@]}" exec -T ufs-postgres pg_restore --list < "$temporary/ufs.dump" > /dev/null
   cp deploy/vps/compose-s3.yml "$temporary/compose-s3.yml"
+  if [[ -f deploy/vps/freshclam.conf ]]; then
+    cp deploy/vps/freshclam.conf "$temporary/freshclam.conf"
+  fi
   cp secrets/ufs.env "$temporary/ufs.env"
 fi
 docker image inspect telegram-crm:local --format '{{.Id}}' > "$temporary/image-id.txt"

@@ -40,6 +40,17 @@ def collect(config):
                     errors.append(f"Проверка готовности не пройдена: {url}")
         except Exception:
             errors.append(f"Недоступен адрес {url}")
+    for endpoint in config.get("tls_endpoints", []):
+        try:
+            with socket.create_connection((endpoint["host"], 443), timeout=10) as raw:
+                with ssl.create_default_context().wrap_socket(
+                    raw, server_hostname=endpoint["server_name"],
+                ) as connection:
+                    expiry = ssl.cert_time_to_seconds(connection.getpeercert()["notAfter"])
+            if expiry - time.time() < 14 * 86400:
+                errors.append(f'Сертификат {endpoint["server_name"]} истекает менее чем через 14 дней')
+        except (OSError, ValueError, KeyError):
+            errors.append(f'Не удалось проверить сертификат {endpoint["server_name"]}')
     disk = shutil.disk_usage("/")
     if disk.used / disk.total >= 0.85:
         errors.append(f"Диск заполнен на {disk.used / disk.total:.0%}")
