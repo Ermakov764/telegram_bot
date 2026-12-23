@@ -8,7 +8,7 @@ from bot.config import settings
 from bot.menu_kb import update_panel_menu
 
 
-@pytest.mark.parametrize(('role', 'path'), [('manager', ''), ('administrator', '/admin'), ('superuser', '/owner')])
+@pytest.mark.parametrize(('role', 'path'), [('manager', ''), ('administrator', '/admin'), ('superuser', '/owner'), ('executor', '/executor/payments')])
 def test_panel_menu_opens_role_destination(monkeypatch, role, path):
     monkeypatch.setattr(settings, 'webapp_public_url', 'https://app.example.org/')
     bot = SimpleNamespace(set_chat_menu_button=AsyncMock())
@@ -16,11 +16,11 @@ def test_panel_menu_opens_role_destination(monkeypatch, role, path):
     args = bot.set_chat_menu_button.call_args.kwargs
     assert args['chat_id'] == 123
     assert isinstance(args['menu_button'], MenuButtonWebApp)
-    assert args['menu_button'].text == {'manager': 'Панель', 'administrator': 'Админ-панель', 'superuser': 'Кабинет владельца'}[role]
+    assert args['menu_button'].text == {'manager': 'Панель', 'administrator': 'Админ-панель', 'superuser': 'Кабинет владельца', 'executor': 'Мои выплаты'}[role]
     assert args['menu_button'].web_app.url == 'https://app.example.org' + path
 
 
-@pytest.mark.parametrize('role', ['customer', 'executor'])
+@pytest.mark.parametrize('role', ['customer'])
 def test_other_roles_reset_previous_panel(monkeypatch, role):
     monkeypatch.setattr(settings, 'webapp_public_url', 'https://app.example.org')
     bot = SimpleNamespace(set_chat_menu_button=AsyncMock())
@@ -76,3 +76,20 @@ def test_admin_work_buttons_return_summary(monkeypatch, label):
     message.answer.assert_awaited_once()
     assert label in message.answer.call_args.args[0]
     assert '<Manager>' not in message.answer.call_args.args[0]
+
+
+def test_executor_keyboard_has_no_duplicate_payments():
+    from bot.keyboards import main_menu_kb
+    labels = [button.text for row in main_menu_kb('executor').keyboard for button in row]
+    assert 'Мои выплаты' not in labels
+    assert 'Написать менеджеру' in labels
+
+
+def test_old_payments_button_updates_menu_without_message(monkeypatch):
+    from bot.handlers.executor import my_payments
+    update = AsyncMock()
+    monkeypatch.setattr('bot.menu_kb.update_panel_menu', update)
+    message = SimpleNamespace(bot=object(), from_user=SimpleNamespace(id=123), answer=AsyncMock())
+    asyncio.run(my_payments(message, AsyncMock()))
+    update.assert_awaited_once_with(message.bot, 123, 'executor')
+    message.answer.assert_not_awaited()

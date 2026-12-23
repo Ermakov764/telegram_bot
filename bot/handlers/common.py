@@ -197,6 +197,8 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
             "\n\nРабочая панель: кнопка <b>Панель</b> рядом со строкой сообщения. "
             "Список заявок, переписка с клиентом, цена."
         )
+    if role == "executor" and (settings.webapp_public_url or "").strip():
+        extra = "\n\nКнопка <b>Мои выплаты</b> рядом со строкой сообщения открывает начисления, переводы и чеки."
     msg = callback.message
     sent = await msg.answer(  # type: ignore[union-attr]
         "Главное меню." + extra,

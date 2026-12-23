@@ -14,10 +14,10 @@ async def update_panel_menu(bot, user_id: int, role: str) -> None:
     if bot is None:
         return
     public_url = (settings.webapp_public_url or "").strip().rstrip("/")
-    paths = {"manager": "", "administrator": "/admin", "superuser": "/owner"}
+    paths = {"manager": "", "administrator": "/admin", "superuser": "/owner", "executor": "/executor/payments"}
     button = MenuButtonCommands()
     if public_url and role in paths:
-        labels = {"manager": "Панель", "administrator": "Админ-панель", "superuser": "Кабинет владельца"}
+        labels = {"manager": "Панель", "administrator": "Админ-панель", "superuser": "Кабинет владельца", "executor": "Мои выплаты"}
         button = MenuButtonWebApp(text=labels[role], web_app=WebAppInfo(url=public_url + paths[role]))
     await bot.set_chat_menu_button(chat_id=user_id, menu_button=button)
 

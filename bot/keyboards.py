@@ -31,7 +31,7 @@ def main_menu_kb(role: str, *, can_switch_role: bool = False, customer_unread: i
     elif role == "executor":
         rows = [
             [KeyboardButton(text=f"🔴 Предложения ({executor_offers})" if executor_offers else "Предложения"), KeyboardButton(text=f"🔴 Мои заказы ({executor_unread})" if executor_unread else "Мои заказы")],
-            [KeyboardButton(text="Мои выплаты"), KeyboardButton(text="Написать менеджеру")],
+            [KeyboardButton(text="Написать менеджеру")],
             [KeyboardButton(text="▶️ Снять паузу" if executor_paused else "⏸ Пауза предложений")],
             [KeyboardButton(text="Сменить роль")],
         ]

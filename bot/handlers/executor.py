@@ -191,15 +191,8 @@ async def offer_callback(callback: CallbackQuery) -> None:
 
 @router.message(F.text == "Мои выплаты", F.func(lambda m: _executor_id(m) is not None))
 async def my_payments(message: Message, state: FSMContext) -> None:
-    from bot.executor_payment_navigation import payments_keyboard
-    await state.clear()
-    from bot.executor_notify import active_executor_sessions
-    active_executor_sessions.discard(message.from_user.id)
-    keyboard = payments_keyboard()
-    if keyboard is None:
-        await message.answer("Экран выплат временно недоступен. Статус можно посмотреть в карточке заказа.")
-        return
-    await message.answer("Мои выплаты\nНачисления, переводы и чеки по всем вашим заказам.", reply_markup=keyboard)
+    from bot.menu_kb import update_panel_menu
+    await update_panel_menu(message.bot, message.from_user.id, "executor")
 
 
 @router.message(
