@@ -161,10 +161,21 @@ passed cryptcheck; three originals were restored and compared byte-for-byte.
 
 Encryption recovery configuration is stored with mode 600 on the operator's
 workstation at `~/.local/state/telegram-crm/recovery/rclone.conf`. Keep a further
-copy in an offline recovery location or password manager. Automatic deletion of
-off-site snapshots is currently disabled. Storage use will grow with retained
-snapshots and document history. Notification delivery for missed backups remains
-separate from this cron configuration.
+copy in an offline recovery location or password manager.
+
+After a successful off-site run, `backup-retention.py --apply` retains every
+database snapshot for seven days, one per day through thirty days and one per
+calendar month for six calendar months. The newest verified snapshot is retained.
+Pruning requires a fresh success marker and a manifest present at the destination.
+Document history and provider-side noncurrent object versions are retained
+separately and can continue to consume space.
+
+`monitor.py` runs every minute on both hosts. Its private `secrets/monitor.json`
+contains Telegram delivery credentials and recipient 648467402. It checks
+container health, HTTP readiness, disk usage, snapshot age and antivirus signature
+age. Three consecutive failing checks trigger an alert, with reminders every six
+hours and a recovery notification. The standby also checks the public primary
+URL. Delivery depends on Telegram API connectivity from the monitoring host.
 
 ## Standby recovery server
 
@@ -184,6 +195,18 @@ against its SHA256SUMS. The CRM database contains 26 applications, 11 orders and
 150 ready archive references. The file database contains 152 files and versions.
 The restored databases are a point-in-time copy. Continuous replication and
 automatic promotion require separate configuration.
+
+`sync-standby.py` checks the encrypted `latest-verified` marker every ten minutes.
+It checks snapshot hashes and the CRM image digest, restores both databases into
+staging databases and application data into a new volume, then replaces the
+inactive standby data and verifies readiness. Existing background writers and a
+`~/crm-restore/promoted` marker prevent refresh. Handled promotion failures restore
+the previous databases and environment. A host failure during database replacement
+requires inspection of the `_previous` databases before restarting refresh.
+Completed snapshots are produced every six hours, which defines the recovery
+point window. Old restore directories and application volumes require capacity
+review. Automatic primary fencing, DNS switching and standby HTTPS remain pending
+provider API configuration and a controlled switching test.
 
 All 822 document objects were decrypted into `/home/admin/crm-restore/documents`
 and verified against the encrypted remote using `rclone cryptcheck`. Application

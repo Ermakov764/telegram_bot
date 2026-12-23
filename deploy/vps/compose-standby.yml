@@ -11,3 +11,7 @@ services:
     profiles: [active]
   file-service-worker:
     profiles: [active]
+
+volumes:
+  app_data:
+    name: ${STANDBY_APP_DATA_VOLUME:-telegram-crm_app_data}

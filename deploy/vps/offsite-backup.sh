@@ -23,7 +23,7 @@ print(paths[-1])
 PY
 )
 (cd "$backup_root/$latest" && sha256sum --quiet -c SHA256SUMS)
-run=(docker run --rm --user "$(id -u):$(id -g)"
+run=(docker run --rm -i --user "$(id -u):$(id -g)"
   -v "$config:/config/rclone/rclone.conf:ro"
   -v "$backup_root:/backups:ro"
   "$image" --config /config/rclone/rclone.conf
@@ -36,6 +36,8 @@ run=(docker run --rm --user "$(id -u):$(id -g)"
   --backup-dir "backup:previous/$latest"
 "${run[@]}" copy "/backups/$latest" "backup:database/$latest" --immutable
 "${run[@]}" cryptcheck "/backups/$latest" "backup:database/$latest" --one-way
+printf '%s\n' "$latest" | "${run[@]}" rcat backup:latest-verified
 printf '%s\n' "$latest" > "$backup_root/.offsite-last-success.tmp"
 mv "$backup_root/.offsite-last-success.tmp" "$backup_root/offsite-last-success"
 echo "Encrypted off-site backup verified: $latest"
+python3 "$project_dir/deploy/vps/backup-retention.py" --apply
