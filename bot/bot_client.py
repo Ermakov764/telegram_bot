@@ -5,15 +5,52 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TypeVar
+import logging
 
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import AnswerCallbackQuery
+
+
+log = logging.getLogger(__name__)
+
+
+class TelegramSession(AiohttpSession):
+    """Bound interactive requests without shortening polling or file transfers."""
+
+    async def make_request(self, bot, method, timeout=None):
+        if timeout is None:
+            if isinstance(method, AnswerCallbackQuery):
+                timeout = 3
+            elif method.__api_method__ in {
+                "getMe", "sendMessage", "editMessageText", "editMessageReplyMarkup",
+                "deleteMessage", "deleteMessages", "sendChatAction",
+            }:
+                timeout = 10
+        try:
+            return await super().make_request(bot, method, timeout=timeout)
+        except TelegramBadRequest as error:
+            # Durable inbox events can outlive Telegram's callback acknowledgement
+            # window. Expiration must not roll back a completed business action.
+            if isinstance(method, AnswerCallbackQuery) and (
+                "query is too old" in error.message.lower()
+                or "query id is invalid" in error.message.lower()
+            ):
+                return True
+            log.warning(
+                "Telegram rejected method=%s reason=%s",
+                method.__api_method__, error.message.replace(bot.token, "[redacted]")[:300],
+            )
+            raise
 
 
 def make_bot(token: str) -> Bot:
     return Bot(
         token=token,
+        session=TelegramSession(),
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
 

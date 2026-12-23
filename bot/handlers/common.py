@@ -2,6 +2,7 @@ from html import escape
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -172,7 +173,14 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
         store.clear_customer_active_dialog(uid)
     store.clear_customer_apps_list_mid(uid)
     store.clear_customer_pick_app_mid(uid)
-    await callback.message.edit_text(f"Роль: {ROLE_NAMES.get(role, role)}.")  # type: ignore[union-attr]
+    await callback.answer()
+    try:
+        await callback.message.edit_text(f"Роль: {ROLE_NAMES.get(role, role)}.")  # type: ignore[union-attr]
+    except TelegramBadRequest as error:
+        # A network timeout can happen after Telegram has applied the edit.
+        # Replaying this durable event must still finish the CRM transaction.
+        if "message is not modified" not in error.message.lower():
+            raise
     extra = ""
     if role == "customer":
         n = store.customer_unread_total(callback.from_user.id)
@@ -194,7 +202,6 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
         remember_menu_anchor(callback.from_user.id, sent.message_id)
         from bot.customer_feed import refresh_customer_feed
         await refresh_customer_feed(callback.bot, store, callback.from_user.id)
-    await callback.answer()
     if role == "executor" and callback.bot:
         from bot.executor_offers import sync_executor_offers
         from bot.executor_notify import notify_executor_messages
