@@ -188,8 +188,10 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
         n = store.customer_unread_total(callback.from_user.id)
         if n:
             extra = f"\n\n🔴 Непрочитанных от менеджера: <b>{n}</b> — откройте «Мои заявки»."
-    if role in {"administrator", "superuser"} and (settings.webapp_public_url or "").strip():
-        extra = "\n\nПанель открывается кнопкой <b>Панель</b> рядом со строкой сообщения."
+    if role == "administrator" and (settings.webapp_public_url or "").strip():
+        extra = "\n\nКнопка <b>Админ-панель</b> рядом со строкой сообщения открывает рабочую панель."
+    elif role == "superuser" and (settings.webapp_public_url or "").strip():
+        extra = "\n\nКнопка <b>Кабинет владельца</b> рядом со строкой сообщения открывает кабинет."
     elif role == "manager" and (settings.webapp_public_url or "").strip():
         extra = (
             "\n\nРабочая панель: кнопка <b>Панель</b> рядом со строкой сообщения. "

@@ -11,6 +11,7 @@
   const root = $("adRoot");
   const dlg = $("adDialog");
   const toastEl = $("adToast");
+  $("adFilePreviewClose")?.addEventListener("click", () => $("adFilePreview")?.close());
   const mainNav = [
     ["overview", "Обзор", "overview"],
     ["team", "Команда", "users"],

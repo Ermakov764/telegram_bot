@@ -54,10 +54,11 @@ def main_menu_kb(role: str, *, can_switch_role: bool = False, customer_unread: i
             rows.append([KeyboardButton(text="🛡 Админ-панель")])
         rows.append([KeyboardButton(text="Сменить роль")])
     elif role == "administrator":
-        rows = []
-        if (settings.webapp_public_url or "").strip():
-            rows.append([KeyboardButton(text="🛡 Админ-панель")])
-        rows.append([KeyboardButton(text="Сменить роль")])
+        rows = [
+            [KeyboardButton(text="Сводка"), KeyboardButton(text="Команда")],
+            [KeyboardButton(text="Требует внимания"), KeyboardButton(text="Непрочитанные")],
+            [KeyboardButton(text="Сменить роль")],
+        ]
     else:
         rows = [[KeyboardButton(text="Сменить роль")]]
     if not can_switch_role:

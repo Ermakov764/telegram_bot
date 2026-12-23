@@ -54,7 +54,7 @@
     return error;
   }
 
-  function createClient(prefix, { sendFalsyBody = true } = {}) {
+  function createClient(prefix, { sendFalsyBody = true, timeoutMs = 0 } = {}) {
     const productionMode =
       document.querySelector('meta[name="webapp-production"]')?.content === "1";
     const devAdminId = productionMode
@@ -74,7 +74,7 @@
           init.body = JSON.stringify(options.body);
         }
       }
-      const response = await fetchResponse(url, init);
+      const response = await fetchResponse(url, init, { timeoutMs, timeoutMessage: "Сервер не ответил вовремя. Повторите открытие панели." });
       if (response.ok && options.blob) return response.blob();
       const text = await response.text();
       let payload = null;

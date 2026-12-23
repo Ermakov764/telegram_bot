@@ -274,6 +274,8 @@ async def mgr_admin_panel_hint(message: Message) -> None:
     uid = message.from_user.id  # type: ignore[union-attr]
     if not is_administration(uid):
         return
+    if store.get_role(uid) == "administrator":
+        return
     pub = (settings.webapp_public_url or "").strip().rstrip("/")
     if pub:
         await message.answer(
