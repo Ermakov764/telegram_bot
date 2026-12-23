@@ -27,7 +27,7 @@ class TelegramSession(AiohttpSession):
                 timeout = 3
             elif method.__api_method__ in {
                 "getMe", "sendMessage", "editMessageText", "editMessageReplyMarkup",
-                "deleteMessage", "deleteMessages", "sendChatAction",
+                "deleteMessage", "deleteMessages", "sendChatAction", "setChatMenuButton",
             }:
                 timeout = 10
         try:

@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from bot.config import settings
 from bot.keyboards import role_choice_kb
-from bot.menu_kb import main_menu_for_user
+from bot.menu_kb import main_menu_for_user, update_panel_menu
 from bot.draft_flow_track import purge_draft_flow_messages
 from bot.reply_menu import (
     consume_user_nav,
@@ -77,6 +77,7 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
             await message.answer(error)
             return
     if role:
+        await update_panel_menu(message.bot, uid, role)
         extra = ""
         if role == "customer":
             uid = message.from_user.id  # type: ignore[union-attr]
@@ -174,6 +175,7 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
     store.clear_customer_apps_list_mid(uid)
     store.clear_customer_pick_app_mid(uid)
     await callback.answer()
+    await update_panel_menu(callback.bot, uid, role)
     try:
         await callback.message.edit_text(f"Роль: {ROLE_NAMES.get(role, role)}.")  # type: ignore[union-attr]
     except TelegramBadRequest as error:
@@ -187,10 +189,10 @@ async def pick_role(callback: CallbackQuery, state: FSMContext) -> None:
         if n:
             extra = f"\n\n🔴 Непрочитанных от менеджера: <b>{n}</b> — откройте «Мои заявки»."
     if role in {"administrator", "superuser"} and (settings.webapp_public_url or "").strip():
-        extra = "\n\nАдминистративная панель: кнопка <b>🛡 Админ-панель</b>."
+        extra = "\n\nПанель открывается кнопкой <b>Панель</b> рядом со строкой сообщения."
     elif role == "manager" and (settings.webapp_public_url or "").strip():
         extra = (
-            "\n\nРабочая панель: кнопка <b>📱 Панель</b> (Mini App). "
+            "\n\nРабочая панель: кнопка <b>Панель</b> рядом со строкой сообщения. "
             "Список заявок, переписка с клиентом, цена."
         )
     msg = callback.message

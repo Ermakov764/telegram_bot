@@ -6,6 +6,21 @@ from bot.keyboards import main_menu_kb
 from bot.storage import store
 
 
+async def update_panel_menu(bot, user_id: int, role: str) -> None:
+    """Use Telegram's authenticated, single-click menu-button launch mode."""
+    from aiogram.types import MenuButtonCommands, MenuButtonWebApp, WebAppInfo
+    from bot.config import settings
+
+    if bot is None:
+        return
+    public_url = (settings.webapp_public_url or "").strip().rstrip("/")
+    paths = {"manager": "", "administrator": "/admin", "superuser": "/owner"}
+    button = MenuButtonCommands()
+    if public_url and role in paths:
+        button = MenuButtonWebApp(text="Панель", web_app=WebAppInfo(url=public_url + paths[role]))
+    await bot.set_chat_menu_button(chat_id=user_id, menu_button=button)
+
+
 def main_menu_for_user(user_id: int):
     from bot.staff_access import is_owner
 
