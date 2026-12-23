@@ -6,6 +6,7 @@ import fcntl
 import http.client
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -93,7 +94,13 @@ def update_state(previous, errors, now):
     state = dict(previous)
     state["failures"] = previous.get("failures", 0) + 1 if errors else 0
     alert = errors and state["failures"] >= 3
-    changed = errors != previous.get("reported_errors", [])
+    # Compare conditions independently of changing measurements in their text.
+    def conditions(messages):
+        return sorted(re.sub(r"\d+(?:\.\d+)?", "#", message)
+                      if message.startswith(("Последняя резервная копия старше ", "Диск заполнен на "))
+                      else message for message in messages)
+
+    changed = conditions(errors) != conditions(previous.get("reported_errors", []))
     reminder = now - previous.get("reported_at", 0) >= 21600
     recovery = not errors and bool(previous.get("reported_errors"))
     return state, bool((alert and (changed or reminder)) or recovery)
