@@ -131,9 +131,12 @@ name encryption. Generate independent random crypt passwords. Keep the complete
 configuration in a separate offline recovery location. Its loss makes encrypted
 backups unrecoverable.
 
-The script takes database snapshots, copies document objects, preserves replaced
+The script takes database snapshots, archives the exact running CRM, file-service and
+Telegram transport images by digest, copies document objects, preserves replaced
 objects under `previous/<timestamp>`, uploads encrypted database snapshots, then
-verifies those snapshots with `cryptcheck`. Quarantine and preview staging objects
+verifies images, documents and snapshots with `cryptcheck`. The verified marker is
+published last. Image archives are stored once per digest in the encrypted `images/`
+prefix and their checksums are recorded in each snapshot’s `images.json`. Quarantine and preview staging objects
 are excluded. Source deletions do not delete remote copies. Retention on the
 backup provider must be configured separately after choosing recovery requirements.
 
@@ -149,8 +152,10 @@ bucket versioning and from the local six-hour snapshot schedule.
 
 The private Yandex bucket `s3-storage-laborexchange-reserve` stores the encrypted
 `crm-encrypted` prefix. Versioning is enabled. The admin crontab runs
-`offsite-backup.sh` every six hours at minute 37, alongside the local snapshot
-schedule at minute 17. Logs are in `~/crm-backups/offsite-backup.log`; the latest
+`timeout --kill-after=120s 45m bash deploy/vps/offsite-backup.sh --scheduled`
+every ten minutes. The script creates a snapshot when the latest verified copy is
+six hours old, or retries a failed run. A file lock excludes overlapping runs.
+The separate local snapshot cron is removed to avoid duplicate snapshots. Logs are in `~/crm-backups/offsite-backup.log`; the latest
 successful snapshot identifier is in `~/crm-backups/offsite-last-success`.
 Treat an identifier older than seven hours as a missed backup requiring investigation.
 
@@ -198,16 +203,25 @@ The restored databases are a point-in-time copy. Continuous replication and
 automatic promotion require separate configuration.
 
 `sync-standby.py` checks the encrypted `latest-verified` marker every ten minutes.
-It checks snapshot hashes and the CRM image digest, restores both databases into
+It checks snapshot hashes, downloads missing application images from the encrypted
+backup and checks archive hashes and imported Docker digests before changing services.
+It restores both databases into
 staging databases and application data into a new volume, then replaces the
 inactive standby data and verifies readiness. Existing background writers and a
 `~/crm-restore/promoted` marker prevent refresh. Handled promotion failures restore
-the previous databases and environment. A host failure during database replacement
-requires inspection of the `_previous` databases before restarting refresh.
+the previous databases, image tags and environment. A persistent
+`~/crm-restore/restore-in-progress` journal blocks another refresh after a host failure
+during replacement. Inspect the current and `_previous` databases and restore the
+matching environment and image tags before removing this journal. Failed backups
+and refreshes produce dedicated failure markers monitored on the next checks.
 Completed snapshots are produced every six hours, which defines the recovery
 point window. The owner selected manual switching on December 23, 2026.
 Changes after the last completed snapshot can be lost during emergency recovery.
-Old restore directories and application volumes require capacity review.
+Local restore directories are kept for fourteen days and the two newest recovery
+volumes are retained. Docker also protects any volume still referenced by a container.
+Local image archives are removed when no local snapshot references them. Remote image
+archives are retained to support older snapshots and require capacity review. Changes to file-service
+credentials still require explicitly synchronizing the standby configuration before restore.
 HTTPS and provider power/DNS operations passed the controlled test below.
 
 All 822 document objects were decrypted into `/home/admin/crm-restore/documents`

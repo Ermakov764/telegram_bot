@@ -10,6 +10,24 @@ image='rclone/rclone@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9
 mkdir -p "$backup_root"
 exec 8>"$backup_root/.offsite.lock"
 flock -n 8 || exit 0
+trap 'date -u +%Y%m%dT%H%M%SZ > "$backup_root/offsite-failure"' ERR
+trap 'date -u +%Y%m%dT%H%M%SZ > "$backup_root/offsite-failure"; exit 143' TERM
+if [[ "${1:-}" == "--scheduled" && ! -f "$backup_root/offsite-failure" ]]; then
+  if python3 - "$backup_root/offsite-last-success" <<'PY'
+from datetime import datetime, timezone
+from pathlib import Path
+import sys
+try:
+    stamp = datetime.strptime(Path(sys.argv[1]).read_text().strip(), '%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)
+    age = (datetime.now(timezone.utc) - stamp).total_seconds()
+except (OSError, ValueError):
+    sys.exit(1)
+sys.exit(0 if 0 <= age < 21600 else 1)
+PY
+  then
+    exit 0
+  fi
+fi
 
 CRM_BACKUP_WAIT=1 bash "$project_dir/deploy/vps/backup.sh"
 latest=$(python3 - "$backup_root" <<'PY'
@@ -27,13 +45,27 @@ run=(docker run --rm -i --user "$(id -u):$(id -g)"
   -v "$config:/config/rclone/rclone.conf:ro"
   -v "$backup_root:/backups:ro"
   "$image" --config /config/rclone/rclone.conf
-  --log-level ERROR --stats 0 --transfers 2 --checkers 4)
+  --log-level ERROR --stats 0 --transfers 2 --checkers 4
+  --contimeout 10s --timeout 60s --retries 3 --low-level-retries 5)
+
+# Publish executable artifacts before exposing the snapshot to standby readers.
+python3 - "$backup_root/$latest/images.json" > "$backup_root/.image-files" <<'PY'
+import json,sys
+for record in json.load(open(sys.argv[1])):
+    print(record['archive'])
+PY
+while IFS= read -r archive; do
+  "${run[@]}" copyto "/backups/images/$archive" "backup:images/$archive" --immutable < /dev/null
+done < "$backup_root/.image-files"
+"${run[@]}" cryptcheck /backups/images backup:images --one-way --files-from /backups/.image-files
 
 # primary points to the main bucket through an alias; backup is an encrypted remote.
 # Retain copies of replaced objects and retain objects removed from the source.
 "${run[@]}" copy primary: backup:documents \
   --exclude '/quarantine/**' --exclude '/staging/**' \
   --backup-dir "backup:previous/$latest"
+"${run[@]}" cryptcheck primary: backup:documents --one-way \
+  --exclude '/quarantine/**' --exclude '/staging/**'
 "${run[@]}" copy "/backups/$latest" "backup:database/$latest" --immutable
 "${run[@]}" cryptcheck "/backups/$latest" "backup:database/$latest" --one-way
 printf '%s\n' "$latest" | "${run[@]}" rcat backup:latest-verified
@@ -41,3 +73,4 @@ printf '%s\n' "$latest" > "$backup_root/.offsite-last-success.tmp"
 mv "$backup_root/.offsite-last-success.tmp" "$backup_root/offsite-last-success"
 echo "Encrypted off-site backup verified: $latest"
 python3 "$project_dir/deploy/vps/backup-retention.py" --apply
+rm -f "$backup_root/offsite-failure"

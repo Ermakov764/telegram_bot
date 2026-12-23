@@ -20,6 +20,13 @@ fi
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 temporary=$(mktemp -d "$backup_root/.pending.XXXXXXXX")
 trap 'rm -rf -- "$temporary"' EXIT
+python3 - "$temporary" <<'PY'
+import json,sys
+from pathlib import Path
+sys.path.insert(0, 'deploy/vps')
+from backup_images import running_images
+Path(sys.argv[1], 'running-images.json').write_text(json.dumps(running_images()))
+PY
 
 "${compose[@]}" exec -T crm-postgres pg_dump -U crm -d crm -Fc > "$temporary/crm.dump"
 "${compose[@]}" exec -T crm-postgres pg_restore --list < "$temporary/crm.dump" > /dev/null
@@ -40,7 +47,18 @@ if [[ -f secrets/ufs.env ]]; then
   fi
   cp secrets/ufs.env "$temporary/ufs.env"
 fi
-docker image inspect telegram-crm:local --format '{{.Id}}' > "$temporary/image-id.txt"
+python3 - "$temporary" <<'PY'
+import json,sys
+from pathlib import Path
+sys.path.insert(0, 'deploy/vps')
+from backup_images import running_images
+snapshot = Path(sys.argv[1])
+records = json.loads((snapshot / 'running-images.json').read_text())
+if records != running_images():
+    raise SystemExit('Application changed during backup; retry after deployment')
+(snapshot / 'image-id.txt').write_text(records[0]['id'] + '\n')
+PY
+python3 deploy/vps/backup_images.py "$backup_root" "$temporary"
 (cd "$temporary" && sha256sum -- * > SHA256SUMS)
 mv "$temporary" "$backup_root/$stamp"
 trap - EXIT
@@ -48,3 +66,4 @@ echo "Backup created at $backup_root/$stamp"
 
 # Only completed backups older than fourteen days are eligible for removal.
 find "$backup_root" -mindepth 1 -maxdepth 1 -type d -name '????????T??????Z' -mtime +14 -exec rm -rf -- {} +
+python3 deploy/vps/backup_cleanup.py "$backup_root"

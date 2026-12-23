@@ -56,6 +56,15 @@ def collect(config):
     if disk.used / disk.total >= 0.85:
         errors.append(f"Диск заполнен на {disk.used / disk.total:.0%}")
     marker = Path(config["backup_marker"])
+    for filename, message in {
+        'offsite-failure': 'Ошибка создания внешней резервной копии',
+        'sync-failure': 'Ошибка обновления резервного сервера',
+        'restore-in-progress': 'Восстановление резервного сервера ещё не завершено',
+    }.items():
+        status_file = marker.parent / filename
+        if status_file.exists() and (filename != 'restore-in-progress'
+                                     or time.time() - status_file.stat().st_mtime > 900):
+            errors.append(message)
     try:
         stamp = datetime.strptime(marker.read_text().strip(), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
         age = (datetime.now(timezone.utc) - stamp).total_seconds()
