@@ -9,7 +9,7 @@ async function check(folder, apiName, source) {
     window: {},
     location: {hash: source === 'hash' ? '#tgWebAppData=signed%3Dlaunch' : '', origin: 'https://app.test', href: 'https://app.test/admin'},
     document: {querySelector: () => null, addEventListener: (name, fn) => {listeners[name] = fn;}},
-    URL, URLSearchParams, FormData, Blob, setTimeout,
+    URL, URLSearchParams, FormData, Blob, AbortController, setTimeout, clearTimeout,
     fetch: async (url, options) => {
       requests.push(options);
       return {ok: true, text: async () => '{}'};

@@ -3,7 +3,7 @@ const vm = require('vm');
 const assert = require('assert');
 const code = fs.readFileSync('webapp/admin/api.js', 'utf8');
 const response = new Response(new Uint8Array([37,80,68,70]), {headers:{'Content-Type':'application/pdf'}});
-const context = {window:{},document:{querySelector:()=>null},fetch:async()=>response,Response,FormData,Blob};
+const context = {window:{},document:{querySelector:()=>null},fetch:async()=>response,Response,FormData,Blob,AbortController,setTimeout,clearTimeout};
 vm.createContext(context);
 vm.runInContext(fs.readFileSync('webapp/shared/api-client.js', 'utf8'), context);
 vm.runInContext(code,context);

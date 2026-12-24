@@ -25,32 +25,34 @@ async def admin_analytics(user):
         "maxObjects": max_objects,
         "maxTasks": max_tasks,
         "transferCount": transfer_count,
-        "openIssues": len(_all_issues()),
+        "openIssues": sum(issue.get("state") not in {"Решено", "Закрыто"} for issue in _all_issues()),
     }
 
 
 async def admin_health(user):
-    items = [
-        {"name": "CRM Backend", "status": "ok", "detail": "API отвечает"},
-        {
-            "name": "PostgreSQL",
-            "status": "optional",
-            "detail": "CRM_DATABASE_URL" if settings.crm_database_url else "не настроен",
-        },
-        {
-            "name": "UFS",
-            "status": "disabled" if not settings.ufs_enabled else "unknown",
-            "detail": "",
-        },
-    ]
+    from bot.owner_backup_control import status as infrastructure_status
+
+    infrastructure = infrastructure_status()
+    items = [{"name": "CRM Backend", "status": "ok", "detail": "API отвечает"}]
+    status_labels = {"healthy": "ok", "unavailable": "error", "degraded": "error", "unknown": "unknown"}
+    for item in infrastructure.get("items", []):
+        items.append({
+            "name": item["name"],
+            "status": "unknown" if infrastructure.get("stale") else status_labels.get(item["status"], "unknown"),
+            "detail": "Отчёт мониторинга устарел" if infrastructure.get("stale") else item.get("detail", ""),
+        })
+    if not infrastructure.get("items"):
+        items.append({"name": "Мониторинг серверов", "status": "unknown", "detail": "Отчёт мониторинга ещё не получен"})
+    files = {"name": "UFS", "status": "disabled", "detail": "Файловый сервис отключён"}
     if settings.ufs_enabled:
         try:
             from bot.ufs_admin_api import _ufs_get
 
             payload = await asyncio.to_thread(_ufs_get, "/admin/health")
-            items[2] = {"name": "UFS", "status": "ok", "detail": str(payload)[:200]}
-        except Exception as exc:
-            items[2] = {"name": "UFS", "status": "error", "detail": str(exc)[:200]}
+            files = {"name": "UFS", "status": "ok", "detail": str(payload)[:200]}
+        except Exception:
+            files = {"name": "UFS", "status": "error", "detail": "Файловый сервис недоступен"}
+    items.append(files)
     return {"items": items}
 
 

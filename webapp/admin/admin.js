@@ -369,7 +369,7 @@
         const s = data.managers.find((x) => x.id === m.id) || m;
         const objPct = Math.round(((s.apps + s.orders) / data.maxObjects) * 100);
         const taskPct = Math.round(((s.verify + s.review + s.payout) / data.maxTasks) * 100);
-        return `<section class="ad-panel" style="margin-bottom:12px"><div class="ad-panel-body"><div class="ad-row"><b>${esc(m.name)}</b><small>${s.apps + s.orders} объектов · проверка ${s.verify} · ревью ${s.review} · финансы ${s.payout}</small></div><div class="ad-progress" style="margin:8px 0"><i style="width:${objPct}%"></i></div><div class="ad-progress"><i style="width:${taskPct}%;background:var(--signal-warn,#a66520)"></i></div>${btn("page", "Заказы менеджера", "", "orders")}</div></section>`;
+        return `<section class="ad-panel" style="margin-bottom:12px"><div class="ad-panel-body"><div class="ad-row"><b>${esc(m.name)}</b><small>${s.apps + s.orders} объектов · проверка ${s.verify} · ревью ${s.review} · финансы ${s.payout}</small></div><div class="ad-progress" style="margin:8px 0"><i style="width:${objPct}%"></i></div><div class="ad-progress"><i style="width:${taskPct}%;background:var(--signal-warn,#a66520)"></i></div>${btn("ordersMgr", "Заказы менеджера", "", m.id)}</div></section>`;
       })
       .join("")}`;
   }
@@ -562,10 +562,28 @@
       .map((item) => btn("page", item[1], item[2], item[0])).join("")}</div>`),
   };
 
+  let drawVersion = 0;
+
   async function draw() {
-    const title = [...nav, ["more", "Ещё"]].find((n) => n[0] === page)?.[1] || "Обзор";
-    const body = await pages[page]();
+    const version = ++drawVersion;
+    let body;
+    try {
+      body = await pages[page]();
+    } catch (error) {
+      if (version !== drawVersion) return;
+      $("adContent").innerHTML = empty("Не удалось загрузить раздел", error.message) + btn("refresh", "Повторить");
+      return;
+    }
+    if (version !== drawVersion) return;
+    const focused = document.activeElement;
+    const searchFocused = focused?.id === "adQuery";
+    const selectionStart = searchFocused ? focused.selectionStart : null;
+    const selectionEnd = searchFocused ? focused.selectionEnd : null;
     $("adContent").innerHTML = body;
+    if (searchFocused && $("adQuery")) {
+      $("adQuery").focus();
+      $("adQuery").setSelectionRange(selectionStart, selectionEnd);
+    }
     const inp = $("adQuery");
     if (inp) {
       inp.oninput = () => {
@@ -1770,6 +1788,9 @@
         if (dlg.open) await showDetail(value);
         break;
       case "ordersMgr":
+        query = "";
+        orderStatus = "all";
+        orderArchive = false;
         orderManager = value;
         page = "orders";
         await render();
