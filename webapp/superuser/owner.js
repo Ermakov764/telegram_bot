@@ -292,10 +292,10 @@
     clearTimeout(toast.timer);
     toast.timer = setTimeout(() => (node.hidden = true), 3500);
   }
-  async function load() {
+  async function load(silent = false) {
     const seq = ++state.seq;
     setHeader();
-    loading();
+    if (!silent) loading();
     try {
       const routes = {
         overview: renderOverview, analytics: renderAnalytics, finance: renderFinance,
@@ -1801,7 +1801,7 @@
   });
 
   setInterval(() => {
-    if (state.route === 'system' && !document.hidden && !$('#ownerDialog')?.open) load();
+    if (state.route === 'system' && !document.hidden && !$('#ownerDialog')?.open) load(true);
   }, 15000);
 
   async function init() {

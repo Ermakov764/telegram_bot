@@ -249,6 +249,8 @@ def standby_tick():
                 if not STAMP.fullmatch(request.get('snapshot', '')):
                     raise ValueError('Invalid snapshot identifier')
                 run(['python3', 'deploy/vps/sync-standby.py', '--snapshot', request['snapshot']], timeout=2700)
+                if (RESTORE / 'restored-snapshot').read_text().strip() != request['snapshot']:
+                    raise RuntimeError('Standby did not confirm the requested snapshot')
             elif request['action'] == 'resume':
                 (RESTORE / 'manual-hold').unlink(missing_ok=True)
                 run(['python3', 'deploy/vps/sync-standby.py'], timeout=2700)

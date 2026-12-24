@@ -127,7 +127,7 @@ def main(selected=None):
     ROOT.mkdir(mode=0o700, exist_ok=True)
     with (ROOT / ".standby.lock").open("w") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX if selected else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return False
         if selected is None and (ROOT / 'manual-hold').exists():
