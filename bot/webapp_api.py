@@ -325,7 +325,7 @@ async def crm_request_transaction(request: Request, call_next):
 
     from services.telegram_service.protocol import INGRESS_PATH
 
-    if request.url.path == INGRESS_PATH:
+    if request.url.path in {INGRESS_PATH, "/api/superuser/system/backups/upload"}:
         return await call_next(request)
     if not request.url.path.startswith(("/api/", "/internal/", "/materials/", "/r/")):
         return await call_next(request)

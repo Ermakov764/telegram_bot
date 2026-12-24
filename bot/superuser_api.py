@@ -1199,8 +1199,8 @@ async def system_health(user: WebAppUser = Depends(owner_user)):
             "Файловый сервис отключён в настройках (UFS_ENABLED=0)",
         ))
     items.append(_health_item(
-        "Analytics worker", "unknown",
-        "отдельный worker не настроен; проекции считаются запросом",
+        "Аналитика", "healthy",
+        "Расчёт по запросу в API",
     ))
     reports = getattr(_st(), "owner_reports", []) or []
     items.append(_health_item(
@@ -1210,20 +1210,19 @@ async def system_health(user: WebAppUser = Depends(owner_user)):
         f"running={sum(1 for row in reports if row.get('state') == 'running')}, "
         f"failed={sum(1 for row in reports if row.get('state') == 'failed')}",
     ))
-    backups = getattr(_st(), "owner_backups", []) or []
-    last = max(backups, key=lambda row: str(row.get("created_at") or ""), default=None)
-    if last:
-        items.append(_health_item(
-            "Backup", "healthy" if last.get("state") == "ready" else "degraded",
-            f"последняя копия {last.get('created_at')}; проверка {last.get('verify_state') or 'not_checked'}",
-        ))
-    else:
-        items.append(_health_item("Backup", "unknown", "резервные копии не создавались"))
-    return {
-        "items": items,
-        "overall": "degraded" if any(item["status"] in {"unavailable", "degraded"} for item in items) else "healthy",
-        "as_of": now_iso(),
-    }
+    from bot.owner_backup_control import status as backup_status
+    infrastructure = backup_status()
+    items.extend(infrastructure.get("items", []))
+    if infrastructure.get("stale"):
+        items.append(_health_item("Мониторинг серверов", "unknown", "Данные старше трёх минут"))
+    statuses = {item["status"] for item in items}
+    overall = "healthy"
+    if statuses & {"unavailable", "degraded"}:
+        overall = "degraded"
+    elif "unknown" in statuses:
+        overall = "unknown"
+    return {"items": items, "overall": overall, "as_of": now_iso()}
+
 
 
 def _ufs_unavailable() -> None:
@@ -1314,91 +1313,105 @@ async def rescan_ufs_file(file_id: str, user: WebAppUser = Depends(owner_user)):
     return result
 
 
-def _backup_root() -> Path:
-    root = Path(storage.DATA_DIR) / "owner_backups"
-    root.mkdir(parents=True, exist_ok=True)
-    return root
-
-
 @router.get("/system/backups")
 async def list_backups(user: WebAppUser = Depends(owner_user)):
-    return {"backups": sorted(
-        getattr(_st(), "owner_backups", []) or [],
-        key=lambda row: str(row.get("created_at") or ""), reverse=True,
-    )}
+    from bot import owner_backup_control as control
+    data = control.status()
+    return {"backups": data.get("backups", []), "jobs": control.jobs(),
+            "stale": data.get("stale", False), "standby": data.get("standby", {})}
+
+
+def _queue_backup(action, user, snapshot="", upload_id=""):
+    from bot.owner_backup_control import enqueue
+    job = enqueue(action, user.telegram_id, snapshot, upload_id)
+    _audit(user, "backup." + action, "backup", snapshot or job["id"],
+           "Операция серверного резервирования", after={"job_id": job["id"]})
+    _save()
+    return {"job": job}
 
 
 @router.post("/system/backups", status_code=202)
 async def create_backup(user: WebAppUser = Depends(owner_user)):
-    import json
-
-    backup_id = new_id("backup_")
-    path = _backup_root() / f"{backup_id}.json"
-    payload = {
-        "schema_version": 1, "created_at": now_iso(), "owner_id": user.telegram_id,
-        "components": {
-            "crm_store": {
-                "applications": [app.__dict__ for app in _st().applications.values()],
-                "orders": [order.__dict__ for order in _st().orders.values()],
-                "work_tasks": [task.__dict__ for task in _st().work_tasks.values()],
-            },
-            "owner_state": {
-                key: value for key, value in vars(_st()).items()
-                if key.startswith("owner_") and key != "owner_reports"
-            },
-            "artifacts": [
-                {"id": row.get("id"), "sha256": row.get("sha256"), "format": row.get("format")}
-                for row in getattr(_st(), "owner_reports", []) or [] if row.get("state") == "ready"
-            ],
-            "postgres": "external_backup_required" if settings.crm_database_url else "not_configured",
-        },
-    }
-    body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
-    path.write_bytes(body)
-    digest = hashlib.sha256(body).hexdigest()
-    row = {
-        "id": backup_id, "state": "ready", "verify_state": "not_checked",
-        "created_at": now_iso(), "created_by": user.telegram_id,
-        "path": str(path), "bytes": len(body), "sha256": digest,
-        "components": {"crm_store": "application_snapshot", "postgres": payload["components"]["postgres"]},
-    }
-    _st().owner_backups.append(row)
-    _audit(user, "backup.create", "backup", backup_id, "Снимок приложения",
-           after={"bytes": len(body), "sha256": digest})
-    _save()
-    return {"backup": row}
+    return _queue_backup("create", user)
 
 
-@router.post("/system/backups/{backup_id}/verify")
-async def verify_backup(backup_id: str, user: WebAppUser = Depends(owner_user)):
-    import json
+@router.post("/system/backups/resume", status_code=202)
+async def resume_backup_sync(user: WebAppUser = Depends(owner_user)):
+    return _queue_backup("resume", user)
 
-    row = next((item for item in getattr(_st(), "owner_backups", []) or []
-                if item.get("id") == backup_id), None)
-    if not row:
-        _fail(404, "NOT_FOUND", "Резервная копия не найдена")
-    path = Path(str(row.get("path") or ""))
-    row["verify_state"] = "checking"
-    _save()
+
+async def backup_upload_user(request: Request):
+    from bot.crm_unit_of_work import transaction
+    async with transaction(scope=set()):
+        return await owner_user(request)
+
+
+@router.post("/system/backups/upload", status_code=202)
+async def upload_backup(request: Request, user: WebAppUser = Depends(backup_upload_user)):
+    from bot import owner_backup_control as control
+    from bot.owner_access_api import _fresh_owner_session
+    from uuid import uuid4
+    _fresh_owner_session(request)
+    if control.status().get("stale"):
+        raise HTTPException(503, "Сервис резервирования недоступен")
+    upload_id = uuid4().hex
+    path = control.ROOT / "uploads" / (upload_id + ".tar.gz")
+    size = 0
     try:
-        body = path.read_bytes()
-        digest = hashlib.sha256(body).hexdigest()
-        parsed = json.loads(body.decode("utf-8"))
-        passed = digest == row.get("sha256") and parsed.get("schema_version") == 1
-        row["verify_state"] = "passed" if passed else "failed"
-        row["verify_result"] = (
-            "checksum и структура совпадают" if passed
-            else "checksum или структура не совпадают"
-        )
-    except Exception as exc:
-        row["verify_state"] = "failed"
-        row["verify_result"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-    row["verified_at"] = now_iso()
-    row["verified_by"] = user.telegram_id
-    _audit(user, "backup.verify", "backup", backup_id, "Проверка копии",
-           after={"verify_state": row["verify_state"]})
-    _save()
-    return {"backup": row}
+        with path.open("xb") as destination:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > control.MAX_UPLOAD:
+                    raise HTTPException(413, "Максимальный размер архива 24 МиБ")
+                destination.write(chunk)
+        path.chmod(0o640)
+        from bot.crm_unit_of_work import transaction
+        async with transaction(scope=set()):
+            return _queue_backup("import", user, upload_id=upload_id)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+@router.get("/system/backups/jobs/{job_id}/download")
+async def download_backup(job_id: str, request: Request, user: WebAppUser = Depends(owner_user)):
+    from bot import owner_backup_control as control
+    from bot.owner_access_api import _fresh_owner_session
+    _fresh_owner_session(request)
+    if not control.JOB_ID.fullmatch(job_id):
+        raise HTTPException(404, "Архив не найден")
+    job = control.read_json(control.ROOT / "jobs" / (job_id + ".json"), {})
+    path = control.ROOT / "exports" / (job_id + ".tar.gz")
+    if job.get("state") != "ready" or job.get("action") != "export" or not path.is_file():
+        raise HTTPException(404, "Архив ещё не готов или срок хранения истёк")
+    return FileResponse(path, filename=f"crm-{job['snapshot']}.tar.gz", media_type="application/gzip",
+                        headers={"Cache-Control": "no-store"})
+
+
+class BackupRestoreIn(BaseModel):
+    confirmation: str
+
+
+@router.post("/system/backups/{backup_id}/restore", status_code=202)
+async def restore_backup(backup_id: str, body: BackupRestoreIn, request: Request,
+                         user: WebAppUser = Depends(owner_user)):
+    from bot.owner_access_api import _fresh_owner_session
+    _fresh_owner_session(request)
+    if body.confirmation != "ВОССТАНОВИТЬ РЕЗЕРВ":
+        raise HTTPException(422, "Введите ВОССТАНОВИТЬ РЕЗЕРВ для подтверждения")
+    return _queue_backup("restore", user, backup_id)
+
+
+@router.post("/system/backups/{backup_id}/verify", status_code=202)
+async def verify_backup(backup_id: str, user: WebAppUser = Depends(owner_user)):
+    return _queue_backup("verify", user, backup_id)
+
+
+@router.post("/system/backups/{backup_id}/export", status_code=202)
+async def export_backup(backup_id: str, request: Request, user: WebAppUser = Depends(owner_user)):
+    from bot.owner_access_api import _fresh_owner_session
+    _fresh_owner_session(request)
+    return _queue_backup("export", user, backup_id)
 
 
 def _validate_setting(key: str, value: Any) -> Any:

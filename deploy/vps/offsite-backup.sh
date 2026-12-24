@@ -9,7 +9,11 @@ image='rclone/rclone@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9
 [[ -f "$config" ]] || { echo 'Missing secrets/rclone.conf' >&2; exit 1; }
 mkdir -p "$backup_root"
 exec 8>"$backup_root/.offsite.lock"
-flock -n 8 || exit 0
+if [[ "${CRM_BACKUP_WAIT:-0}" == "1" ]]; then
+  flock -w 2700 8
+else
+  flock -n 8 || exit 0
+fi
 trap 'date -u +%Y%m%dT%H%M%SZ > "$backup_root/offsite-failure"' ERR
 trap 'date -u +%Y%m%dT%H%M%SZ > "$backup_root/offsite-failure"; exit 143' TERM
 if [[ "${1:-}" == "--scheduled" && ! -f "$backup_root/offsite-failure" ]]; then

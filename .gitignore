@@ -17,3 +17,5 @@ scripts/miniapp_tunnel_srvus.sh
 data/staff-files/
 data/*.sqlite3
 data/*.sqlite3-*
+
+owner-control/

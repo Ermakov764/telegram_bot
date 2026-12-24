@@ -331,3 +331,32 @@ test payload through the file-service Docker network. Both hosts subsequently
 reported zero monitoring errors. Snapshot `20261223T002155Z` was encrypted,
 uploaded, verified and restored to standby after the configuration update.
 The current standby certificate expires on March 21, 2027 at 01:41 Moscow time.
+
+## Owner backup controls
+
+The owner Infrastructure page submits asynchronous jobs through `owner-control/`.
+The API has write access to this spool through a dedicated shared group. The host
+agent runs as the deployment account with Docker access. Supported operations are
+fixed in code. The API container receives no Docker socket or SSH credentials.
+
+Create `owner-control/{jobs,uploads,exports,imports}` with group `OWNER_CONTROL_GID`
+and mode 2770 before starting the API. Run `owner_backup_agent.py` and
+`owner_backup_agent.py --jobs` every minute on the primary. Run
+`owner_backup_agent.py --standby` every minute on the standby. Status and restore
+requests are exchanged through the existing encrypted backup remote. The standby
+validates request age, snapshot IDs, backup checksums and its inactive state.
+
+Create, verify, export, import and restore jobs have durable queued/running/result
+states. Interrupted jobs require an explicit retry. The page refreshes every 15
+seconds and marks host status older than three minutes as unknown. Exports expire
+after 24 hours. An exported tar.gz contains database dumps, application data and
+credentials. Document objects and executable images remain in encrypted remote
+storage. Browser imports accept archives up to 24 MiB, expanded to at most 256 MiB,
+and must match a retained server snapshot. Links, duplicate entries and arbitrary
+paths in uploaded archives are rejected. Export, download, import and restore
+require a fresh owner session.
+
+A restore targets the inactive standby and requires the owner to type
+`ВОССТАНОВИТЬ РЕЗЕРВ`. It sets `~/crm-restore/manual-hold` so the next scheduled
+refresh preserves the selected point. The owner can resume automatic refreshing
+from the same page. Production failover remains a separate manual operation.

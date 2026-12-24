@@ -880,16 +880,30 @@
             { label: "", render: (row) => `<button class="ow-btn small" data-ow="ufsRescan" data-v="${esc(row.file_id || row.id || "")}">Пересканировать</button>` },
           ])
         : ""}
-      <div class="ow-sect-head"><h2>Backup</h2>
-        <button class="ow-btn primary small" data-ow="backupNew">Создать копию</button></div>
+      <div class="ow-sect-head"><h2>Резервные копии</h2>
+        <button class="ow-btn primary small" data-ow="backupNew">Создать копию</button>
+        <button class="ow-btn small" data-ow="backupUpload">Загрузить архив</button>
+        <button class="ow-btn small" data-ow="backupRefresh">Обновить</button></div>
+      ${backupData.stale ? '<p class="ow-error">Статусы резервирования устарели. Дождитесь обновления.</p>' : ''}
+      <p class="ow-muted">Копии создаются каждые 6 часов. Скачиваемый архив содержит базы, данные приложения и секретные настройки. Документы и образы сервисов хранятся отдельно в зашифрованном хранилище. Сохраните архив в защищённом месте. Загрузить можно ранее скачанную копию, которая ещё хранится на сервере. Максимум 24 МиБ.</p>
+      <p>Резерв восстановлен из ${esc(backupData.standby?.snapshot || '—')}. ${backupData.standby?.manual_hold ? 'Автообновление приостановлено после ручного восстановления.' : 'Автообновление включено.'}</p>
+      ${backupData.standby?.manual_hold ? '<button class="ow-btn" data-ow="backupResume">Возобновить обновление резерва</button>' : ''}
       ${table(backupData.backups, [
-        { label: "ID", render: (row) => `<code class="ow-code">${esc(row.id)}</code>` },
+        { label: "Копия", render: (row) => `<code class="ow-code">${esc(row.id)}</code>` },
         { label: "Создана", render: (row) => dateText(row.created_at) },
-        { label: "Размер", num: true, render: (row) => `${num(Math.round((row.bytes || 0) / 1024))} КБ` },
-        { label: "Проверка", render: (row) => statusPill(row.verify_state || "not_checked") },
-        { label: "", render: (row) => `<button class="ow-btn small" data-ow="backupVerify" data-v="${esc(row.id)}">Проверить</button>` },
-      ], "Резервных копий нет")}
-      <p class="ow-muted" style="margin-top:16px">Копия приложения не заменяет production backup PostgreSQL/S3. Статусы показываются раздельно и без ложного restore-passed.</p>
+        { label: "Действия", render: (row) => `
+          <button class="ow-btn small" data-ow="backupVerify" data-v="${esc(row.id)}">Проверить</button>
+          <button class="ow-btn small" data-ow="backupExport" data-v="${esc(row.id)}">Подготовить скачивание</button>
+          <button class="ow-btn small" data-ow="backupRestore" data-v="${esc(row.id)}">Восстановить на резерве</button>` },
+      ], "Копии ещё не опубликованы")}
+      <h3>Операции</h3>
+      ${table(backupData.jobs || [], [
+        { label: "Операция", render: row => esc(({create:'Создание',verify:'Проверка',export:'Скачивание',import:'Загрузка',restore:'Восстановление',resume:'Возобновление'})[row.action] || row.action) },
+        { label: "Состояние", render: row => esc(({queued:'В очереди',running:'Выполняется',waiting:'Ожидание резерва',ready:'Готово',failed:'Ошибка'})[row.state] || row.state) },
+        { label: "Результат", render: row => esc(row.error || row.snapshot || '') },
+        { label: "", render: row => row.action === 'export' && row.state === 'ready' ? `<button class="ow-btn small" data-ow="backupDownload" data-v="${esc(row.id)}">Скачать архив</button>` : '' },
+      ], "Операций пока нет")}
+
     `);
   }
 
@@ -1689,14 +1703,48 @@
       );
       return;
     }
-    if (action === "backupNew") {
-      await api.request("/system/backups", { method: "POST" });
-      toast("Резервная копия создана");
+    if (action === "backupRefresh") return load();
+    if (action === "backupUpload") {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.tar.gz,.tgz';
+      input.addEventListener('change', async () => {
+        const file = input.files[0];
+        if (!file) return;
+        try {
+          if (file.size > 24 * 1024 * 1024) throw new Error('Максимальный размер архива 24 МиБ');
+          const response = await fetch('/api/superuser/system/backups/upload', {
+            method: 'POST', headers: window.SharedAPI.authHeaders(), body: file,
+          });
+          await window.SharedAPI.readResponse(response);
+          toast('Архив загружен. Проверка поставлена в очередь.');
+          await load();
+        } catch (error) { toast(error.message, true); }
+      });
+      input.click();
+      return;
+    }
+    if (action === "backupRestore") {
+      openDialog('Восстановить резервный сервер',
+        `<p>Копия ${esc(value)} заменит базы и данные приложения на резервном сервере. После восстановления автоматическое обновление резерва будет приостановлено до вашего подтверждения.</p>
+         <p>Введите ВОССТАНОВИТЬ РЕЗЕРВ</p><input id="backupConfirmation" class="ow-input" autocomplete="off">`,
+        `<button class="ow-btn" data-ow="closeDlg">Отмена</button><button class="ow-btn danger" data-ow="backupRestoreConfirm" data-v="${esc(value)}">Восстановить</button>`);
+      return;
+    }
+    if (action === "backupRestoreConfirm") {
+      await api.request(`/system/backups/${encodeURIComponent(value)}/restore`, {method:'POST', body:{confirmation:$('#backupConfirmation').value}});
+      closeDialog();
+      toast('Восстановление поставлено в очередь.');
       return load();
     }
-    if (action === "backupVerify") {
-      const data = await api.request(`/system/backups/${encodeURIComponent(value)}/verify`, { method: "POST" });
-      toast(`Проверка: ${data.backup?.verify_state || "unknown"}`, data.backup?.verify_state !== "passed");
+    if (action === "backupDownload") {
+      await api.download(`/system/backups/jobs/${encodeURIComponent(value)}/download`, `crm-backup-${value}.tar.gz`);
+      return;
+    }
+    if (['backupNew','backupVerify','backupExport','backupResume'].includes(action)) {
+      const suffix = {backupNew:'',backupResume:'/resume',backupVerify:`/${encodeURIComponent(value)}/verify`,backupExport:`/${encodeURIComponent(value)}/export`}[action];
+      await api.request('/system/backups' + suffix, {method:'POST'});
+      toast('Операция поставлена в очередь. Статус обновится автоматически.');
       return load();
     }
     if (action === "ufsRetry") {
@@ -1751,6 +1799,10 @@
   $("#ownerDialog")?.addEventListener("click", (event) => {
     if (event.target === $("#ownerDialog")) closeDialog();
   });
+
+  setInterval(() => {
+    if (state.route === 'system' && !document.hidden && !$('#ownerDialog')?.open) load();
+  }, 15000);
 
   async function init() {
     try {

@@ -8,6 +8,9 @@ x-logging: &logging
 
 services:
   crm-api:
+    group_add: ["${OWNER_CONTROL_GID:-1001}"]
+    volumes:
+      - ./owner-control:/app/owner-control
     logging: *logging
     extra_hosts:
       - "api.telegram.org=${TELEGRAM_API_IPV4:?set a verified reachable Telegram API IPv4}"

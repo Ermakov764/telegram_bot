@@ -121,7 +121,7 @@ def restore(latest, remote):
                 sql(service, user, f'DROP DATABASE IF EXISTS "{name}"')
 
 
-def main():
+def main(selected=None):
     os.umask(0o077)
     os.chdir(PROJECT)
     ROOT.mkdir(mode=0o700, exist_ok=True)
@@ -129,6 +129,9 @@ def main():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            return False
+        if selected is None and (ROOT / 'manual-hold').exists():
+            print('Scheduled refresh paused after manual restore')
             return False
         if (ROOT / 'restore-in-progress').exists():
             raise RuntimeError('Interrupted restore requires recovery before another refresh')
@@ -142,12 +145,14 @@ def main():
         remote = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
                   "-v", f"{PROJECT}/secrets/rclone.conf:/config/rclone/rclone.conf:ro",
                   "-v", f"{ROOT}:/restore", IMAGE, "--log-level", "ERROR", "--stats", "0"]
-        latest = subprocess.check_output(remote + ["cat", "backup:latest-verified"], text=True).strip()
+        latest = selected or subprocess.check_output(remote + ["cat", "backup:latest-verified"], text=True).strip()
         if not re.fullmatch(r"\d{8}T\d{6}Z", latest):
             raise RuntimeError("Invalid remote snapshot identifier")
         stamp = datetime.strptime(latest, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
-        if (datetime.now(timezone.utc) - stamp).total_seconds() > 25200:
+        if selected is None and (datetime.now(timezone.utc) - stamp).total_seconds() > 25200:
             raise RuntimeError("Remote verified backup is older than seven hours")
+        if selected:
+            (ROOT / "manual-hold").write_text(selected + "\n")
         marker = ROOT / "restored-snapshot"
         if marker.exists() and marker.read_text().strip() == latest:
             print(f"Standby already has snapshot: {latest}")
@@ -160,7 +165,10 @@ def main():
 if __name__ == "__main__":
     failure = ROOT / 'sync-failure'
     try:
-        completed = main()
+        import argparse
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--snapshot")
+        completed = main(parser.parse_args().snapshot)
     except Exception:
         ROOT.mkdir(mode=0o700, exist_ok=True)
         failure.write_text(datetime.now(timezone.utc).isoformat())
