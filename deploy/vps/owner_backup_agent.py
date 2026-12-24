@@ -151,6 +151,11 @@ def publish_primary():
         data['backups'] = previous.get('backups', [])
         data['standby'] = previous.get('standby', {})
         data['items'].append(dict(name='Хранилище резервных копий', status='unavailable', detail='Обновление данных не удалось'))
+    try:
+        remote('lsf', 'primary:', '--max-depth', '1', capture=True)
+        data['items'].append(dict(name='Основное S3-хранилище', status='healthy', detail='Доступ к объектам проверен'))
+    except subprocess.SubprocessError:
+        data['items'].append(dict(name='Основное S3-хранилище', status='unavailable', detail='Не удалось проверить доступ'))
     marker = BACKUPS / 'offsite-last-success'
     data['last_verified'] = marker.read_text().strip() if marker.exists() else None
     write(CONTROL / 'status.json', data)
